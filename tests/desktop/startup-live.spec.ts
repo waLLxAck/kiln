@@ -40,7 +40,7 @@ test('real library opening failure recovers through Retry after filesystem repai
   }
 });
 
-test('real provider timeout stays in Settings and Detect again retries the executable', async ({}, testInfo) => {
+test('real provider timeout stays in Settings and Check for updates retries the executable', async ({}, testInfo) => {
   test.skip(process.platform === 'win32', 'POSIX provider executable fixture');
   const root = fixtureRoot(), library = readyLibrary(root), bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
@@ -55,16 +55,18 @@ test('real provider timeout stays in Settings and Detect again retries the execu
     expect(providers.find((provider: { id: string }) => provider.id === 'codex').error).toContain('Version detection failed');
     await expect(page.getByRole('alert')).toHaveCount(0);
     await page.getByRole('button', { name: 'Settings & repository' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'Version detection failed' })).toBeVisible();
-    await page.getByRole('alert').filter({ hasText: 'Version detection failed' }).scrollIntoViewIfNeeded();
+    const codex = page.locator('.provider-row').filter({ hasText: 'Codex' });
+    const error = codex.getByText(/Version detection failed/);
+    await expect(error).toBeVisible();
+    await error.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('provider-error.png') });
     expect(await page.evaluate(() => (window as any).kiln.call('backend.status'))).toHaveProperty('pending');
     expect(await page.evaluate(() => (window as any).kiln.call('snapshot'))).toHaveProperty('items', []);
     fs.writeFileSync(executable, '#!/bin/sh\necho codex-live-recovered\n', { mode: 0o755 });
-    await page.getByRole('button', { name: 'Detect again', exact: true }).click();
-    await expect(page.locator('.provider-row').filter({ hasText: 'Codex' })).toContainText('codex-live-recovered');
-    await expect(page.getByRole('alert').filter({ hasText: 'Version detection failed' })).toHaveCount(0);
-    await page.locator('.provider-row').filter({ hasText: 'Codex' }).scrollIntoViewIfNeeded();
+    await page.getByRole('button', { name: 'Check for updates', exact: true }).click();
+    await expect(codex).toContainText('codex-live-recovered');
+    await expect(error).toHaveCount(0);
+    await codex.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('provider-recovered.png') });
   } finally {
     await app.close();
