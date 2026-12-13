@@ -58,7 +58,7 @@ async function readTicket(req: IncomingMessage) {
 export async function listenForEnrollment(signal: AbortSignal, inspect: (ticket: string) => Promise<(() => void) | undefined>) {
   signal.throwIfAborted();
   const state = randomBytes(32).toString('base64url'), path = '/kiln/return/' + state;
-  let host = '', checking = false;
+  let host = '', pending = 0, checking = Promise.resolve();
   const server = createServer({ maxHeaderSize: 8192 }, async (req, res) => {
     const reject = () => res.writeHead(404, headers).end();
     const fields = req.headersDistinct;
@@ -71,15 +71,19 @@ export async function listenForEnrollment(signal: AbortSignal, inspect: (ticket:
     if (req.method !== 'POST' || !fields.origin || fields['content-type']?.length !== 1 ||
         fields['content-type'][0] !== 'application/json') return reject();
     const ticket = await readTicket(req).catch(() => undefined);
-    if (!ticket || checking || !server.listening) return reject();
-    checking = true;
-    const accept = await inspect(ticket).catch(() => undefined);
-    checking = false;
-    if (!accept || !server.listening) return reject();
-    server.close();
-    res.once('finish', () => server.closeAllConnections());
-    res.writeHead(204, headers).end();
-    accept();
+    if (!ticket || pending >= server.maxConnections || !server.listening) return reject();
+    // A well-formed but bogus ticket may already be in flight. Serialize inspections so the next
+    // browser can still return and only the first verified ticket can reach the native prompt.
+    pending++;
+    checking = checking.then(async () => {
+      if (!server.listening || res.destroyed) return;
+      const accept = await inspect(ticket);
+      if (!accept || !server.listening || res.destroyed) { reject(); return; }
+      server.close();
+      res.once('finish', () => server.closeAllConnections());
+      res.writeHead(204, headers).end();
+      accept();
+    }).catch(() => { res.destroy(); }).finally(() => { pending--; });
   });
   server.maxConnections = 16;
   server.maxRequestsPerSocket = 1;
