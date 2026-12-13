@@ -124,52 +124,59 @@ test('same-sized libraries with identical titles match Export, and stale choices
   const f = await fixture(t, 1), other = 'd'.repeat(32);
   await f.publish(2, other);
   const fresh = worker(f.root, 'fresh');
-  const { canonical } = await fresh.call('paths');
-  let session = 1, library = canonical;
-  const sync = new CloudSync({
-    ...f.deps, folder: path.join(f.root, 'new-sync'), library: () => library,
-    rpc: (method, args) => fresh.call('rpc', method, args),
-    cloud: { state: () => f.a.service.state(), libraryAccess: () => f.a.service.libraryAccess(), ownerSession: () => ({ ...f.a.service.ownerSession()!, session }) },
-  });
-  t.after(async () => { sync.close(); await fresh.close(); });
-  const choices = async () => { await sync.refresh(); return sync.view().library.adoptable; };
-  const join = (library: string) => sync.call('cloudSync.adopt', { library, confirm: true });
-  const first = await choices();
-  assert.equal(first.length, 2);
-  assert.ok(first.every(c => c.items === 1 && c.examples[0] === 'Archived skill'));
-  assert.notEqual(first[0].code, first[1].code);
-  assert.ok(!JSON.stringify(first).includes(f.root) && !JSON.stringify(first).includes(other));
-  const plan = await sync.exportPreview();
-  assert.deepEqual(plan.libraries.map(c => [c.code, c.items, c.examples]), first.map(c => [c.code, c.items, c.examples]));
-  const selected = plan.libraries.find(c => c.libraryId === releaseLibraryId(f.accountId, other))!;
-  const pick = async () => (await choices()).find(c => c.code === selected.code)!.library;
-  const old = await pick();
-  session++;
-  await choices();
-  await assert.rejects(join(old), { code: 'NOT_FOUND' });
-  const previous = await pick();
-  sync.libraryChanging(); sync.libraryChanged();
-  await choices();
-  await assert.rejects(join(previous), { code: 'NOT_FOUND' });
-  const fromHere = await pick();
-  library = path.join(f.root, 'somewhere-else');
-  await assert.rejects(join(fromHere), { code: 'PREVIEW_STALE' });
-  await assert.rejects(join(await pick()), { code: 'PREVIEW_STALE' }, 'the worker must still have the expected library open');
-  library = canonical;
-  const changed = await pick();
-  await f.publish(3, other);
-  await assert.rejects(join(changed), { code: 'PREVIEW_STALE' });
-  const late = await pick(), summarize = ReleaseClient.prototype.librarySummary;
-  const delayed = t.mock.method(ReleaseClient.prototype, 'librarySummary', async function (this: ReleaseClient, ...args: Parameters<typeof summarize>) {
-    const answer = await summarize.apply(this, args);
+  // Close this worker before the fixture removes its library. Windows locks the open database.
+  let connection: CloudSync | undefined;
+  try {
+    const { canonical } = await fresh.call('paths');
+    let session = 1, library = canonical;
+    const sync = new CloudSync({
+      ...f.deps, folder: path.join(f.root, 'new-sync'), library: () => library,
+      rpc: (method, args) => fresh.call('rpc', method, args),
+      cloud: { state: () => f.a.service.state(), libraryAccess: () => f.a.service.libraryAccess(), ownerSession: () => ({ ...f.a.service.ownerSession()!, session }) },
+    });
+    connection = sync;
+    const choices = async () => { await sync.refresh(); return sync.view().library.adoptable; };
+    const join = (library: string) => sync.call('cloudSync.adopt', { library, confirm: true });
+    const first = await choices();
+    assert.equal(first.length, 2);
+    assert.ok(first.every(c => c.items === 1 && c.examples[0] === 'Archived skill'));
+    assert.notEqual(first[0].code, first[1].code);
+    assert.ok(!JSON.stringify(first).includes(f.root) && !JSON.stringify(first).includes(other));
+    const plan = await sync.exportPreview();
+    assert.deepEqual(plan.libraries.map(c => [c.code, c.items, c.examples]), first.map(c => [c.code, c.items, c.examples]));
+    const selected = plan.libraries.find(c => c.libraryId === releaseLibraryId(f.accountId, other))!;
+    const pick = async () => (await choices()).find(c => c.code === selected.code)!.library;
+    const old = await pick();
     session++;
-    return answer;
-  });
-  await assert.rejects(join(late), { code: 'PREVIEW_STALE' });
-  delayed.mock.restore();
-  assert.equal((await fresh.call('rpc', 'cloudLocal.identity', {})).library, null);
-  await join(await pick());
-  assert.equal((await fresh.call('rpc', 'cloudLocal.identity', {})).library, other);
+    await choices();
+    await assert.rejects(join(old), { code: 'NOT_FOUND' });
+    const previous = await pick();
+    sync.libraryChanging(); sync.libraryChanged();
+    await choices();
+    await assert.rejects(join(previous), { code: 'NOT_FOUND' });
+    const fromHere = await pick();
+    library = path.join(f.root, 'somewhere-else');
+    await assert.rejects(join(fromHere), { code: 'PREVIEW_STALE' });
+    await assert.rejects(join(await pick()), { code: 'PREVIEW_STALE' }, 'the worker must still have the expected library open');
+    library = canonical;
+    const changed = await pick();
+    await f.publish(3, other);
+    await assert.rejects(join(changed), { code: 'PREVIEW_STALE' });
+    const late = await pick(), summarize = ReleaseClient.prototype.librarySummary;
+    const delayed = t.mock.method(ReleaseClient.prototype, 'librarySummary', async function (this: ReleaseClient, ...args: Parameters<typeof summarize>) {
+      const answer = await summarize.apply(this, args);
+      session++;
+      return answer;
+    });
+    await assert.rejects(join(late), { code: 'PREVIEW_STALE' });
+    delayed.mock.restore();
+    assert.equal((await fresh.call('rpc', 'cloudLocal.identity', {})).library, null);
+    await join(await pick());
+    assert.equal((await fresh.call('rpc', 'cloudLocal.identity', {})).library, other);
+  } finally {
+    connection?.close();
+    await fresh.close();
+  }
 });
 
 test('read-only export pages through 101 signed, encrypted releases and restores every draft through a clean desktop worker', { timeout: 180_000 }, async t => {

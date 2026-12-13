@@ -438,7 +438,8 @@ test('races: a withdrawal is never undone by a stale publication, previews expir
       assert.equal((await laptop.call<{ state: string }>('cloudSync.publish', { token: preview.token, confirm: true })).state, 'waiting');
       const store = fs.readdirSync(laptop.m.folder).find(f => /^sync-[a-f0-9]{32}-[a-f0-9]{16}\.json$/.test(f))!;
       assert.match(fs.readFileSync(path.join(laptop.m.folder, store), 'utf8'), new RegExp(own.id), 'waiting publications are kept privately');
-      assert.equal(fs.statSync(path.join(laptop.m.folder, store)).mode & 0o077, 0, 'readable by this user only');
+      // Windows inherits the profile directory's ACL and does not expose POSIX permission bits.
+      if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(laptop.m.folder, store)).mode & 0o077, 0, 'readable by this user only');
       const pending = await laptop.call<{ token: string }>('cloudSync.withdrawPreview', { itemId: ids.review }).catch(() => null);
       await laptop.m.service.signOut();
       assert.equal(laptop.view().status, 'off');
