@@ -87,18 +87,15 @@ export function App({ convexUrl }: { convexUrl: string }) {
     return restored;
   });
   const back = returnTo(location);
-  return <main className="page">
-    <Brand><Show when="signed-in"><UserButton /></Show></Brand>
-    <Show when="signed-out"><section className="card">
-      <h1>{enrolling ? 'Sign in to add a machine' : 'Sign in to Kiln Cloud'}</h1>
-      <p className="muted">{enrolling
-        ? 'Continue only if you started this in Kiln. Check the account and fingerprint before entering the code from that machine.'
-        : 'Check your access, manage machines or delete hosted data. You choose which approved skills to publish in the desktop app.'}</p>
-      <p className="muted small">Kiln Cloud is an optional preview for configured builds. Signing in here doesn’t share your skills or give a machine access. Local libraries and GitHub workflows stay free.</p>
-      <div className="signin"><SignIn routing="hash" forceRedirectUrl={back} signUpForceRedirectUrl={back} /></div>
-    </section></Show>
-    <Show when="signed-in"><Connected><Failure>{enrolling ? <Enroll request={request} convexUrl={convexUrl} /> : <Account convexUrl={convexUrl} />}</Failure></Connected></Show>
-  </main>;
+  return <>
+    <Show when="signed-out"><main className="signin">
+      <SignIn routing="hash" forceRedirectUrl={back} signUpForceRedirectUrl={back} />
+    </main></Show>
+    <Show when="signed-in"><main className="page">
+      <Brand><UserButton /></Brand>
+      <Connected><Failure>{enrolling ? <Enroll request={request} convexUrl={convexUrl} /> : <Account convexUrl={convexUrl} />}</Failure></Connected>
+    </main></Show>
+  </>;
 }
 
 /**
