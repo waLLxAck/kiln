@@ -39,9 +39,9 @@ npm test
 npm run test:cloud          # Kiln Cloud only (tests/cloud-*.test.ts): backend, desktop services, sync, export, sharing, requests, access
 npm run test:desktop
 npm run package
-npm run dist:win            # on Windows: release/Kiln Setup <version>.exe
+npm run dist:win            # on Windows: release/Kiln-Setup-<version>.exe
 npm run dist:mac            # on macOS: arm64 and x64 .dmg and .zip
-npm run dist:linux          # on Linux: .AppImage and .deb
+npm run dist:linux          # on Linux: .AppImage, .deb and .tar.gz
 ```
 
 Each installer builds on its own platform; `.github/workflows/release.yml` builds all three on GitHub's runners.
@@ -78,7 +78,7 @@ Build a newer installer with `npm run dist:win` after increasing `version` in `p
 
 `KILN_PUBLIC_BUILD=1` omits local build paths and enforces [public Cloud origin checks](KILN_CLOUD_RELEASE_TRUST.md#public-build-configuration). The `multiMachine` switch in `apps/desktop/src/features.ts` controls the older Git-based desktop fleet view. It is off, so the desktop never starts `fleet.start`. The CLI still supports explicit `machines report`, `machines list` and `machines mark` through Git. Those reports and marks grant no Cloud access.
 
-Without Cloud configuration, Machines shows this machine and **Add a machine · Coming soon**. Configuring Cloud enables its own machine tiles, opt-in reports and permission controls independently of the Git switch.
+Without Cloud configuration, Machines shows this machine and offers **Connect to your own server**. Cloud machine tiles and opt-in reports work independently of the Git switch.
 
 ## Releases
 
@@ -86,7 +86,9 @@ The [signed release rehearsal](KILN_CLOUD_RELEASE_TRUST.md#rehearse-offline) use
 
 Pushing a version tag such as `v0.20.0` runs `.github/workflows/release.yml`. It builds Windows, Linux and macOS on their own runners, starts each native packaged app once, and publishes every installer together with the `latest*.yml` update feeds, one `SHA256SUMS.txt` and the notes from [`docs/releases/`](releases/). Both macOS architectures have their binaries and signatures inspected; only the runner's native architecture is launched, so publication does not depend on Rosetta. The packaged smoke check waits for the setup screen and reads the isolated library through the backend; showing the startup splash alone does not pass. Running the workflow by hand is a dry run: it builds everything and uploads the files as workflow artifacts without publishing.
 
-To publish without Actions, build each platform on its own machine and upload with `gh`:
+To reproduce the regular release outside Actions, set all three public `KILN_CLOUD_*` URL variables from the [release workflow](../.github/workflows/release.yml) before building. Without them the app has no default server. The [release check](../scripts/verify-stable-release.mjs) verifies the packaged defaults, GitHub updater and feed files before staging the downloads.
+
+Build each platform on its own machine and upload with `gh` as follows.
 
 ```sh
 KILN_PUBLIC_BUILD=1 npm run dist:linux -- --publish never     # AppImage, .deb, tar.gz and latest-linux.yml in release/
@@ -112,9 +114,11 @@ Verification: `npm test`, `npm run build`, and `npx playwright test tests/deskto
 
 ## Kiln Cloud
 
-[Kiln Cloud](GUIDE.md#kiln-cloud) is a preview for configured source builds. The public repository contains a [free self-managed deployment template](KILN_SELF_HOST.md) with the server, account and guest sites and desktop integration. Operators supply Clerk, Convex and hosting. Managed deployment and payment processing are private. Local libraries, GitHub and `kiln sync` remain independent. See the [support notes](KILN_CLOUD_SUPPORT.md) and [design history](KILN_CLOUD_PLAN.md).
+The stable 0.26.0 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments, email-restricted sharing and remote requests are disabled. Saved server choices take precedence over the release default.
 
-Set `KILN_CLOUD_CONVEX_URL` and `KILN_CLOUD_ACCOUNT_URL` for the desktop. Custom API origins also need `KILN_CLOUD_HTTP_URL`. Omit all three to keep Cloud off. [Setup](KILN_CLOUD_SETUP.md) covers the account and guest build variables, access lists and preview checks. Use `KILN_SELF_HOST_USERS` on the server. Reserve unrestricted development access for isolated fixtures with synthetic data.
+The public repository contains a [free self-managed deployment template](KILN_SELF_HOST.md) with the server, account and guest sites and desktop integration. Operators supply Clerk, Convex and hosting. Managed deployment and payment processing are private. Local libraries, GitHub and `kiln sync` remain independent. See the [support notes](KILN_CLOUD_SUPPORT.md) and [design history](KILN_CLOUD_PLAN.md).
+
+To set a default server in your own build, supply `KILN_CLOUD_CONVEX_URL` and `KILN_CLOUD_ACCOUNT_URL` for the desktop. Custom API origins also need `KILN_CLOUD_HTTP_URL`. Omit all three for a build without a default server. [Setup](KILN_CLOUD_SETUP.md) covers the account and guest build variables, access lists and preview checks. Use `KILN_SELF_HOST_USERS` on the server. Reserve unrestricted development access for isolated fixtures with synthetic data.
 
 **Local checks** use synthetic accounts. Run `npm run test:cloud`, including the [inventory consent](KILN_CLOUD_INVENTORY.md), [export and restore](KILN_CLOUD_EXPORT.md) and [request](KILN_CLOUD_REQUESTS.md) suites. `npm run test:desktop` includes the Machines renderer with test backends. The opt-in [integration runs](KILN_CLOUD_LOCAL_TEST.md) use a local Convex backend and a stand-in issuer. For the account page alone, run `node --import tsx --test tests/cloud-account.test.ts tests/cloud-account-disclosure.test.ts tests/cloud-access-ui.test.ts` and `npm run build:account` with the account variables unset.
 

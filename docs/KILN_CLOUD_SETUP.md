@@ -1,6 +1,8 @@
 # Kiln Cloud setup
 
-Use this guide for development and evaluation with synthetic data. **Kiln Cloud is an optional preview for configured source builds.** The 0.25.9 downloads have no Cloud connection. Local libraries, the CLI and GitHub workflows need no Cloud account.
+**Testing the hosted pilot?** Use the regular [0.26.0 download](../README.md#download) and [connect from the sidebar](GUIDE.md#link-two-machines). The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. It allows personal, expiring links and disables public signup, payments, email-restricted sharing and remote requests.
+
+This guide covers development and self-managed evaluation with synthetic data. Local libraries, the CLI and GitHub workflows need no Cloud account.
 
 Start with the [self-managed deployment template](KILN_SELF_HOST.md) or try the [local integration fixture](KILN_CLOUD_LOCAL_TEST.md) without provider accounts. You can run the public server and sites without a Kiln subscription. You supply Clerk, Convex and hosting and cover any provider costs. Managed deployment tools and payment processing are private. The [guide](GUIDE.md#kiln-cloud) and [support notes](KILN_CLOUD_SUPPORT.md) describe what users see. The [original plan](KILN_CLOUD_PLAN.md) is design history.
 
@@ -118,7 +120,7 @@ How the site behaves:
 
 ## 4. Desktop
 
-In a source build, choose **Machines → Connect to your own server**. Get the API, HTTP actions and account origins from your operator. Check all three in the confirmation dialog. Quit Kiln completely and reopen it. A saved choice takes priority over environment and build defaults. **Restore default…** clears the choice on restart. An invalid saved choice keeps Cloud off until corrected.
+To select a self-managed server in a regular download or source build, choose **Machines → Connect to your own server**. Get the API, HTTP actions and account origins from your operator. Check all three in the confirmation dialog. Quit Kiln completely and reopen it. A saved choice takes priority over environment and build defaults. **Restore default…** clears the choice on restart. An invalid saved choice keeps Cloud off until corrected.
 
 To configure a desktop default, supply the API and account origins. For a custom API host also set `KILN_CLOUD_HTTP_URL` to its HTTP actions origin. Standard `*.convex.cloud` addresses use the matching `*.convex.site` origin. Local HTTP loopback uses the next port. Use origins without paths.
 
@@ -252,7 +254,7 @@ If a machine joins the wrong account (someone else typed its code), the desktop 
 
 ## Preview checks
 
-Use an isolated deployment and test data. These checks cover the public template. They do not authorize a public release.
+Use an isolated deployment and test data. These checks cover the public template. The stable desktop release does not open the hosted pilot to the public.
 
 - **Access.** Run section 5 with both allowed and unlisted identities. Verify that an invalid list disables access. Record the versions and results without account IDs.
 - **An independent review of the protocol** (keys, signatures, encryption, recovery) before real user content goes through it, as the plan requires. Until then, describe Kiln Cloud's security only as designed and tested here, never as externally audited.
@@ -260,7 +262,7 @@ Use an isolated deployment and test data. These checks cover the public template
 - **Terms and support.** Published terms, a privacy policy that covers the backup retention, and a support contact, added to [KILN_CLOUD_SUPPORT.md](KILN_CLOUD_SUPPORT.md).
 - **Signed builds before remote writes.** Keep remote installs blocked pending real signing identities, platform checks (including notarization for macOS) and a verified update chain. Test both sending and receiving on actual packaged clients. The [offline rehearsal](KILN_CLOUD_RELEASE_TRUST.md#rehearse-offline) uses disposable identities. It supplies no release authorization. Every request needs confirmation on the receiver.
 - **Tests.** `npm run check`, `npm test`, `npm run test:cloud`, `npm run test:desktop` and the opt-in local runs (`tests/integration/run-*-local.mjs` with `KILN_CLOUD_LOCAL=1`) pass, and real packaged apps are tried on each operating system.
-- **Distribution.** The release workflows configure no Cloud deployment. Keep default release downloads separate from preview builds.
+- **Distribution.** Check that the regular desktop release includes the public hosted addresses, keeps any saved server choice and makes no automatic Cloud calls while signed out. Test access separately with invited and unlisted test accounts.
 
 ## Tests
 

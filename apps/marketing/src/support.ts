@@ -47,7 +47,7 @@ function markup() {
             <h2 id="why-title">Why I’m asking</h2>
             <p>I made Kiln because my agents were loading skills I’d forgotten I had, and I couldn’t tell which version of a prompt I had actually tested. It’s the tool I wanted, so I’m giving it away.</p>
             <p>Codex, Claude Code and Copilot keep changing. Keeping Kiln in step with them, fixing what you report and shipping the next release is <span class="pen-target">real time${underline}</span>. Support pays for it.</p>
-            <p>Giving unlocks nothing: Kiln works the same whether you give or not, and there’s no account and no tracking on this site. Separately, I’m building Kiln Cloud, an optional paid service for keeping machines in step without GitHub. It isn’t available yet, and a gift on Ko-fi doesn’t buy it.</p>
+            <p>Giving unlocks nothing. The app, CLI and GitHub sync stay free, and there’s no account or tracking on this site. Kiln Cloud is optional. The hosted development pilot is invitation-only. A gift on Ko-fi won’t get you access.</p>
             <p class="support-cta"><a class="kofi-button" href="${kofi}" data-kofi>${cup}<span>Support Kiln on Ko-fi</span></a></p>
             <p class="fine">The button opens Ko-fi, which handles the payment. A one-off coffee helps as much as anything.</p>
             <p class="pen-note is-on support-thanks" style="--r:-3deg">Thank you, really.</p>

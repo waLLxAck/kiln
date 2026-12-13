@@ -3,7 +3,7 @@
 import './fonts/fonts.css';
 import './styles.css';
 import { downloadButton, refineMacDownload, siteFooter, siteHeader } from './chrome';
-import { downloads, installGuide, kofi, primaryDownload, releases, support, version } from './content';
+import { cloudGuide, downloads, installGuide, kofi, primaryDownload, releases, selfHostGuide, support, version } from './content';
 import { bindTidy, drawDoodle, folderMarks, folderNotes, foldersMarkup } from './folders';
 import { createInk } from './ink';
 import { bindNewSkills, newSkillMarks, newSkillNotes, newSkillsMarkup } from './new-skills';
@@ -17,7 +17,7 @@ function downloadBlock() {
   const others = downloads.filter(d => d.key !== primary.key);
   return `${downloadButton(primary, os => `Download Kiln ${version ? `${version} ` : ''}for ${os}`)}
       <p class="download-others" aria-label="Other platforms">Also for ${others.map(d => `<a href="${d.url}" data-download-other="${d.key}">${d.label}${d.os === 'linux' ? ` (${d.detail})` : ''}</a>`).join('')}</p>
-      <p class="fine" data-build-note>The Windows build isn’t signed yet, and the macOS and Linux builds are new and untested.</p>
+      <p class="fine" data-build-note>The Windows installer is unsigned. The macOS app is ad-hoc signed and unnotarized. Testing on macOS and Linux is limited.</p>
       <p class="download-links"><a href="${installGuide}">How to install</a><a href="${releases}">All releases</a><a href="${support}">Support Kiln</a></p>`;
 }
 
@@ -37,25 +37,23 @@ function screenshotsMarkup() {
   </section>`;
 }
 
-/** Whether the newest release (`major.minor.patch`, read at build time) is later than `than`. Unknown counts as no. */
-function releasedAfter(release: string, than: string) {
-  const parse = (text: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(text)?.slice(1).map(Number) ?? null;
-  const a = parse(release), b = parse(than);
-  if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
-
-/** Local libraries (no GitHub) arrived after 0.25.9. The FAQ mentions them only once the download offered here has them. */
-const LOCAL_LIBRARY_AFTER = '0.25.9';
+// Pages also builds before the tag ships. Only describe controls in the download actually offered.
+const release = /^(\d+)\.(\d+)\.\d+$/.exec(version);
+const hasLocalAndCloud = release && (Number(release[1]) > 0 || Number(release[2]) >= 26);
 
 function closing() {
-  const local = releasedAfter(version, LOCAL_LIBRARY_AFTER) ? ' No GitHub? Keep a local library on one machine and connect GitHub later.' : '';
+  const library = hasLocalAndCloud
+    ? 'Start with a free local library to keep it on this machine without GitHub. With a GitHub library, Kiln publishes the exact revision you approve to your repository.'
+    : 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.';
+  const connect = hasLocalAndCloud
+    ? ` Invited testers can choose <a href="${cloudGuide}">Connect to Kiln Cloud</a> in the sidebar. No server setup needed. Personal, expiring links work. Email restrictions and remote requests are off.`
+    : '';
   const faq = [
     ['Do I need an API key?', 'No. Kiln drives the Codex or Claude Code you’re already signed into, on your ChatGPT or Claude plan. Its usage limits still apply. Editing, approving and installing never call a model.'],
     ['Will a test change my code?', 'No. Experiments are read-only, and the output is saved with the exact revision you ran.'],
-    ['Where does an approved skill live?', `In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.${local}`],
-    ['Is Kiln free?', `Yes, and MIT licensed: the app, the CLI and syncing through your own GitHub repository. I’m also building Kiln Cloud, an optional paid service for keeping machines in step without GitHub; it isn’t in any download yet and there’s nothing to buy. I build Kiln on my own; if it saves you time, you can <a href="${kofi}">support it on Ko-fi</a>. <a href="${support}">Other ways to help</a>.`],
+    ['Where does an approved skill live?', library],
+    ['Is Kiln free?', `Yes. The app, CLI and GitHub sync are free and MIT licensed. No subscription required. If Kiln saves you time, you can <a href="${kofi}">support it on Ko-fi</a>. <a href="${support}">Other ways to help</a>.`],
+    ['Do I need Kiln Cloud?', `No. You can <a href="${selfHostGuide}">run your own server</a> if you want sync without GitHub. The hosted development pilot is invitation-only. Use only synthetic, non-sensitive data. There’s no public signup or payment.${connect}`],
   ];
   return `<section class="closing" id="download" aria-labelledby="download-title">
     <div class="get-kiln">

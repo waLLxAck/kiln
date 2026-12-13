@@ -73,16 +73,29 @@ async function checkStatic(run) {
   assert.match(await page.locator('#download .download-button').innerText(), new RegExp(`Download Kiln ${version.replaceAll('.', '\\.')} for`), `${label}: the button names the newest release`);
   // The download section stays short: one honest line about the builds and a link to the install steps in the README.
   const buildNote = await page.locator('#download [data-build-note]').innerText();
-  assert.match(buildNote, /Windows build isn’t signed/, `${label}: Windows build called unsigned`);
-  assert.match(buildNote, /macOS and Linux builds are new and untested/, `${label}: macOS and Linux builds called new and untested`);
+  assert.match(buildNote, /Windows installer is unsigned/, `${label}: unsigned Windows installer`);
+  assert.match(buildNote, /macOS app is ad-hoc signed and unnotarized/, `${label}: macOS signing limits`);
+  assert.match(buildNote, /Testing on macOS and Linux is limited/, `${label}: limited platform testing`);
   assert.ok(await page.locator(`#download a[href="${repository}#download"]`).isVisible(), `${label}: link to the install steps in the README`);
   const closing = await page.locator('#download').innerText();
-  for (const detail of [/SmartScreen/, /notariz/, /Gatekeeper/, /xattr/, /chmod/, /FUSE|libfuse/, /apt install/, /--no-sandbox/, /AppArmor/]) assert.doesNotMatch(closing, detail, `${label}: no install detail (${detail.source}) in the download section`);
+  for (const detail of [/SmartScreen/, /Gatekeeper/, /xattr/, /chmod/, /FUSE|libfuse/, /apt install/, /--no-sandbox/, /AppArmor/]) assert.doesNotMatch(closing, detail, `${label}: no install detail (${detail.source}) in the download section`);
   assert.equal(await page.locator('#download [data-install-note], #download .install-notes').count(), 0, `${label}: no per-platform install notes`);
   assert.doesNotMatch(await page.locator('body').innerText(), /private GitHub repository|account that has access/, `${label}: no private-repository note`);
-  // Kiln Cloud is optional, paid and not available yet: the FAQ says so, and nothing offers a price, a trial or a sign-up.
-  assert.match(await page.locator('.faq').innerText(), /Kiln Cloud, an optional paid service[^]*isn’t in any download yet/, `${label}: Kiln Cloud called optional and not available yet`);
-  assert.doesNotMatch(await page.locator('body').innerText(), /[$€£]\s?\d|per month|free trial|sign up for|subscribe now/i, `${label}: no price, trial or sign-up`);
+  const faq = await page.locator('.faq').innerText();
+  assert.match(faq, /app, CLI and GitHub sync are free[^]*No subscription required/, `${label}: free desktop, CLI and GitHub sync`);
+  assert.match(faq, /Do I need Kiln Cloud\?\s*No\.[^]*hosted development pilot is invitation-only/, `${label}: optional hosted pilot`);
+  assert.match(faq, /only synthetic, non-sensitive data[^]*no public signup or payment/, `${label}: testing and access limits`);
+  assert.equal(await page.locator(`.faq a[href="${repository}/blob/main/docs/KILN_SELF_HOST.md"]`).count(), 1, `${label}: self-hosting guide`);
+  const [major, minor] = version.split('.').map(Number);
+  if (major > 0 || minor >= 26) {
+    assert.match(faq, /free local library[^]*without GitHub/, `${label}: local library without GitHub`);
+    assert.match(faq, /Connect to Kiln Cloud in the sidebar\. No server setup needed/, `${label}: hosted connection from the sidebar`);
+    assert.match(faq, /expiring links work[^]*Email restrictions and remote requests are off/, `${label}: hosted feature limits`);
+    assert.equal(await page.locator(`.faq a[href="${repository}/blob/main/docs/GUIDE.md#kiln-cloud"]`).count(), 1, `${label}: Cloud guide`);
+  } else {
+    assert.doesNotMatch(faq, /local library|Connect to Kiln Cloud/i, `${label}: no 0.26 controls on older releases`);
+  }
+  assert.doesNotMatch(body, /[$€£]\s?\d|per month|free trial|sign up for|subscribe now|optional paid service|isn’t in any download/i, `${label}: no price, trial, sign-up or obsolete Cloud claim`);
   assert.ok(await page.locator(`#download a[href="${repository}/releases"]`).count() >= 1, `${label}: link to all releases`);
   assert.ok(await page.locator(`a[href="${kofi}"]`).count() >= 1, `${label}: Ko-fi link`);
   const supportLinks = await page.locator('a[href$="support/"]').evaluateAll(links => links.map(link => link.href));
@@ -140,7 +153,7 @@ async function checkSupport(run) {
   assert.match(await page.title(), /^Support Kiln — /, `${label}: support title`);
   assert.equal(await page.locator('h1').count(), 1, `${label}: one h1`);
   assert.match(await page.locator('h1').innerText(), /free/);
-  assert.match(await page.locator('.support-letter').innerText(), /Giving unlocks nothing[^]*Kiln Cloud[^]*isn’t available yet/, `${label}: giving unlocks nothing; Kiln Cloud not available yet`);
+  assert.match(await page.locator('.support-letter').innerText(), /Giving unlocks nothing[^]*Kiln Cloud is optional[^]*pilot is invitation-only[^]*gift on Ko-fi won’t get you access/, `${label}: donations do not buy pilot access`);
   const button = page.locator('a.kofi-button');
   assert.equal(await button.count(), 1, `${label}: one Ko-fi button`);
   assert.equal(await button.getAttribute('href'), kofi);

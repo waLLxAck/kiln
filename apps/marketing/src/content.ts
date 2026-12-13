@@ -9,6 +9,8 @@ export const repository = 'https://github.com/waLLxAck/kiln';
 export const releases = `${repository}/releases`;
 /** The install steps for every platform, in the README. */
 export const installGuide = `${repository}#download`;
+export const cloudGuide = `${repository}/blob/main/docs/GUIDE.md#kiln-cloud`;
+export const selfHostGuide = `${repository}/blob/main/docs/KILN_SELF_HOST.md`;
 
 // ---------- downloads ----------
 // One file per platform, all from the newest release, with the URLs GitHub lists for its assets.

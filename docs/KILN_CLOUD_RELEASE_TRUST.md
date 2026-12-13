@@ -37,8 +37,8 @@ entry and exact guest CSP. They exclude local environment files and leave the ch
 
 Set `KILN_PUBLIC_BUILD=1` before building any public artifact. It omits checkout and release folder paths from desktop
 metadata and enforces the same host rules on runtime overrides. Set both `KILN_CLOUD_CONVEX_URL` and
-`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. Neither release workflow configures a
-deployment. Public URLs must be canonical HTTPS origins with DNS labels. Omit trailing dots, paths, credentials, trailing
+`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. The regular 0.26.0 desktop release includes the public addresses of the invitation-only development pilot.
+This grants no account access or remote install permission. Public URLs must be canonical HTTPS origins with DNS labels. Omit trailing dots, paths, credentials, trailing
 slashes, query strings, fragments and explicit default ports. Localhost and its subdomains, IP literals and single-label
 hosts are refused. The desktop and guest page infer the HTTP actions origin for standard `.convex.cloud` API hosts.
 Custom API hosts require `KILN_CLOUD_HTTP_URL` on the desktop and `VITE_CONVEX_HTTP_URL` on the site.
@@ -215,8 +215,8 @@ npx tsx scripts/release-manifest.ts verify-release --require-feeds --dir <downlo
 npx tsx scripts/release-manifest.ts verify-install --app-dir /opt/Kiln --release <version> --arch x64
 ```
 
-- **Publishing a signed release** is not automated, on purpose. It needs a reviewed change to `release.yml`, which this work
-  didn't touch: publish the signed assets, `kiln-release-manifest.json` and `.sig` from the dry run's artifact. A release without
+- **Publishing a signed release** is not automated, on purpose. It needs a reviewed change to `release.yml`
+  to publish the signed assets, `kiln-release-manifest.json` and `.sig` from the dry run's artifact. A release without
   the manifest stays installable by hand, but signed builds won't update to it.
 - **Rotating the release key:**
   - Pin the new key next to the old one and ship a release signed with the old key.

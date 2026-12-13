@@ -2,7 +2,9 @@
 
 You can run Kiln Cloud from the MIT-licensed source without a Kiln subscription. You supply a Convex deployment, a Clerk application and HTTPS hosting for the account and guest pages. You control access and pay any provider costs. The managed service and its payment processing are operated separately.
 
-Use a desktop built from this source. The published 0.25.9 installers predate this option. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+Use the [regular Kiln 0.26.0 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+
+If you’re an invited tester using the hosted pilot, [start from the sidebar](GUIDE.md#link-two-machines). The regular download already has the hosted addresses.
 
 ## Connect a desktop to an existing server
 
@@ -10,7 +12,7 @@ Use a desktop built from this source. The published 0.25.9 installers predate th
 2. Choose **Machines → Connect to your own server**. If this machine is already enrolled, open the **Kiln Cloud** menu in Machines to find the same action.
 3. Enter the origins and choose **Review addresses…**. Check all three in the system dialog. The API and HTTP actions receive device session tokens. The account site handles sign-in and serves the code that opens guest links. Cancel if any address is unfamiliar.
 4. Choose **Save server**, quit Kiln completely and reopen it. Closing the window can leave Kiln running in the tray. The current session stays on its original server until you quit.
-5. In **Machines**, choose **Add this machine to Kiln Cloud** and check the addresses again. Name the machine, choose **Continue in browser**, sign in and enter the code from Kiln. Confirm that the fingerprints match. If Kiln already has an enrollment for this exact connection, it resumes it when you restart.
+5. In **Machines**, choose **Add this machine to Kiln Cloud** and check the addresses again. Name the machine, choose **Continue in browser** and sign in. Check that the fingerprints match before entering the code from Kiln and choosing **Approve**. If Kiln already has an enrollment for this exact connection, it resumes it when you restart.
 6. On the first trusted machine, save a [recovery key](KILN_CLOUD_RECOVERY.md) and wait for confirmation. Add another machine with the same three origins and the same account. Compare fingerprints on both machines before trusting and confirming.
 
 Kiln keeps the reviewed public addresses in `<private data>/cloud/server.json`. A saved choice takes priority over the runtime environment and build defaults. A damaged or invalid choice leaves Cloud off. In **Connect to your own server**, use **Restore default…** to review the default or return to local use if there is none. Quit and reopen Kiln to apply the change.
@@ -75,7 +77,7 @@ For separate sites, send the first set of routes to the actions origin and host 
 
 ### 4. Build and check the desktop
 
-Run `npm start` and use the connection steps above. To distribute a build with a default server, supply the matching public origins when building.
+To test from source, run `npm start` and use the connection steps above. To distribute a build with a default server, supply the matching public origins when building.
 
 ```sh
 KILN_PUBLIC_BUILD=1 \

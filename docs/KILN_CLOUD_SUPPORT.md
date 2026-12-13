@@ -1,12 +1,15 @@
 # Kiln Cloud help
 
-**The public 0.25.9 download does not include Kiln Cloud.** These answers cover [configured preview builds](KILN_CLOUD_SETUP.md). The desktop, CLI, GitHub workflows and `kiln sync` are free. Source builds can also use a free local library without GitHub or a [self-managed service](KILN_SELF_HOST.md) without a Kiln subscription. You provide the hosting and cover any provider costs. See the [user guide](GUIDE.md#kiln-cloud).
+The [regular Kiln 0.26.0 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
+
+**The hosted pilot is invitation-only.** It runs in development. Use only synthetic, non-sensitive test data. There’s no public signup or payment. Personal, expiring links work. Email-restricted links and remote requests are disabled. You can also [run your own server](KILN_SELF_HOST.md) without a Kiln subscription and cover your own provider costs.
 
 ## Getting started
 
-- **No Cloud connection.** In a source build, choose **Machines → Connect to your own server**, verify the operator’s addresses and restart Kiln. The website can't add a machine on its own. If the account site says it isn't configured, ask whoever runs the evaluation to check its public build settings.
-- **Access required.** Sign in with the account your operator added. If the account site says access isn’t configured, contact the operator. Signing in alone can’t add a machine. The hosted pilot is invitation-only, with remote requests and email delivery disabled.
-- **Access confirmed but no machine appeared.** Choose **Continue** for an unfinished request in the same tab. Otherwise open **Machines → Add this machine to Kiln Cloud** in the configured desktop. Check the account and fingerprint before typing the code.
+- **Invited to the hosted pilot.** Open a library and choose **Connect to Kiln Cloud** in the sidebar. Kiln shows a code and opens your browser. Sign in with your invited Google account through Clerk. No manual server setup is needed. [Check the account and fingerprint](GUIDE.md#link-two-machines), enter the code shown in Kiln and choose **Approve**.
+- **Using your own server.** Choose **Machines → Connect to your own server**, verify the operator’s addresses and restart Kiln. A saved server takes priority over the hosted default, including after an update. Check its addresses and choose **Continue in browser** to sign in. To switch back, review **Restore default…**, quit Kiln and reopen it. [Connections have separate keys and settings](KILN_SELF_HOST.md#connect-a-desktop-to-an-existing-server).
+- **Access required.** Check that you signed in with the invited account or the account your server operator added. Sign-in alone doesn’t grant access. If access is missing, ask the operator to check the access list.
+- **Access confirmed but no machine appeared.** Choose **Continue** for an unfinished request in the same tab. Otherwise start again from Kiln. The website can’t add a machine on its own.
 - **Waiting for trust.** On a trusted machine choose **Trust…** and compare the waiting machine's fingerprint. On the new machine choose **Confirm…** and compare the first machine's fingerprint. Stop if either differs. Signing in alone can't open the library. On the first machine, save a recovery key before adding another.
 - **No skills on the second machine.** Reports carry no skill files. Publish an approved test skill from the first machine. On the other, open **Machines → Skills in Kiln Cloud**, choose **Join** if offered, review and approve the exact version, pick a personal location and use **Sync here…**.
 
@@ -82,6 +85,8 @@ The hosted pilot disables requests. These steps apply where the operator allows 
 - **Two versions are waiting.** Two machines published at about the same time. **Compare versions…**, then **Make current** for the one you want and **Set aside** the other. Nothing was lost.
 
 ## Guest links
+
+In the hosted pilot, use **Anyone with the link** and send it privately. The email checks below apply only to services with email delivery enabled.
 
 - **A share link won't save.** Use **Open** on a connected desktop configured for the link's site, even while signed out. With no matching deployment, check the site with the sender and use the browser. **Save as draft** works once per preview and in the same library. A restricted link needs a new inbox code when reopened. Ask the sender about expired, revoked or unavailable links.
 - **No email code.** Check the exact address with the sender and look in spam. The same response is shown for a wrong address. Codes expire after ten minutes. The service briefly processes the address and code, stores keyed checks and queues both encrypted for delivery. The mail provider, Resend, sees the address and code and may retain delivery logs. It gets no link or skill.

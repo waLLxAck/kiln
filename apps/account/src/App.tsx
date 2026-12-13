@@ -264,8 +264,8 @@ export function KeptData({ hint }: { hint: string | null }) {
 export function FirstMachine() {
   return <>
     <h2>Add your first machine</h2>
-    <p>Once you have access, open the Kiln desktop app configured for this site. Choose <b>Machines → Add this machine to Kiln Cloud</b>, name it and select <b>Continue in browser</b>. Enter the code from Kiln on the page it opens.</p>
-    <p className="muted small">No GitHub needed. To use a different server in a source build, choose <b>Machines → Connect to your own server</b>, verify the addresses with your operator and restart Kiln. The 0.25.9 download doesn’t include Kiln Cloud.</p>
+    <p>For the invite-only hosted pilot, open Kiln 0.26.0 or later and choose <b>Connect to Kiln Cloud</b> in the sidebar. Sign in with the Google account on your invitation and enter the code from Kiln to approve this machine.</p>
+    <p className="muted small">No GitHub needed. If you use a self-managed server, first choose <b>Machines → Connect to your own server</b>, verify the addresses with your operator and restart Kiln. Then choose <b>Machines → Add this machine to Kiln Cloud</b> and <b>Continue in browser</b>.</p>
   </>;
 }
 

@@ -29,7 +29,7 @@ This guide covers everything the [README](../README.md) summarises. Together the
 - [Panels and performance logs](#panels-and-performance-logs)
 - [The problems behind the workflow](#the-problems-behind-the-workflow)
 - [Machines](#machines)
-- [Kiln Cloud](#kiln-cloud) (optional preview for configured source builds)
+- [Kiln Cloud](#kiln-cloud) (optional, hosted by invitation or self-managed)
 - [Product boundaries](#product-boundaries)
 - [Notes for older libraries and releases](#notes-for-older-libraries-and-releases)
 
@@ -62,7 +62,7 @@ What ships today:
 | Usage | See which skills your agents used on this machine (uses, trend, last use, projects), installed skills nobody uses, used skills that aren't in the library or approved (import them in one click), and tokens with an estimated cost by model, project, month and Kiln run, all read locally from Claude Code's and Codex's session logs. |
 | Features added in 0.22.0 | Keeping outside edits, a code editor, background GitHub sync, run notifications and a run queue, and keyboard navigation and undo. Always on. |
 
-Everything above is free. [Kiln Cloud](#kiln-cloud) can keep machines in step without GitHub in a configured source build. The 0.25.9 downloads have no Cloud connection.
+Everything above is free. Kiln 0.26.0 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
 
 ## Installing
 
@@ -70,43 +70,41 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-**Windows.** The installer is unsigned, so Windows SmartScreen may warn you before it runs: choose **More info**, then **Run anyway**. It installs per user and lets you choose the installation folder.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.26.0 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.26.0). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
-**macOS.** Open the disk image and drag Kiln to Applications. The app is ad-hoc signed (so it runs on Apple silicon) but not notarized by Apple, so Gatekeeper blocks the first launch. Right-click Kiln in Applications and choose **Open**; on macOS 15 and later, try to open it once, then choose **Open Anyway** in System Settings → Privacy & Security. Alternatively, clear the quarantine flag in Terminal:
+**Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
-```sh
-xattr -dr com.apple.quarantine /Applications/Kiln.app
-```
+**macOS.** Open the disk image and drag Kiln to Applications. The app is ad-hoc signed and Apple hasn’t notarized it, so Gatekeeper may block the first launch. If you trust the download, review the warning in System Settings → Privacy & Security.
 
 **Linux.** There are three files. The AppImage is one executable file:
 
 ```sh
-chmod +x Kiln-0.19.1-x86_64.AppImage
-./Kiln-0.19.1-x86_64.AppImage
+chmod +x Kiln-0.26.0-x86_64.AppImage
+./Kiln-0.26.0-x86_64.AppImage
 ```
 
 AppImages need FUSE 2. If it fails with `dlopen(): error loading libfuse.so.2`, install it (`sudo pacman -S fuse2` on Arch, `sudo apt install libfuse2` on Debian and older Ubuntu, `sudo apt install libfuse2t64` on Ubuntu 24.04 and later), or run it without FUSE:
 
 ```sh
-./Kiln-0.19.1-x86_64.AppImage --appimage-extract-and-run
+./Kiln-0.26.0-x86_64.AppImage --appimage-extract-and-run
 ```
 
 The tar.gz is the same app as a plain folder and needs no FUSE. Unpack it anywhere and run `kiln-workbench` inside:
 
 ```sh
-tar -xzf Kiln-0.19.1-x64.tar.gz
-./Kiln-0.19.1-x64/kiln-workbench
+tar -xzf Kiln-0.26.0-x64.tar.gz
+./Kiln-0.26.0-x64/kiln-workbench
 ```
 
 The Debian/Ubuntu package adds Kiln to the applications menu (the package is named `kiln-workbench`; remove it with `sudo apt remove kiln-workbench`):
 
 ```sh
-sudo apt install ./kiln_0.19.1_amd64.deb
+sudo apt install ./kiln_0.26.0_amd64.deb
 ```
 
-Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. If Kiln still exits with a sandbox error (the AppImage or the tar.gz), start it with `--no-sandbox`, for example `./Kiln-0.19.1-x86_64.AppImage --no-sandbox`. The .deb installs an AppArmor profile meant to keep the sandbox on. Kiln itself never turns the sandbox off.
+Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. The .deb installs an AppArmor profile meant to keep the sandbox on.
 
-**Requirements.** The 0.25.9 downloads require Git and the [GitHub CLI](https://cli.github.com/) (`gh`), signed in. First launch creates or opens your Kiln repository there. Source builds also let you [start with a local library](#set-up-a-library) without GitHub. Managed runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH.
+**Requirements.** You can [start with a local library](#set-up-a-library) without GitHub. For a GitHub library, install Git and sign in with the [GitHub CLI](https://cli.github.com/) (`gh`). Managed runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH.
 
 ## Core workflow
 
@@ -116,7 +114,7 @@ Kiln keeps your library in a GitHub repository it manages, or in a local library
 - **Approved** means you reviewed an exact revision. Only approved revisions can be installed. A local library records the approval here. A GitHub library queues your approval for publication. A revision received from the [Cloud account library](#publish-approve-and-sync-here) needs separate permission to publish to GitHub.
 - **Installed**: a copy of the approved version sits in an agent's skills folder.
 
-First launch walks through connecting GitHub and creating or opening your Kiln repository, or starting with a local library; nothing else is available until one is chosen. Only a repository Kiln created counts, and a local library only in a folder of Kiln's own. Your own skills repositories, including one that had the Kiln layout added in place, are import sources: their skills come in as drafts to approve.
+On a fresh installation, choose **Start with a local library** or **Connect GitHub instead…**. Invited testers can also choose **Connect to Kiln Cloud** on the welcome screen. This starts a local library and opens sign-in in your browser. Only a repository Kiln created counts, and a local library only in a folder of Kiln's own. Your own skills repositories, including one that had the Kiln layout added in place, are import sources: their skills come in as drafts to approve.
 
 The left rail follows the same path. **Library** holds everything live; under **Stages**, **Drafts**, **Testing** and **Approved** show items by status and **Installed** shows skills and agents with at least one copy on this machine, each with a count. Choosing a stage filters the library; choosing a collection clears the stage. Collections, **Archive** and **Trash** come next, then the tools: **Experiments**, **Config files**, **Machines**, **Activity** and **Settings & repository**.
 
@@ -140,7 +138,7 @@ The main Codex default is **GPT‑6.1 Sol / xhigh**. CLI commit messages default
 
 The default quick-search shortcut is **Ctrl+Shift+Space** (**Cmd+Shift+Space** on macOS) and can be changed in Settings. Global shortcuts may not work under Wayland on Linux.
 
-See [what changed in 0.25.9](releases/0.25.9.md).
+See [what changed in 0.26.0](releases/0.26.0.md).
 
 ## Quick search
 
@@ -163,7 +161,7 @@ The footer shows the keys for the highlighted row, and each one can be clicked. 
 
 ## Set up a library
 
-1. On first launch, sign in with the official `gh` CLI and create a Kiln repository on GitHub (or open one Kiln created earlier). In a source build, you can choose **Start with a local library** without GitHub. Your drafts, approvals and installs work on this machine. The status bar says **Local library** and approvals read **approved locally**. Kiln makes no Git commits, pushes or fetches for this library. Setup offers this for the current folder only when it is Kiln's own: never a folder in a Git repository (yours or anyone's), a skills repository, or a folder of other files. Otherwise **Create a local library** makes a new folder under one you choose, and the CLI's `repository useLocally` is refused the same way. **Settings → Kiln library → Connect GitHub…** opens setup to create or open a Kiln repository in a folder of its own and switch Kiln to it; the local library stays as it is. To take its items along, use **Export library** first and **Restore export** in the new repository (approvals there need a fresh review); **Keep using the local library** goes back. Choose your skill and agent locations to bring existing and new entries into the library automatically as drafts. **Import from a skills repository** brings in skills from a different local repository or GitHub; supporting and linked files come along. Review and approve the entries you want. Two different skills with the same name stay separate items, with their source folders shown in the library and item header. **Settings & repository** has the same location choices and repository imports later, including **Connect a different repository**.
+1. On first launch, sign in with the official `gh` CLI to create or open a Kiln repository on GitHub, or choose **Start with a local library** without GitHub. In a local library, drafts, approvals and installs work on this machine. The status bar says **Local library** and approvals read **approved locally**. Kiln makes no Git commits, pushes or fetches for this library. Setup offers this for the current folder only when it is Kiln's own: never a folder in a Git repository (yours or anyone's), a skills repository, or a folder of other files. Otherwise **Create a local library** makes a new folder under one you choose, and the CLI's `repository useLocally` is refused the same way. **Settings → Kiln library → Connect GitHub…** opens setup to create or open a Kiln repository in a folder of its own and switch Kiln to it; the local library stays as it is. To take its items along, use **Export library** first and **Restore export** in the new repository (approvals there need a fresh review); **Keep using the local library** goes back. Choose your skill and agent locations to bring existing and new entries into the library automatically as drafts. **Import from a skills repository** brings in skills from a different local repository or GitHub; supporting and linked files come along. Review and approve the entries you want. Two different skills with the same name stay separate items, with their source folders shown in the library and item header. **Settings & repository** has the same location choices and repository imports later, including **Connect a different repository**.
 2. In **Settings → Skill & agent locations**, choose **Agents** (`~/.agents/skills`, shared by Codex, Copilot and other clients) and **Claude** (`~/.claude/skills`). Both skill and client-specific agent-definition paths are shown. Existing and new skills and agent definitions in checked locations appear in the library automatically as unapproved drafts. Kiln watches for arrivals, checks at startup and on library refresh, and makes a lightweight fallback check every minute. Identical content is not duplicated, and editing or deleting a library item does not make its original folder reappear as another draft. External edits to an existing copy can be brought in with **Keep these changes**. Optional `.codex/skills` and `.copilot/skills` copies are under **Client-specific locations**; Copilot project copies use `.github/skills`. The **Installs** section of an item's rail shows one toggle per personal location; copies anywhere else, such as project copies under **Projects**, are listed with one action each; client-specific copies are in a disclosure. See [verified compatibility and sources](SKILL_LOCATIONS.md).
 3. Browse **Library**, or a stage such as **Approved** in the rail; type `kind:skill` in the query bar for skills only. **Archive** holds rejected and archived items. Right-click any item for status, favourite, install, move and trash actions. Right-click a collection in the sidebar to add a subfolder, rename or delete it, and drag it to nest or reorder it; deleting asks whether its items stay in the library or move to Trash. Items in **Trash** can be restored or deleted permanently.
 4. **Test** opens the experiments grid, where you run an experiment with Codex or Claude Code (or a manual handoff); output and the agent assessment are saved automatically against the exact revision. **Create skill** asks the chosen agent to draft a SKILL.md from a prompt, image or note using Kiln's bundled writing-for-agents guidance; the draft arrives as a new unapproved skill linked to its source.
@@ -583,7 +581,7 @@ Kiln 0.20.0 and later check the [releases page](https://github.com/waLLxAck/kiln
 - **Windows, the Linux AppImage and the .deb:** **Download** fetches the update in the background while you keep working. **Restart to update** then installs it and reopens Kiln. The .deb asks for your administrator password. Nothing downloads until you click, and closing Kiln doesn't install anything.
 - **macOS and the Linux tar.gz:** **Get <version>** opens the release page. Replace `Kiln.app` in Applications, or unpack the new tar.gz over the old folder. macOS only lets apps signed with an Apple Developer ID replace themselves, and Kiln's macOS builds aren't signed that way yet.
 
-Settings → Updates also has **Check now** and **Stop checking**. Versions before 0.20.0 don't check GitHub: download 0.20.0 once from the releases page, and later versions arrive in the app.
+Settings → Updates also has **Check now** and **Stop checking**. For versions before 0.20.0, download the latest release once to start getting update notifications.
 
 Windows builds made from a local checkout can update themselves in the app; see [DEVELOPMENT.md](DEVELOPMENT.md#local-builds-developers).
 
@@ -627,7 +625,7 @@ Distilling a captioned YouTube video creates a collection of reusable entries wi
 
 ## Machines
 
-**Machines** shows what is installed where on this machine. In the public download and source builds without a Cloud deployment, **Add a machine · Coming soon** is a placeholder. To set up another computer from GitHub, clone the library there and press **Install everything marked for this machine** in Settings (see [Set up a library](#set-up-a-library)).
+**Machines** shows what is installed where on this machine. With [Kiln Cloud](#kiln-cloud) connected, you can also compare reports from your other trusted machines. To set up another computer from GitHub, clone the library there and press **Install everything marked for this machine** in Settings (see [Set up a library](#set-up-a-library)).
 
 - **Matrix.** Rows are skills and agents with their approved revision (and a **newer draft** marker), and for a skill the model-invocation switch (see [Model invocation and session start](#model-invocation-and-session-start)); columns are this machine's locations, grouped Personal and Projects.
 - **Filters.** The chips above the matrix are its legend, each with how many cells are in that state: ✓ **Installed**, ⚠ **Changed outside Kiln**, ↑ **Outdated** (an older approved revision), ◉ **Not managed** (found, but Kiln didn't install it), dashed ↓ **Marked** (in the library's personal installs but not installed here yet; shown only when there are some), ○ **Not installed**, and hatched **Can't install** (approve first, or the location isn't read by the agent's client). Click a chip to show only the items with a cell in that state; chosen chips add up (installed *or* not managed), and the row's other cells fade so the matching ones stand out. A chip with nothing in it can't be chosen. **Model can invoke**, after them, shows only the skills a model may invoke on its own (the library's `is:model-invoked`). **All** clears the chips and **Needs attention** chooses Changed outside Kiln, Outdated and Not managed. Below them, **Filter by name** narrows the rows by title (Esc clears it), **All locations / Personal / Projects** shows or hides the column groups, and **All kinds / Skills / Agents** appears when the library has both. While anything is filtered, the toolbar says how many items are shown with **Clear filters** beside it. Machines remembers the filters until you change them.
@@ -639,27 +637,29 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 
 ## Kiln Cloud
 
-**Kiln Cloud is an optional preview.** The 0.25.9 downloads use GitHub and have no Cloud connection. These steps describe [configured source builds](KILN_CLOUD_SETUP.md) with test data. Run the [self-managed deployment template](KILN_SELF_HOST.md) without a Kiln subscription using your own Clerk, Convex and hosting accounts. Provider costs may apply. The separately operated hosted pilot is invitation-only. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) for troubleshooting.
+**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.26.0 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
+
+**The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). The pilot disables email-restricted guest links and remote requests. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
 
 ### Why use it
 
 | Workflow | What you need | How another machine gets a skill |
 | --- | --- | --- |
-| Free local library in source builds | No account | Export and restore a copy, then review it there |
-| Free GitHub workflow | Git, the GitHub CLI and your repository | Pull from the repository and run `kiln sync` |
-| Optional Kiln Cloud preview | A configured build, account access and trusted machines | Publish a selected skill, then review it and use **Sync here** on the other machine |
+| Free local library | No account | Export and restore a copy, then review it there |
+| Free GitHub workflow | Git, the GitHub CLI and your repository | Run `kiln sync` to pull the library and install approved skills |
+| Optional Kiln Cloud | Access to your own server or the hosted pilot, and trusted machines | Publish a selected skill, then review it and use **Sync here** on the other machine |
 
 A published Cloud version stays available while the original machine sleeps. Cloud doesn't back up the whole library. Drafts, trials, transcripts, machine credentials and local configuration stay out of Cloud sync. Check the text and attachments you publish or share for anything sensitive. Using Cloud alongside GitHub keeps their publication choices separate.
 
 ### Link two machines
 
-If your source build has no default service, choose **Machines → Connect to your own server**. Check the API, HTTP actions and account addresses with your operator before saving. Quit Kiln completely and reopen it. Enrollment and sharing choices are separate for each set of addresses.
+The regular download has the **hosted pilot** addresses built in. For **self-hosting**, [connect to your own server](KILN_SELF_HOST.md#connect-a-desktop-to-an-existing-server) first. Kiln keeps your saved server choice when you update. Each server has separate enrollments and sharing choices.
 
-1. **Start on Desktop.** Choose **Start with a local library** or open your GitHub library. In **Machines → Add this machine to Kiln Cloud**, choose a label and **Continue in browser**. Sign in on the account site. Check the account and fingerprint before entering the code shown in Kiln. If the browser fails to open, use the page address Kiln shows.
-2. **Check access.** Look for **Self-managed access** or **Pilot access** on the account site. If access is missing, check your sign-in and ask the operator to confirm the access list. On a service that offers a subscription, wait for server confirmation under **Subscription**. Choose **Continue** for an unfinished request in the same tab, or restart in Kiln if the ten-minute code expired. Signing in alone adds no machine.
+1. **Start on Desktop.** In your local or GitHub library, choose **Connect to Kiln Cloud** in the sidebar. For the hosted pilot, Kiln opens the browser and shows a code straight away. You can rename the machine later in **Machines**. For a saved server, check the addresses, name this machine and select **Continue in browser**.
+2. **Approve the machine.** For the pilot, sign in with your invited Google account through Clerk. On your own server, use the account your operator added. Check the account and compare the fingerprint on the page with the one in Kiln. If they match, enter the eight-character code from Kiln and choose **Approve**. Signing in alone adds no machine. If the browser doesn’t open, choose **Open the page again** in Kiln. If the code expires after ten minutes, start again.
 3. **Protect the first machine.** It creates the library key and is trusted immediately. Choose **Machines → Kiln Cloud → Recovery key…** and store the file offline, away from your computers. Enrollment shares public keys, connection times and an encrypted profile. It starts no reports, publishing, preference sync or remote permissions.
-4. **Add Laptop to the same account.** It waits for trust. On Desktop, select **Trust…** and compare Laptop's fingerprint with Laptop's screen. On Laptop, use **Confirm…** to compare Desktop's fingerprint with Desktop's screen. Stop on any mismatch. Until confirmed, Laptop can't use the key to open your library. Use **Verify…** to check a machine trusted elsewhere.
-5. **Try one skill.** On Desktop, choose **Machines → Skills in Kiln Cloud → Publish…** for an approved skill. On Laptop, **Join** the account library if prompted, **Review…** the files, **Approve here**, choose a personal location and preview **Sync here…**. Desktop can be offline after publishing.
+4. **Add Laptop to the same account.** Repeat the first two steps on Laptop. It waits for trust. On Desktop, select **Trust…** and compare Laptop's fingerprint with Laptop's screen. On Laptop, use **Confirm…** to compare Desktop's fingerprint with Desktop's screen. Stop on any mismatch. Until confirmed, Laptop can't use the key to open your library. Use **Verify…** to check a machine trusted elsewhere.
+5. **Try one skill.** On Desktop, choose **Machines → Skills in Kiln Cloud → Publish…** for an approved test skill. On Laptop, **Join** the account library if prompted, **Review…** the files, **Approve here**, choose a personal location and preview **Sync here…**. Desktop can be offline after publishing.
 
 A trusted machine can read account skills, shared reports and synced settings, trust another machine, publish or withdraw versions and create or revoke guest links, subject to access. It needs separate permission to ask another machine for anything. Waiting machines count against the machine limit. See [recovery](#lost-machines-keys-and-recovery) if none can grant trust.
 
@@ -740,15 +740,17 @@ Nothing from Kiln Cloud or from a share link is ever approved or installed for y
 
 ### Share one skill with a link
 
+In the hosted pilot, choose **Anyone with the link**. Send the expiring link privately and use a synthetic test skill. Anyone who gets the link can open the shared copy, including someone it’s forwarded to.
+
 1. **Create.** On a trusted, connected machine with publishing access, choose **Share** on a locally approved skill. Check the account, files, metadata and warnings. Remove sensitive material first. Choose an expiry (seven days by default, up to 30), select who can open it and choose **Create link and copy**. This shares a separate encrypted snapshot of one revision. It includes no later edits and grants no library access.
 2. **Send privately.** The fragment after `#` contains the key. Anyone with an unrestricted link can decrypt the copy without an account. Treat the whole link like a password. Kiln Cloud keeps a verifier and sees size, expiry, status and access counts. The sender can see open and download counts.
-3. **Restrict by email where available.** The pilot disables email delivery. **Only this email address** adds an inbox check where email delivery is configured. Send the link yourself. Kiln Cloud processes the address when you set the restriction and when a guest requests or verifies a code. It stores keyed checks and queues the address and code encrypted for delivery. The email provider, Resend, receives the address and code and may retain delivery logs. It gets no link, key or skill. The check proves access to that inbox.
+3. **Restrict by email on a server with email delivery.** **Only this email address** adds an inbox check. Send the link yourself. Kiln Cloud processes the address when you set the restriction and when a guest requests or verifies a code. It stores keyed checks and queues the address and code encrypted for delivery. The email provider, Resend, receives the address and code and may retain delivery logs. It gets no link, key or skill. The check proves access to that inbox.
 4. **Open.** A guest can preview text and download files in the browser, even without a Kiln installation. In a desktop build configured for the same site, use **Settings → Open a shared skill…** and choose **Open** even while signed out. **Save as draft** makes an independent, unapproved skill in **Shared with me**. Check scripts and instructions before using it.
 5. **End access.** From any connected, trusted machine, use **Settings → Export & recovery → Your share links…** to revoke a link, even after deleting the local skill. Links also stop working at expiry, when the creating machine is removed or when the account loses read access. Revocation can't recall saved copies. See [guest link details](KILN_CLOUD_SHARING.md).
 
 ### Subscription, export and deletion
 
-**Self-managed and pilot access** depends on the operator’s access list. Neither requires checkout. Export what you need before the operator removes your account from the list. Removing access has no subscription grace period.
+**Self-managed and pilot access** depends on the operator’s access list. Neither offers checkout or requires a subscription. Export what you need before the operator removes your account from the list. Removing access has no subscription grace period.
 
 **On a managed service with subscriptions**, the account site's **Subscription** card shows status and deadlines. Stripe handles checkout, payment details and **Manage subscription**. The server checks payment before granting access. The payment, cancellation and read-only rules below apply only to these subscriptions.
 
@@ -776,17 +778,17 @@ Nothing from Kiln Cloud or from a share link is ever approved or installed for y
 
 ## Product boundaries
 
-- The library is local. Your own approvals publish in a connected GitHub library. A local-only library has no automatic backup. Cloud publication is a separate choice in configured evaluation builds.
+- The library is local. Your own approvals publish in a connected GitHub library. A local-only library has no automatic backup. Publishing a skill to Kiln Cloud is a separate choice.
 - Managed agent runs support Codex and Claude Code. Copilot supports skills and agent-definition import/installation, not built-in experiment execution.
 - Automated capture and experiments request read-only access. Item chat has broader file and command access. Agent interactions use the official clients and show a consent notice; normal editing, approval and installation do not invoke a model.
 - Local run folders hold private inputs and transcripts. Normal export/publishing excludes reserved session data and machine-specific paths; authored text and arbitrary attachments are not automatically secret-redacted.
 - External client hooks can be edited in Config files; Kiln does not execute them itself.
 - MCP servers are installed into client configs, never started or tested by Kiln. Which servers are installed is recorded on this machine only (receipts), not in the library, so another machine installs them from its own item pages. Secrets stay in each machine's environment.
 - Usage reads Claude Code's and Codex's session logs on this machine only; Copilot's aren't read, other machines' use isn't combined, and a Codex skill the agent chose itself is inferred from a SKILL.md read. Dollar figures are estimates from list prices, not billing.
-- Kiln has no SSH command runner or unattended remote installer. The public download has no Kiln Cloud deployment. [Requests between machines](#requests-between-machines) require a configured preview, a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
-- The 0.25.9 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
+- Kiln has no SSH command runner or unattended remote installer. The hosted pilot disables [requests between machines](#requests-between-machines). A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
+- The 0.26.0 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
 
-This is the local workflow release, with GitHub onboarding and standardized migration. See [implementation and verification](IMPLEMENTATION.md) for what has been checked and what remains.
+See [implementation and verification](IMPLEMENTATION.md) for earlier checks of the local workflow.
 
 The marketing site is based on these facts. Its interactive skills panel, capture, test run and approval use sample states and condensed library prompts; they do not connect to the visitor’s files, call a model or claim measured outcomes.
 

@@ -1,8 +1,11 @@
 # Kiln Cloud guest sharing
 
-A private, expiring link to one skill that anyone can open **without a Kiln account**, optionally limited to one email address.
+A personal, expiring link shares one skill **without requiring the recipient to have a Kiln account**.
 The person sharing needs a trusted machine with [publishing access](../convex/lib/policy.ts).
-Recipients can use a browser or a signed-out Kiln desktop. Email delivery is disabled in the hosted pilot.
+Recipients can use a browser or a signed-out Kiln desktop.
+
+In the [hosted development pilot](GUIDE.md#kiln-cloud), use only synthetic, non-sensitive skills.
+Anyone with the link can open the copy. Send it privately. Email restrictions are available only on other servers with email delivery enabled.
 
 A link shares one exact, locally approved revision as an independent encrypted snapshot. It is not a release
 ([KILN_CLOUD_RELEASES.md](KILN_CLOUD_RELEASES.md)): it uses none of the account's keys, reads nothing from releases or inventories,
