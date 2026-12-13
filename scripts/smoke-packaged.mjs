@@ -7,18 +7,32 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { extractFile } from '@electron/asar';
 import { _electron as electron } from '@playwright/test';
+import { resolveCloudConfig } from '../packages/cloud/origins.mjs';
 
 const executablePath = path.resolve(process.argv[2] ?? '');
 assert.ok(fs.existsSync(executablePath), `No executable at ${executablePath}`);
 const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+const resources = path.resolve(path.dirname(executablePath), process.platform === 'darwin' ? '../Resources' : 'resources');
+const { cloud } = JSON.parse(extractFile(path.join(resources, 'app.asar'), path.join('dist', 'build-info.json')).toString('utf8'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-smoke-'));
-const app = await electron.launch({ executablePath, env: { ...process.env, KILN_LIBRARY: path.join(root, 'library'), KILN_LOCAL: path.join(root, 'private') }, timeout: 90_000 });
+// A runtime override would hide an incorrectly packaged default.
+const app = await electron.launch({ executablePath, env: { ...process.env, KILN_LIBRARY: path.join(root, 'library'), KILN_LOCAL: path.join(root, 'private'),
+  KILN_CLOUD_CONVEX_URL: '', KILN_CLOUD_HTTP_URL: '', KILN_CLOUD_ACCOUNT_URL: '' }, timeout: 90_000 });
 try {
   const page = await app.firstWindow();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.getByRole('heading', { name: 'Set up your Kiln repository', exact: true }).waitFor({ timeout: 150_000 });
+  await page.getByRole('heading', { name: cloud ? 'Welcome to Kiln' : 'Set up your Kiln repository', exact: true }).waitFor({ timeout: 150_000 });
+  // Reading this state is local. Never start enrollment or open a browser during a release check.
+  const state = await page.evaluate(() => window.kiln.call('cloud.state'));
+  assert.equal(state.status, cloud ? 'signedOut' : 'unconfigured');
+  if (cloud) {
+    assert.deepEqual(state.server.active, resolveCloudConfig(cloud, { publicBuild: true }));
+    assert.equal(state.server.custom, false, 'using the packaged server');
+    assert.equal(state.server.restart, false);
+  }
   const snapshot = await page.evaluate(() => window.kiln.call('snapshot'));
   assert.equal(path.resolve(snapshot.root), path.join(root, 'library'), 'the backend opened the isolated library');
   assert.equal(snapshot.items.length, 0, 'the new library is readable');
@@ -30,7 +44,7 @@ try {
   assert.equal(bridge.platform, main.platform, 'the renderer sees the same platform');
   // Published builds follow GitHub releases. They install in place on Windows and from a .deb (resources/package-type); macOS builds
   // are not Developer ID signed and the tar.gz has no installer, so those open the release page. Reading the status makes no request.
-  const debPackage = fs.existsSync(path.join(path.dirname(executablePath), 'resources', 'package-type'));
+  const debPackage = fs.existsSync(path.join(resources, 'package-type'));
   assert.equal(bridge.update.sourceKind, 'github', 'published builds follow GitHub releases');
   assert.equal(bridge.update.install, main.platform === 'win32' || (main.platform === 'linux' && debPackage) ? 'app' : 'download', 'installs in place only where the platform allows');
   const logs = path.join(root, 'private', 'desktop', 'logs', 'performance.jsonl');

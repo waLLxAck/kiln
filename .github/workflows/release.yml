@@ -2,8 +2,7 @@ name: Release
 
 # Pushing a version tag (for example v0.18.1) builds Kiln for Windows, Linux and macOS, each on its own runner, and publishes
 # all of them in one release with that version's notes from docs/releases/, a combined SHA256SUMS.txt and the latest*.yml feeds
-# the in-app updater reads. Public builds record no
-# build folder (KILN_PUBLIC_BUILD=1).
+# the in-app updater reads. Only the distribution step gets the public Kiln Cloud origins.
 #
 # Running it by hand (workflow_dispatch) is a dry run: it builds and inspects every installer and uploads them as workflow
 # artifacts, but publishes nothing.
@@ -13,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -30,6 +29,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -49,10 +50,20 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TMPDIR: ${{ runner.temp }}
-      # The publish job uploads the files; stop electron-builder from publishing on its own when it sees a tag.
-      - run: npm run ${{ matrix.dist }} -- --publish never
+      # Build the same unsigned app on tags and dry runs. Leave the launch tests without runtime overrides
+      # so they exercise the defaults from app.asar. Only the publish job can create a release.
+      - name: Build and verify the public installers and updater feed
+        shell: bash
         env:
           KILN_PUBLIC_BUILD: '1'
+          KILN_CLOUD_CONVEX_URL: https://energized-chihuahua-510.convex.cloud
+          KILN_CLOUD_HTTP_URL: https://energized-chihuahua-510.convex.site
+          KILN_CLOUD_ACCOUNT_URL: https://kiln-cloud-account.vercel.app
+        run: |
+          npm run ${{ matrix.dist }} -- --publish never
+          node scripts/verify-stable-release.mjs "$RUNNER_OS"
+          ls -l upload
+          file upload/* || true
       # Start each packaged build once and check its window opens (Linux under a virtual display, again from the tar.gz below; macOS
       # from the arm64 dmg below).
       - name: Start the packaged Windows app
@@ -63,21 +74,6 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y xvfb
           xvfb-run --auto-servernum node scripts/smoke-packaged.mjs release/linux-unpacked/kiln-workbench
-      - name: Collect the installers
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-          mkdir upload
-          case "$RUNNER_OS" in
-            Windows)
-              cp "release/Kiln-Setup-$version.exe" "release/Kiln-Setup-$version.exe.blockmap" release/latest.yml upload/ ;;
-            Linux)
-              cp "release/Kiln-$version-x86_64.AppImage" "release/kiln_${version}_amd64.deb" "release/Kiln-$version-x64.tar.gz" release/latest-linux.yml upload/ ;;
-            macOS)
-              cp "release/Kiln-$version-arm64.dmg" "release/Kiln-$version-x64.dmg" "release/Kiln-$version-arm64.zip" "release/Kiln-$version-x64.zip" release/latest-mac.yml upload/ ;;
-          esac
-          ls -l upload
-          file upload/* || true
       - name: Inspect the Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -89,17 +85,31 @@ jobs:
           test -x squashfs-root/kiln-workbench
           cat squashfs-root/*.desktop
           cd "$GITHUB_WORKSPACE"
+          resources=release/linux-unpacked/resources
+          cmp "$resources/app.asar" "$RUNNER_TEMP/squashfs-root/resources/app.asar"
+          cmp "$resources/app-update.yml" "$RUNNER_TEMP/squashfs-root/resources/app-update.yml"
           dpkg-deb -I "release/kiln_${version}_amd64.deb"
           dpkg-deb -c "release/kiln_${version}_amd64.deb" | grep -E 'opt/Kiln/(kiln-workbench|chrome-sandbox)$|\.desktop$|hicolor/.*/kiln'
+          dpkg-deb -x "release/kiln_${version}_amd64.deb" "$RUNNER_TEMP/deb"
+          test "$(cat "$RUNNER_TEMP/deb/opt/Kiln/resources/package-type")" = deb
+          cmp "$resources/app.asar" "$RUNNER_TEMP/deb/opt/Kiln/resources/app.asar"
+          cmp "$resources/app-update.yml" "$RUNNER_TEMP/deb/opt/Kiln/resources/app-update.yml"
           # The tar.gz needs no FUSE: unpack it and start the app from there too.
           mkdir "$RUNNER_TEMP/targz" && tar -xzf "release/Kiln-$version-x64.tar.gz" -C "$RUNNER_TEMP/targz"
           ls "$RUNNER_TEMP/targz"
           executable=$(find "$RUNNER_TEMP/targz" -maxdepth 2 -type f -name kiln-workbench | head -1)
           test -x "$executable"
+          cmp "$resources/app.asar" "$(dirname "$executable")/resources/app.asar"
           xvfb-run --auto-servernum node scripts/smoke-packaged.mjs "$executable"
       - name: Inspect the macOS apps
         if: runner.os == 'macOS'
-        run: bash scripts/inspect-macos.sh
+        shell: bash
+        run: |
+          bash scripts/inspect-macos.sh
+          version=$(node -p "require('./package.json').version")
+          archive=Kiln.app/Contents/Resources/app.asar
+          unzip -p "release/Kiln-$version-arm64.zip" "$archive" | cmp - "release/mac-arm64/$archive"
+          unzip -p "release/Kiln-$version-x64.zip" "$archive" | cmp - "release/mac/$archive"
       - uses: actions/upload-artifact@v4
         with:
           name: kiln-${{ runner.os }}
