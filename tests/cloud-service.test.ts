@@ -13,6 +13,50 @@ import { TestCloud } from './cloud-transport';
 import { add, admit, connected, deskLocal, extraCopy, keyIdOf, laptopLocal, machine, selfId, settingsFile, share, status, testBox, until, vaultFile } from './cloud-machines';
 import { electronSecretBox } from '../packages/cloud/vault';
 import { readEnrollmentRequest } from '../packages/protocol/cloud';
+import { DesktopEnrollment } from '../apps/desktop/cloud-enrollment';
+
+test('desktop Cancel invalidates a pending start before a late reply can open a browser or replace a retry', async t => {
+  const cloud = new TestCloud(backend()), desk = machine(cloud, deskLocal());
+  const enrollment = new DesktopEnrollment(desk.service);
+  t.after(() => desk.service.close());
+  const name = 'Linux machine';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  cloud.gate = async method => { if (method === 'enrollment:start') await gate; };
+  const first = enrollment.start({ name });
+  assert.equal(status(desk), 'signedOut');
+  assert.equal(enrollment.busy, true);
+  await assert.rejects(enrollment.start({ name }), { code: 'CLOUD_STATE' });
+  assert.equal(cloud.calls.length, 1);
+  // As with a real HTTP request, closing a transport cannot take back the server's eventual answer.
+  desk.transport()!.close = async () => {};
+  assert.equal(enrollment.cancel().status, 'signedOut');
+  assert.equal(enrollment.busy, false);
+  cloud.gate = null;
+  const retry = await enrollment.start({ name });
+  assert.equal(retry.status, 'enrolling');
+  release();
+  await assert.rejects(first, { code: 'CLOUD_STATE' });
+  assert.equal(desk.urls.length, 1);
+  assert.deepEqual(desk.service.state(), retry);
+  await assert.rejects(enrollment.start({ name }), { code: 'CLOUD_STATE' });
+  assert.equal(enrollment.cancel().status, 'signedOut');
+  assert.equal(desk.transport()!.closed, true);
+  assert.equal(fs.existsSync(vaultFile(desk.folder)), false);
+});
+
+test('failed starts keep transport details private and leave enrollment ready to retry', async t => {
+  const cloud = new TestCloud(backend()), desk = machine(cloud, deskLocal());
+  const enrollment = new DesktopEnrollment(desk.service);
+  t.after(() => desk.service.close());
+  cloud.gate = async () => { throw new Error('internal response'); };
+  await assert.rejects(enrollment.start({ name: 'Desk' }), { code: 'CLOUD_UNREACHABLE', message: /^(?!.*internal response).*try again/ });
+  assert.equal(enrollment.busy, false);
+  assert.deepEqual(desk.urls, []);
+  cloud.gate = null;
+  assert.equal((await enrollment.start({ name: 'Desk' })).status, 'enrolling');
+  assert.equal(desk.urls.length, 1);
+});
 
 test('an unconfigured build and a signed-out machine make no Cloud calls at all', async () => {
   const t = backend(), cloud = new TestCloud(t);

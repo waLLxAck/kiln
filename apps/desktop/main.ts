@@ -23,7 +23,8 @@ import { desktopPath } from '../../packages/providers/path';
 import { commandSections } from './src/command-names';
 import { notifyRunFinished, openRunScript } from './run-notifications';
 import { CloudConnection } from './cloud-config';
-import { CloudError, CloudService } from '../../packages/cloud/service';
+import { DesktopEnrollment } from './cloud-enrollment';
+import { CloudError, CloudService, nameSchema } from '../../packages/cloud/service';
 import { convexTransport } from '../../packages/cloud/transport';
 import { AccessReader, billingUrl } from '../../packages/cloud/access';
 import { electronSecretBox } from '../../packages/cloud/vault';
@@ -50,6 +51,7 @@ let backend: Backend;
 /** Kiln Cloud (packages/cloud/service.ts): off without a configured deployment, and silent until this machine is added. */
 let cloud: CloudService | undefined;
 let connection: CloudConnection;
+let enrollment: DesktopEnrollment;
 /** The session's live access decision for both sync and the Machines notice. */
 let cloudAccess: AccessReader | undefined;
 /** Guest share links (sharing.ts): `share.*` only, never through the worker. */
@@ -384,17 +386,17 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
       return server ? { ...cloud!.state(), server } : cloud!.state();
     }
     case 'cloud.configure': {
-      invariant(cloud!.state().status !== 'enrolling', 'CLOUD_STATE', 'Finish or cancel adding this machine before changing servers.');
+      invariant(!enrollment.busy, 'CLOUD_STATE', 'Finish or cancel adding this machine before changing servers.');
       const changed = await connection.choose(args, async ({ message, detail, button }) =>
         (await dialog.showMessageBox(main, { type: 'warning', title: 'Review server addresses', message, detail, buttons: ['Cancel', button], defaultId: 0, cancelId: 0 })).response === 1);
       if (changed) main.webContents.send('kiln:cloud-changed');
       return changed;
     }
     case 'cloud.enroll':
-      invariant(!connection.view()?.restart, 'CLOUD_STATE', 'Quit and reopen Kiln before adding this machine to the selected server.');
-      return cloud!.enroll(z.object({ name: z.string().max(200) }).parse(args));
+      invariant(!connection.changing, 'CLOUD_STATE', 'Finish reviewing the server or restart Kiln to apply the saved choice.');
+      return enrollment.start(z.object({ name: nameSchema }).parse(args));
     case 'cloud.reopen': await cloud!.reopenEnrollment(); return cloud!.state();
-    case 'cloud.cancel': return cloud!.cancelEnrollment();
+    case 'cloud.cancel': return enrollment.cancel();
     case 'cloud.account': await cloud!.openAccount(); return true;
     // Billing and access (docs/KILN_CLOUD_BILLING.md): read-only status, and the account site's billing page in the browser.
     case 'cloud.access': return cloudAccess!.read(z.object({ force: z.boolean().optional() }).parse(args ?? {}).force ?? false);
@@ -491,7 +493,8 @@ if (singleInstance) void app.whenReady().then(async () => {
     // The renderer can ask to trust or confirm a machine but cannot answer this: the person compares fingerprints in a native dialog.
     // Fingerprints are derived in the main process from the keys themselves.
     confirmTrust: async ({ kind, keyId, selfKeyId }) => {
-      const access = 'Trusted machines can read the encrypted account library, machine reports and settings you chose to sync. They can publish or withdraw skills, create or revoke guest links and trust other machines. Remote requests are off by default. The receiving machine must grant permission separately and confirm each refresh or install.';
+      const access = 'Trusted machines can read the encrypted account library, machine reports and settings you chose to sync. They can publish or withdraw skills, create or revoke guest links and trust other machines. ' +
+        (connection.view()?.hostedPilot ? 'Remote requests and email delivery are unavailable in this pilot.' : 'Remote requests are off by default. The receiving machine must grant permission separately and confirm each refresh or install.');
       const copy = {
         admit: { title: 'Trust this machine', message: `Does the new machine show ${keyId}?`, detail: `Trust it only if its Kiln screen shows exactly this fingerprint. It will ask you to confirm this machine’s fingerprint (${selfKeyId}).`, button: 'Trust' },
         admitter: { title: 'Confirm the machine that trusted this one', message: `Does the machine that trusted this one show ${keyId}?`, detail: `Check Machines → This machine on the other computer. Confirm only an exact match to start using its library key. This machine’s fingerprint is ${selfKeyId}.`, button: 'Confirm' },
@@ -522,6 +525,7 @@ if (singleInstance) void app.whenReady().then(async () => {
       cloudSync?.cloudChanged(); cloudPrefs?.cloudChanged(); sharing?.ownerChanged(); cloudRemote?.cloudChanged(); notifyCloud();
     },
   });
+  enrollment = new DesktopEnrollment(cloud);
   cloudAccess = new AccessReader(() => cloud?.ownerSession() ?? null, Date.now, resume => {
     // A usage change (including an upload's own reservation) only updates the display. Never start another upload for it.
     if (resume) {

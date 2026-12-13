@@ -335,7 +335,9 @@ export default function App() {
   /** Rail choices. Choosing the place you are already in brings the list back from an open item; elsewhere its view is restored as it was. */
   const navigate = (name: string) => { if (name === 'library' && section === 'library') { setStage(''); setOpen(false); } else { setSection(name); if (name === section) setOpen(false); } };
   const cloud = useCloud();
-  const signIn = !multiMachine && cloud.canSignIn ? () => { navigate('machines'); cloud.setAdding(true); } : undefined;
+  const cloudConnect = !multiMachine && cloud.canSignIn ? {
+    hosted: cloud.hosted, open: () => { navigate('machines'); cloud.connect(); },
+  } : undefined;
   const chooseStage = (next: Stage) => { const same = section === 'library' && stage === next; setStage(next); if (same) setOpen(false); };
   /** A collection from the sidebar filters the library in place. */
   const openCollection = (name: string) => { const same = section === 'library' && collection === name; setSection('library'); setCollection(name); if (same) setOpen(false); };
@@ -478,7 +480,7 @@ export default function App() {
   const counts = useMemo(() => railCounts(items, isHidden, (i, s) => inStage(i, s, installations)), [items, installations]);
   if (!snapshot) return <div className="startup"><span className="brand-symbol"><KilnMark /></span><h1>Kiln</h1>{error ? <LoadError error={errorText(error)} onRetry={() => void perform(refresh)} /> : <Waiting since={startupSince} label="Opening workbench">Opening your workbench…</Waiting>}</div>;
   // A library lands here until it is a Kiln repository connected to GitHub, or the person chose to use it locally for now.
-  if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup cloudChecked={Boolean(cloud.state)} onCloudSignIn={signIn} snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
+  if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup cloudChecked={Boolean(cloud.state)} cloudConnect={cloudConnect} snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
   // Each filter is a predicate, so the query bar can count what a token would show under all the others.
   const countFor = (withTokens: QueryToken[], text: string) => base.filter(i => (!text || bySearch(i)) && matchesQuery(i, installations, withTokens, duplicateSet, snapshot.invocation)).length;
   const bulkItems = shown.filter(item => bulkIds.includes(item.id));
@@ -644,7 +646,7 @@ export default function App() {
   // Install dialogs and approve buttons say whether an approval also goes to GitHub (components.tsx).
   return <PublishesToGitHub.Provider value={snapshot.repository.ready}><div className="app-shell">
     <div className="app-body">
-      <Rail onCloudSignIn={signIn} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
+      <Rail cloudConnect={cloudConnect} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
         footer={<><span title={update?.packaged === false ? 'Running from source' : 'Installed version'}>v{update?.current ?? '…'}</span><UpdateAction update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} compact /></>}
         onNavigate={navigate} onStage={chooseStage} onCollection={openCollection} onNewCollection={() => newCollection()} onCollectionMenu={(event, name) => setCollectionMenu({ ...menuPoint(event), name })} />
       <ResizeHandle panel={sidebar} label="Resize sidebar" />
@@ -709,6 +711,7 @@ export default function App() {
     </div>
     <StatusBar snapshot={snapshot} jobs={jobs} agentError={agentSyncError} busy={busy} onSettings={() => navigate('settings')} onOpenRun={openRun} refresh={refresh} perform={perform} onMessage={setMessage} onConflicts={result => { setConflicts(result as typeof conflicts); setDialog({ name: 'conflicts' }); }} onReveal={id => revealItem(id)} onOpenCollection={openCollection}
       context={<SessionStartStatus snapshot={snapshot} installations={installations} stamp={copiesStamp === undefined ? installations : installStamp} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />} />
+    {!multiMachine && cloud.dialog}
     <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} onShareLink={openSharedLink} />
     {sharedLink && <SharedLinkDialog key={sharedStartKey(sharedLink)} start={sharedLink} onClose={() => setSharedLink(null)} onSaved={id => { setSharedLink(null); void refresh().then(() => select(id)); }} />}
     {shareLinks && <ShareLinksDialog onClose={() => setShareLinks(false)} onMachines={() => { setShareLinks(false); navigate('machines'); }} />}

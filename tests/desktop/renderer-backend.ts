@@ -9,7 +9,7 @@ import { Router } from '../../packages/domain/router';
 import { LocalDiscovery } from '../../apps/desktop/local-discovery';
 
 const wb = new Workbench(process.env.KILN_LIBRARY!, process.env.KILN_LOCAL!);
-wb.useLocally();
+if (!process.env.KILN_TEST_WELCOME) wb.useLocally();
 const router = new Router(wb, { composer: null });
 // As in backend-worker.ts: the worker answers the location scan itself.
 const discovery = new LocalDiscovery(wb, () => {});

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Cloud, ExternalLink, FolderGit2, Github, Loader2, Plus, RefreshCw, Upload } from 'lucide-react';
 import type { Provider, Snapshot } from '../../../packages/protocol/schema';
 import type { DefaultRepository, GitHubState } from '../../../packages/git/github';
 import { api } from './api';
+import type { CloudConnect } from './Cloud';
 import { Field, InlineError, KilnMark } from './components';
 import { RepositorySkillsDialog } from './Import';
 
@@ -12,7 +13,7 @@ type Repo = { nameWithOwner: string; url: string; isPrivate: boolean; descriptio
 type Inspection = { root: string; exists: boolean; kiln: boolean; git: boolean; remote: string; items: number };
 /** The library Kiln was pointed at before setup began, so its items can be carried over. */
 export type PreviousLibrary = { root: string; items: number; standard: boolean; dedicated: boolean } | null;
-type Props = { snapshot: Snapshot; previous: PreviousLibrary; cloudChecked: boolean; onCloudSignIn?: () => void; /** Attach a repository; the app stays on this screen until `onDone`. */ onAttach: (root: string) => Promise<void>; onRefresh: () => Promise<void>; providers: Provider[]; onSetLocation: (provider: Provider, on: boolean, native?: boolean) => Promise<void>; onDone: (review?: boolean) => Promise<void> };
+type Props = { snapshot: Snapshot; previous: PreviousLibrary; cloudChecked: boolean; cloudConnect?: CloudConnect; /** Attach a repository; the app stays on this screen until `onDone`. */ onAttach: (root: string) => Promise<void>; onRefresh: () => Promise<void>; providers: Provider[]; onSetLocation: (provider: Provider, on: boolean, native?: boolean) => Promise<void>; onDone: (review?: boolean) => Promise<void> };
 
 const short = (message: string) => message.replace(/^[A-Z_]+: /, '');
 const why = (state: Snapshot['repository']) => !state.standard ? 'This folder is not a Kiln repository.' : !state.dedicated ? 'This is a skills repository, not a Kiln repository.' : !state.git ? 'This folder is not a Git repository.' : 'This repository has no GitHub remote yet.';
@@ -22,7 +23,7 @@ const why = (state: Snapshot['repository']) => !state.standard ? 'This folder is
  * current one when it qualifies, else a new folder (`repository.prepareLocal`). A local library returns here from Settings to
  * connect GitHub, and can leave again without connecting.
  */
-export function Setup({ snapshot, previous, cloudChecked, onCloudSignIn, onAttach, onRefresh, providers, onSetLocation, onDone }: Props) {
+export function Setup({ snapshot, previous, cloudChecked, cloudConnect, onAttach, onRefresh, providers, onSetLocation, onDone }: Props) {
   const [github, setGithub] = useState<GitHubState | null>(null), [checking, setChecking] = useState(false);
   const [login, setLogin] = useState<{ active: boolean; message: string }>({ active: false, message: '' });
   const [discovery, setDiscovery] = useState<{ loading: boolean; result: DefaultRepository; error: string }>({ loading: false, result: null, error: '' });
@@ -51,8 +52,8 @@ export function Setup({ snapshot, previous, cloudChecked, onCloudSignIn, onAttac
   // github.status can contact GitHub. On a fresh Cloud build wait for an explicit GitHub choice first.
   const [githubRequested, setGithubRequested] = useState(false);
   const fresh = !ready && !local && !snapshot.repository.standard && !snapshot.items.length;
-  const checkingOptions = fresh && (!cloudChecked || (onCloudSignIn && !localStatus));
-  const offerCloud = fresh && localStatus?.available && Boolean(onCloudSignIn);
+  const checkingOptions = fresh && (!cloudChecked || (cloudConnect && !localStatus));
+  const offerCloud = fresh && localStatus?.available && Boolean(cloudConnect);
   const showGitHub = !checkingOptions && (!offerCloud || githubRequested);
   const check = async () => { setChecking(true); try { setGithub(await api<GitHubState>('github.status')); } catch (e) { setError(short(String(e))); } finally { setChecking(false); } };
   useEffect(() => { if (showGitHub) void check(); }, [showGitHub]);
@@ -95,11 +96,17 @@ export function Setup({ snapshot, previous, cloudChecked, onCloudSignIn, onAttac
     if (!result.dedicated) throw new Error(`${repo.nameWithOwner} is not a Kiln repository. Import its skills in the last step instead.`);
     await onAttach(result.root);
   });
-  const startLocal = (signIn?: () => void) => run(signIn ? 'cloud' : 'local', async () => {
-    await api('repository.useLocally', { confirm: true });
-    await onDone();
-    signIn?.();
-  });
+  const startingLocal = useRef(false);
+  const startLocal = async (connect?: () => void) => {
+    if (startingLocal.current) return;
+    startingLocal.current = true;
+    await run(connect ? 'cloud' : 'local', async () => {
+      await api('repository.useLocally', { confirm: true });
+      await onDone();
+      connect?.();
+    });
+    startingLocal.current = false;
+  };
   /** A new folder of Kiln's own, opened as the library, then used locally. */
   const createLocal = () => run('local', async () => {
     const created = await api<{ root: string }>('repository.prepareLocal', { parent: localParent, name: localName });
@@ -118,13 +125,15 @@ export function Setup({ snapshot, previous, cloudChecked, onCloudSignIn, onAttac
   if (!showGitHub) return <div className="setup setup-welcome"><div className="setup-column">
     <header className="setup-hero"><span className="brand-symbol"><KilnMark /></span><div>
       <h1>Welcome to Kiln</h1>
-      <p>Sign in through your browser to connect your machines. You choose which skills to share. No GitHub account needed.</p>
+      <p>Your library starts on this machine. You choose which skills to share. No GitHub account needed.</p>
     </div></header>
     <section className="setup-step" aria-label="Local library">
-      <p>Both choices below set up a local library in <code>{snapshot.root}</code>.</p>
+      {cloudConnect?.hosted ? <p><b>Kiln Cloud is invite only.</b> Sign in with Google in your browser. Kiln sends this machine’s public keys to start sign-in. Use only non-sensitive test data.</p>
+        : <p>Review your server details before signing in through your browser.</p>}
+      <p>Both choices set up a local library in <code>{snapshot.root}</code>.</p>
       <InlineError error={error} />
       <div className="wrap-actions">
-        <button className="button primary" disabled={Boolean(busy)} onClick={() => void startLocal(onCloudSignIn)}>{busy === 'cloud' ? <Loader2 size={15} className="spin" /> : <Cloud size={15} />}Sign in to Kiln Cloud</button>
+        <button className="button primary" disabled={Boolean(busy)} onClick={() => void startLocal(cloudConnect?.open)}>{busy === 'cloud' ? <Loader2 size={15} className="spin" /> : <Cloud size={15} />}Connect to Kiln Cloud</button>
         <button className="button" disabled={Boolean(busy)} onClick={() => void startLocal()}>{busy === 'local' ? <Loader2 size={15} className="spin" /> : <ArrowRight size={15} />}Start with a local library</button>
       </div>
     </section>

@@ -170,7 +170,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     await forget.getByRole('button', { name: 'Forget keys' }).click();
     const warning = page.getByRole('alert').filter({ hasText: 'local device keys' });
     await expect(warning).toBeVisible();
-    const signIn = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Sign in to Kiln Cloud' });
+    const signIn = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Connect to Kiln Cloud' });
     await expect(signIn).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Add this machine to Kiln Cloud/ })).toHaveCount(0);
     await warning.getByRole('button', { name: 'Account site' }).click();

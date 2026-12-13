@@ -25,6 +25,26 @@ function scratch(t: TestContext) {
   return dir;
 }
 
+test('the hosted pilot matches all three origins and never overrides a saved server choice', async t => {
+  const folder = scratch(t);
+  const pilot = resolveCloudConfig({ convexUrl: 'https://energized-chihuahua-510.convex.cloud', accountUrl: 'https://kiln-cloud-account.vercel.app' });
+  const open = (recorded = pilot, env = {}) => new CloudConnection(folder, env, recorded, () => assert.fail());
+  assert.ok(open().view()?.hostedPilot);
+  for (const field of ['convexUrl', 'accountUrl', 'httpUrl']) {
+    assert.equal(open({ ...pilot, [field]: 'https://other.example' }).view()?.hostedPilot, undefined);
+  }
+  assert.equal(open(pilot, { KILN_CLOUD_CONVEX_URL: pilot.convexUrl, KILN_CLOUD_ACCOUNT_URL: pilot.accountUrl,
+    KILN_CLOUD_HTTP_URL: 'https://other.example' }).view()?.hostedPilot, undefined);
+  const connection = open();
+  await connection.choose({ mode: 'custom', ...pilot }, async () => {
+    assert.ok(connection.changing);
+    return true;
+  });
+  assert.ok(connection.changing);
+  assert.equal(connection.view()?.restart, true);
+  assert.deepEqual(open().view(), { custom: true, active: pilot, hostedPilot: true, restart: false });
+});
+
 test('selecting a server requires a review, pins exact origins across restarts and leaves the running session alone', async t => {
   const folder = scratch(t), file = path.join(folder, 'server.json');
   const open = () => new CloudConnection(folder, {}, fallback, () => assert.fail());

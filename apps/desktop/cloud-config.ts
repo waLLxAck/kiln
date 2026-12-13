@@ -28,7 +28,7 @@ export function cloudConfig(env: NodeJS.ProcessEnv, recorded: Recorded, log: Log
 const origin = z.string().max(300);
 const saved = z.strictObject({ convexUrl: origin, httpUrl: origin, accountUrl: origin });
 const selection = z.union([saved.extend({ mode: z.literal('custom') }), z.strictObject({ mode: z.literal('default') })]);
-export type ServerView = { active: CloudOrigins | null; custom: boolean; restart: boolean };
+export type ServerView = { active: CloudOrigins | null; custom: boolean; restart: boolean; hostedPilot?: true };
 export type ServerReview = { message: string; detail: string; button: string };
 
 /** A saved choice wins over build and environment defaults. Never reconnect to a default if that choice can't be read. */
@@ -60,8 +60,15 @@ export class CloudConnection {
   }
 
   view(): ServerView | undefined {
-    return this.active || this.custom || this.restart ? { active: this.active, custom: this.custom, restart: this.restart } : undefined;
+    if (!this.active && !this.custom && !this.restart) return;
+    // Match all three active origins. A saved server still needs review, even if it points to the pilot.
+    const hostedPilot = this.active?.convexUrl === 'https://energized-chihuahua-510.convex.cloud' &&
+      this.active.httpUrl === 'https://energized-chihuahua-510.convex.site' &&
+      this.active.accountUrl === 'https://kiln-cloud-account.vercel.app';
+    return { active: this.active, custom: this.custom, restart: this.restart, ...(hostedPilot ? { hostedPilot: true } : {}) };
   }
+
+  get changing() { return this.reviewing || this.restart; }
 
   /** Native, cancel-by-default confirmation always names the resolved origins, including a return to the default. */
   async choose(input: unknown, confirm: (review: ServerReview) => Promise<boolean>) {

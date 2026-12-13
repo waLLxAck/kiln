@@ -15,8 +15,9 @@
 .sidebar-foot .icon-button { width: 26px; height: 26px; }
 .rail-nav { display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0; }
 .rail-nav > * { flex-shrink: 0; }
-.rail-nav .rail-sign-in { color: var(--accent-text); height: auto; min-height: 32px; padding-block: 6px; margin-bottom: 8px; }
-.rail-nav .rail-sign-in svg { color: inherit; }
+.rail-nav .rail-connect { color: var(--accent-text); height: auto; padding-block: 8px; margin-bottom: 8px; font-weight: 600; line-height: 1.35; }
+.rail-nav .rail-connect svg { color: inherit; flex-shrink: 0; }
+.rail-nav .rail-connect small { display: block; margin-top: 2px; color: var(--text-2); font-weight: 400; }
 .rail-nav .sidebar-label { margin-top: 16px; }
 .rail-nav .collection-label { margin-top: 16px; }
 .rail-stages { display: flex; flex-direction: column; gap: 1px; }

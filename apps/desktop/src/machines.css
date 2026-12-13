@@ -164,7 +164,9 @@ span.cloud-warn { display: inline-flex; align-items: center; gap: 4px; margin: 0
 .fleet-machine.cloud-pending { gap: 10px; padding: 6px 14px 6px 8px; border-style: dashed; }
 .cloud-notice { display: flex; align-items: center; gap: 8px; flex-basis: 100%; margin: 0 2px; }
 .cloud-notice .icon-button { width: 22px; height: 22px; }
-.cloud-code { margin: 6px 0 14px; text-align: center; font: 600 34px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: .12em; color: var(--text); padding: 14px; border-radius: var(--r-lg); background: var(--subtle); border: 1px solid var(--line); }
+.cloud-code { margin: 6px 0 14px; text-align: center; font: 600 34px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: .12em; color: var(--text); padding: 14px; border-radius: var(--r-lg); background: var(--subtle); border: 1px solid var(--line); user-select: all; }
+.cloud-fingerprint { white-space: nowrap; }
+.modal .cloud-consent > summary { display: list-item; color: var(--accent-text); }
 .cloud-facts { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
 .cloud-locations { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
 .cloud-location { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }

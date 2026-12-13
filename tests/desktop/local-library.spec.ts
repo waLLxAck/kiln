@@ -26,7 +26,7 @@ test('fresh Cloud sign-in explicitly starts the eligible local library and opens
     const page = await app.firstWindow();
     const snapshot = () => page.evaluate(() => window.kiln.call<Snapshot>('snapshot'));
     const local = page.getByRole('region', { name: 'Local library' });
-    const signIn = local.getByRole('button', { name: 'Sign in to Kiln Cloud' });
+    const signIn = local.getByRole('button', { name: 'Connect to Kiln Cloud' });
     await expect(signIn).toBeVisible();
     await expect(local).toContainText(library);
     await expect(local.getByRole('button', { name: 'Start with a local library' })).toBeVisible();
@@ -71,7 +71,7 @@ test('a local library in a build with Kiln Cloud, signed out: Machines offers ad
     await expect(page.getByRole('heading', { name: 'Set up your Kiln repository' })).toHaveCount(0);
     const choice = path.join(wb.local, 'library-mode.json'), before = fs.readFileSync(choice, 'utf8');
     const dialog = page.getByRole('dialog', { name: 'Add this machine to Kiln Cloud' });
-    await nav.getByRole('button', { name: 'Sign in to Kiln Cloud' }).click();
+    await nav.getByRole('button', { name: 'Connect to Kiln Cloud' }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
@@ -147,7 +147,7 @@ test('Machines reviews a self-managed server offline, pins it until restart and 
     await review(true);
     await check.click();
     await expect(page.getByText('Server choice saved.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Sign in to Kiln Cloud' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Connect to Kiln Cloud' })).toHaveCount(0);
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(origins);
     expect(await page.evaluate(() => window.kiln.call<{ status: string }>('cloud.state').then(s => s.status))).toBe('unconfigured');
     await app.close();
@@ -164,7 +164,7 @@ test('Machines reviews a self-managed server offline, pins it until restart and 
     await review(true);
     await next.getByRole('button', { name: 'Restore default…' }).click();
     await expect(next.getByText('Server choice saved.')).toBeVisible();
-    await expect(next.getByRole('button', { name: 'Sign in to Kiln Cloud' })).toHaveCount(0);
+    await expect(next.getByRole('button', { name: 'Connect to Kiln Cloud' })).toHaveCount(0);
     expect(fs.existsSync(file)).toBe(false);
     expect(await next.evaluate(() => window.kiln.call<{ status: string }>('cloud.state').then(s => s.status))).toBe('signedOut');
     expect(api.seen).toEqual([]);

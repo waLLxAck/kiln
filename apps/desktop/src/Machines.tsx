@@ -79,7 +79,7 @@ export function updatedMessage(results: UpdateResult[]) {
  * reaches another machine directly: marks for another machine are committed to its report and take effect when it next syncs.
  * While `multiMachine` is off no Git reports are read or shared. Optional Kiln Cloud uses a separate connection.
  */
-export function MachinesView({ cloud: { state: cloud, adding, setAdding }, snapshot, installations, providers, perform, refresh, onMessage, onSettings, onAddProject, onCompare, onUninstall, onInstall, onOpenItem, onKeep, onInvocation }: Props) {
+export function MachinesView({ cloud: { state: cloud, review }, snapshot, installations, providers, perform, refresh, onMessage, onSettings, onAddProject, onCompare, onUninstall, onInstall, onOpenItem, onKeep, onInvocation }: Props) {
   const [view, setView] = useState<FleetView | null>(null);
   // Only the name while multi-machine is off: fleet.view reads other machines' reports and may publish this one.
   const [identity, setIdentity] = useState<MachineIdentity | null>(null);
@@ -167,10 +167,10 @@ export function MachinesView({ cloud: { state: cloud, adding, setAdding }, snaps
     : publish?.state === 'failed' ? `Not shared: ${publish.error ?? 'the push failed'}`
     : publish?.sharedAt ? `Shared ${ago(publish.sharedAt)}` : 'Not shared yet';
 
-  const remote = cloudOn && (cloud?.status === 'connected' || cloud?.status === 'connecting') ? cloud : null;
-  const peer = cloudView && cloud?.status === 'connected' ? cloud.machines.find(m => m.id === selected && !m.self && m.status === 'trusted') : null;
+  const remote = cloudOn && !cloud?.server?.hostedPilot && (cloud?.status === 'connected' || cloud?.status === 'connecting') ? cloud : null;
+  const peer = cloudView && remote?.status === 'connected' ? remote.machines.find(m => m.id === selected && !m.self && m.status === 'trusted') : null;
   return <RemoteProvider identity={remote?.keyId}><div className="fleet">
-    {cloudOn ? <CloudSwitcher state={cloud!} adding={adding} setAdding={setAdding} selected={cloudView || libraryView ? selected : 'self'} onSelect={id => { setSelected(id); setOpen(null); }} selfName={self.name} selfPlatform={self.platform} perform={perform} onMessage={onMessage} />
+    {cloudOn ? <CloudSwitcher state={cloud!} onAdd={review} selected={cloudView || libraryView ? selected : 'self'} onSelect={id => { setSelected(id); setOpen(null); }} selfName={self.name} selfPlatform={self.platform} perform={perform} onMessage={onMessage} />
     : !multiMachine ? <div className="fleet-switcher">
       <div className="fleet-machine fleet-here"><span className="fleet-machine-icon"><Monitor size={16} /></span><span className="fleet-machine-text"><b>This machine <span className="fleet-here-meta">· {self.name} · {platformName(self.platform)}</span></b></span></div>
       {cloud && !cloud.server?.restart && <ServerSetup server={cloud.server} />}
