@@ -21,6 +21,7 @@ import { repoSourceOf } from '../../../packages/domain/github-url';
 import { sharedTitleIds, titleCollisions } from './item-source';
 import { multiMachine } from './features';
 import { MachinesView } from './Machines';
+import { useCloud } from './Cloud';
 import { UsageView } from './Usage';
 import { arrangeItems, defaultSort, groupItems, ItemBar, locationName, locationsFor, moveInOrder, nextSort, type Location } from './Library';
 import { BulkBar, LibraryTable } from './LibraryTable';
@@ -333,6 +334,8 @@ export default function App() {
   }, []);
   /** Rail choices. Choosing the place you are already in brings the list back from an open item; elsewhere its view is restored as it was. */
   const navigate = (name: string) => { if (name === 'library' && section === 'library') { setStage(''); setOpen(false); } else { setSection(name); if (name === section) setOpen(false); } };
+  const cloud = useCloud();
+  const signIn = !multiMachine && cloud.canSignIn ? () => { navigate('machines'); cloud.setAdding(true); } : undefined;
   const chooseStage = (next: Stage) => { const same = section === 'library' && stage === next; setStage(next); if (same) setOpen(false); };
   /** A collection from the sidebar filters the library in place. */
   const openCollection = (name: string) => { const same = section === 'library' && collection === name; setSection('library'); setCollection(name); if (same) setOpen(false); };
@@ -475,7 +478,7 @@ export default function App() {
   const counts = useMemo(() => railCounts(items, isHidden, (i, s) => inStage(i, s, installations)), [items, installations]);
   if (!snapshot) return <div className="startup"><span className="brand-symbol"><KilnMark /></span><h1>Kiln</h1>{error ? <LoadError error={errorText(error)} onRetry={() => void perform(refresh)} /> : <Waiting since={startupSince} label="Opening workbench">Opening your workbench…</Waiting>}</div>;
   // A library lands here until it is a Kiln repository connected to GitHub, or the person chose to use it locally for now.
-  if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
+  if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup cloudChecked={Boolean(cloud.state)} onCloudSignIn={signIn} snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
   // Each filter is a predicate, so the query bar can count what a token would show under all the others.
   const countFor = (withTokens: QueryToken[], text: string) => base.filter(i => (!text || bySearch(i)) && matchesQuery(i, installations, withTokens, duplicateSet, snapshot.invocation)).length;
   const bulkItems = shown.filter(item => bulkIds.includes(item.id));
@@ -641,7 +644,7 @@ export default function App() {
   // Install dialogs and approve buttons say whether an approval also goes to GitHub (components.tsx).
   return <PublishesToGitHub.Provider value={snapshot.repository.ready}><div className="app-shell">
     <div className="app-body">
-      <Rail style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
+      <Rail onCloudSignIn={signIn} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
         footer={<><span title={update?.packaged === false ? 'Running from source' : 'Installed version'}>v{update?.current ?? '…'}</span><UpdateAction update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} compact /></>}
         onNavigate={navigate} onStage={chooseStage} onCollection={openCollection} onNewCollection={() => newCollection()} onCollectionMenu={(event, name) => setCollectionMenu({ ...menuPoint(event), name })} />
       <ResizeHandle panel={sidebar} label="Resize sidebar" />
@@ -654,7 +657,7 @@ export default function App() {
         {section === 'home' ? <HomeFilesView perform={perform} refresh={refresh} append={homeAppend} onOpenLibrary={id => { revealItem(id); }} /> : libraryView ? (itemPage || libraryPage) : <div className="page-scroll">
         <div className="page-heading"><div><h1>{sectionName}</h1></div>{section === 'machines' && <button className="button primary" onClick={() => setDialog({ name: 'add-project' })}><Plus size={16} />Add project…</button>}</div>
         {section === 'experiments' && <ExperimentsPage snapshot={snapshot} jobs={jobs} busy={busy} onOpen={itemId => { openTrialItem(itemId); setTestRequest({ id: itemId, at: Date.now() }); }} onResult={trial => setDialog({ name: 'result', trial })} onDelete={trial => action('delete-trial', trial)} onLibrary={() => navigate('library')} />}
-        {section === 'machines' && <MachinesView snapshot={snapshot} installations={installations} providers={providers} perform={perform} refresh={refresh} onMessage={setMessage} onSettings={() => navigate('settings')} onAddProject={() => setDialog({ name: 'add-project' })} onCompare={(itemId, targetId) => setDialog({ name: `compare:${itemId}:${targetId}` })} onKeep={keeper.keep} onUninstall={receiptId => setDialog({ name: 'uninstall:' + receiptId })} onInstall={toggleInstall} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />}
+        {section === 'machines' && <MachinesView cloud={cloud} snapshot={snapshot} installations={installations} providers={providers} perform={perform} refresh={refresh} onMessage={setMessage} onSettings={() => navigate('settings')} onAddProject={() => setDialog({ name: 'add-project' })} onCompare={(itemId, targetId) => setDialog({ name: `compare:${itemId}:${targetId}` })} onKeep={keeper.keep} onUninstall={receiptId => setDialog({ name: 'uninstall:' + receiptId })} onInstall={toggleInstall} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />}
         {section === 'usage' && <UsageView perform={perform} refresh={refresh} onOpenItem={id => revealItem(id)} />}
         {section === 'activity' && <><div className="coverage-banner"><Activity size={19} /><span>{snapshot.coverage}</span></div>{snapshot.activity.length ? <div className="timeline">{snapshot.activity.map(a => <div className="timeline-row" key={a.id}><span className={`timeline-dot ${a.kind}`} /><div><span className="eyebrow">{a.kind.replaceAll('_', ' ')}</span><p>{a.message}</p><small>{date(a.at)} {a.revision && `· ${shortHash(a.revision)}`}</small></div>{a.itemId && snapshot.items.some(i => i.id === a.itemId) && <button className="text-button" onClick={() => openTrialItem(a.itemId!)}>Open <ArrowRight size={12} /></button>}</div>)}</div> : <Empty icon={<Activity size={30} />} title="Your story starts with a capture.">Edits, experiments, approvals, and install receipts will appear here.</Empty>}</>}
         {section === 'settings' && <div className="settings-grid"><RepositoryPanel root={snapshot.root} github={snapshot.repository.ready} perform={perform} refresh={refresh} onSetup={() => setSetupOpen(true)} onMessage={setMessage} />

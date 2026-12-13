@@ -1,5 +1,5 @@
 import type { CSSProperties, MouseEvent, ReactNode } from 'react';
-import { Activity, Archive, BarChart3, ChevronDown, ChevronRight, Download, FileCog, FlaskConical, Folder, Inbox, Layers3, Monitor, Moon, PencilLine, Plus, Settings, ShieldCheck, Sun, Trash2 } from 'lucide-react';
+import { Activity, Archive, BarChart3, ChevronDown, ChevronRight, Cloud, Download, FileCog, FlaskConical, Folder, Inbox, Layers3, Monitor, Moon, PencilLine, Plus, Settings, ShieldCheck, Sun, Trash2 } from 'lucide-react';
 import { ancestorsOf, depthOf, leafOf } from '../../../packages/domain/collections';
 import { CollectionNameInput, type useCollectionDrag } from './Collections';
 import type { useItemDrag } from './ItemDrag';
@@ -22,6 +22,7 @@ type Props = {
   /** Library rows dragged onto a collection, or onto Unfiled, are filed there. */
   itemDrag: ReturnType<typeof useItemDrag>;
   renaming: string | null; onRename: (from: string, to: string) => Promise<unknown>; onRenaming: (name: string | null) => void; onError: (message: string) => void;
+  onCloudSignIn?: () => void;
   onNavigate: (section: string) => void; onStage: (stage: Stage) => void; onCollection: (name: string) => void; onNewCollection: () => void; onCollectionMenu: (event: MouseEvent, name: string) => void;
 };
 
@@ -30,13 +31,14 @@ type Props = {
  * trash, then the tools. Collections keep their tree: nest and reorder by dragging, rename in place with F2, right-click for more.
  * Library rows dropped on a collection or on Unfiled move there; Unfiled shows up while rows are dragged even when it is empty.
  */
-export function Rail({ style, theme, onTheme, footer, section, collection, stage, collections, counts, collapsed, onToggle, drag, itemDrag, renaming, onRename, onRenaming, onError, onNavigate, onStage, onCollection, onNewCollection, onCollectionMenu }: Props) {
+export function Rail({ style, theme, onTheme, footer, section, collection, stage, collections, counts, collapsed, onToggle, drag, itemDrag, renaming, onRename, onRenaming, onError, onCloudSignIn, onNavigate, onStage, onCollection, onNewCollection, onCollectionMenu }: Props) {
   const libraryView = ['library', 'archive', 'trash'].includes(section);
   const { library: inLibrary, unfiled } = counts;
   const nested = collections.some(c => c.includes('/'));
   return <aside className="sidebar" style={style}>
     <div className="brand-row"><button className="brand" onClick={() => onNavigate('library')}><span className="brand-symbol"><KilnMark /></span><span>Kiln</span></button><button className="icon-button" aria-label="Toggle theme" title="Switch between light and dark" onClick={onTheme}>{theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}</button></div>
     <nav aria-label="Main navigation" className="rail-nav">
+      {onCloudSignIn && <button className="nav-item rail-sign-in" onClick={onCloudSignIn}><Cloud size={16} />Sign in to Kiln Cloud</button>}
       <button onClick={() => onNavigate('library')} className={`nav-item ${section === 'library' && !collection && !stage ? 'active' : ''}`} title="Everything in the library. Archived, rejected and trashed items are not counted."><Layers3 size={17} /><span>Library</span>{inLibrary > 0 && <span className="nav-count" aria-hidden="true">{inLibrary}</span>}</button>
       <div className="sidebar-label">Stages</div>
       <div className="rail-stages">{stages.map((s, index) => <div key={s.id} className="rail-stage"><span className={`rail-rung ${index === 0 ? 'first' : ''} ${index === stages.length - 1 ? 'last' : ''}`} aria-hidden="true" />

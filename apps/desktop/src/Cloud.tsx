@@ -19,8 +19,13 @@ import { ServerAddresses, ServerDialog, ServerSetup, type DesktopCloudState } fr
  * machine's screen and the account site. Trusting or confirming always ends in a native dialog the renderer can't answer.
  */
 export type Connected = Extract<CloudState, { status: 'connected' }>;
+const canSignIn = (state: DesktopCloudState | null) => state?.status === 'signedOut' && !state.cleanupToken && !state.server?.restart;
+// Machines also shows an active code or explains why this machine cannot store new keys.
+const canAdd = (state: DesktopCloudState) => canSignIn(state) || (!state.server?.restart && (state.status === 'enrolling' || (state.status === 'unavailable' && !state.stored)));
+
 export function useCloud() {
   const [state, setState] = useState<DesktopCloudState | null>(null);
+  const [adding, setAdding] = useState(false);
   // `cloud.state` is answered from memory in the main process; reading it never touches the network.
   const load = useCallback(() => api<DesktopCloudState>('cloud.state').then(setState, () => setState({ status: 'unconfigured' })), []);
   useEffect(() => {
@@ -29,7 +34,12 @@ export function useCloud() {
     window.addEventListener('kiln:cloud-changed', changed);
     return () => window.removeEventListener('kiln:cloud-changed', changed);
   }, [load]);
-  return { state, setState };
+  // Setup, the rail and Machines all open the same dialog. Follow enrollment until the machine joins or the user cancels.
+  useEffect(() => {
+    if (!state || !canAdd(state)) setAdding(false);
+    else if (state.status === 'enrolling') setAdding(true);
+  }, [state]);
+  return { state, canSignIn: canSignIn(state), adding, setAdding };
 }
 /** Machines whose inventories are compared: trusted ones (verified here or not), never ones waiting or listed with other keys. */
 export const comparable = (m: CloudMachine) => m.status === 'trusted' || m.status === 'unverified';
@@ -86,8 +96,8 @@ const isMember = (state: CloudState): state is Member => ['connecting', 'pending
 type Busy = (action: () => Promise<unknown>, message?: string) => Promise<void>;
 
 /** The machine tiles and the Kiln Cloud menu. `selected`: 'self', 'all', 'library' (Skills in Kiln Cloud, CloudSync.tsx) or a machine. */
-export function CloudSwitcher({ state, selected, onSelect, selfName, selfPlatform, perform, onMessage }: { state: DesktopCloudState; selected: string; onSelect: (id: string) => void; selfName: string; selfPlatform: string; perform: Busy; onMessage: (message: string) => void }) {
-  const [dialog, setDialog] = useState<'add' | 'server' | 'share' | 'rename' | 'signOut' | 'recovery' | 'exitRecovery' | 'remote' | null>(null);
+export function CloudSwitcher({ state, adding, setAdding, selected, onSelect, selfName, selfPlatform, perform, onMessage }: { state: DesktopCloudState; adding: boolean; setAdding: (open: boolean) => void; selected: string; onSelect: (id: string) => void; selfName: string; selfPlatform: string; perform: Busy; onMessage: (message: string) => void }) {
+  const [dialog, setDialog] = useState<'server' | 'share' | 'rename' | 'signOut' | 'recovery' | 'exitRecovery' | 'remote' | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const connected = state.status === 'connected' ? state : null;
   // In the account: also while connecting (starting up, offline, or refused), so signing out and stopping sharing always work.
@@ -95,8 +105,6 @@ export function CloudSwitcher({ state, selected, onSelect, selfName, selfPlatfor
   const others = connected?.machines.filter(m => !m.self) ?? [];
   const shown = others.filter(comparable);
   const self = connected?.machines.find(m => m.self);
-  // The dialog follows enrollment on its own: it opens with the code and closes once this machine is in the account.
-  useEffect(() => { if (state.status === 'enrolling') setDialog('add'); else if (dialog === 'add' && member) setDialog(null); }, [state.status, dialog, member]);
   const trust = (m: CloudMachine) => void perform(async () => { const next = await api<CloudState>('cloud.trust', { deviceId: m.id }); if (next.status === 'connected' && next.machines.some(x => x.id === m.id && x.status === 'trusted')) onMessage(`${m.name === 'New machine' ? 'That machine' : m.name} is trusted. Confirm this machine’s fingerprint on it next.`); });
   const verify = (id: string) => void perform(async () => { const next = await api<CloudState>('cloud.verify', { deviceId: id }); if (next.status === 'connected') onMessage('Confirmed by fingerprint'); });
   // Needs no preview and works offline: Kiln Cloud deletes what was shared as soon as it can be reached.
@@ -123,7 +131,7 @@ export function CloudSwitcher({ state, selected, onSelect, selfName, selfPlatfor
   const uncertain = keysKept || (member && member.status !== 'pending' && (!connected?.online || !connected.ready || others.some(m => m.status === 'changed')));
   const leave = () => void perform(async () => { await api('cloud.signOut'); setDialog(null); });
   useEffect(() => {
-    if (!member && !keysKept && dialog !== 'add') setDialog(null);
+    if (!member && !keysKept) setDialog(null);
   }, [member, keysKept, dialog]);
 
   return <div className="fleet-switcher" role="tablist" aria-label="Machines">
@@ -143,7 +151,7 @@ export function CloudSwitcher({ state, selected, onSelect, selfName, selfPlatfor
     </div>)}
     {shown.length > 0 && <div className={`fleet-machine ${selected === 'all' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'all'} className="fleet-machine-button" onClick={() => onSelect('all')}><span className="fleet-machine-icon"><Layers3 size={16} /></span><span className="fleet-machine-text"><b>All machines</b><small>{shown.length + 1} machines</small></span></button></div>}
     {connected && <div className={`fleet-machine ${selected === 'library' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'library'} className="fleet-machine-button" onClick={() => onSelect('library')} title="Publish approved skills, review and install what your other machines published"><span className="fleet-machine-icon"><Cloud size={16} /></span><span className="fleet-machine-text"><b>Skills in Kiln Cloud</b><small>Your account library</small></span></button></div>}
-    {!state.server?.restart && ((state.status === 'signedOut' && !cleanupToken) || (state.status === 'unavailable' && !state.stored) || state.status === 'enrolling') && <button className="fleet-machine cloud-add" onClick={() => setDialog('add')}>
+    {canAdd(state) && <button className="fleet-machine cloud-add" onClick={() => setAdding(true)}>
       <span className="fleet-machine-icon"><Plus size={16} /></span>
       <span className="fleet-machine-text"><b>{state.status === 'enrolling' ? 'Adding this machine…' : 'Add this machine to Kiln Cloud'}</b><small>{state.status === 'enrolling' ? `Code ${state.code}` : 'See your other computers here'}</small></span>
     </button>}
@@ -188,7 +196,7 @@ export function CloudSwitcher({ state, selected, onSelect, selfName, selfPlatfor
     </p>}
     {menu && <ContextMenu x={menu.x} y={menu.y} entries={entries} onClose={() => setMenu(null)} />}
     {dialog === 'server' && <ServerDialog server={state.server} onClose={() => setDialog(null)} />}
-    {dialog === 'add' && <AddMachine state={state} defaultName={`${platformName(selfPlatform)} machine`} onClose={() => { if (state.status === 'enrolling') void api('cloud.cancel'); setDialog(null); }} />}
+    {adding && canAdd(state) && <AddMachine state={state} defaultName={`${platformName(selfPlatform)} machine`} onClose={() => { if (state.status === 'enrolling') void api('cloud.cancel'); setAdding(false); }} />}
     {dialog === 'share' && connected && <ShareDialog sharing={connected.sharing} onClose={() => setDialog(null)} perform={perform} onMessage={onMessage} />}
     {dialog === 'remote' && member && <RemoteSettings machines={connected?.machines ?? []} onClose={() => setDialog(null)} onMessage={onMessage} />}
     {(dialog === 'recovery' || dialog === 'exitRecovery') && key && <RecoveryKeyDialog recoveryKey={key} onClose={() => setDialog(dialog === 'exitRecovery' ? 'signOut' : null)} perform={perform} onMessage={onMessage} />}
@@ -239,7 +247,7 @@ function AddMachine({ state, defaultName, onClose }: { state: DesktopCloudState;
       : <form onSubmit={start}>
         {state.server?.active && <ServerAddresses origins={state.server.active} />}
         <Field label="Name this machine" hint="Shown on your other machines. Use a label, not your computer’s network name."><input value={name} onChange={e => setName(e.target.value)} maxLength={80} autoFocus required /></Field>
-        <p className="modal-copy">Kiln opens your Kiln Cloud account page in the browser; sign in there and type the code Kiln shows. No GitHub needed.</p>
+        <p className="modal-copy">Sign in to Kiln Cloud in your browser, then enter the code shown here. No GitHub needed.</p>
         <ul className="cloud-facts">
           <li><b>Kiln Cloud sees</b> this machine’s public keys and when it was last online.</li>
           <li><b>Only your trusted machines see</b> its name, platform and Kiln version, encrypted.</li>

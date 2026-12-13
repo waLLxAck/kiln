@@ -13,13 +13,14 @@ import type { UpdateResult } from '../../../packages/deployment/service';
 import { applicable, attention, cellStates, counts, isFiltered, noFilter, preset, rowMatches, showsColumn, toggleState } from './machines-filter';
 import { useMachinesFilter } from './view-memory';
 import { InvocationToggle, invocationOf } from './Invocation';
-import { CloudCompare, CloudSwitcher, comparable, useCloud } from './Cloud';
+import { CloudCompare, CloudSwitcher, comparable, type useCloud } from './Cloud';
 import { RemoteInbox, RemoteMachineBar, RemoteProvider } from './Remote';
 import { CloudLibrary } from './CloudSync';
 import { ServerSetup } from './CloudServer';
 import './machines.css';
 
 type Props = {
+  cloud: ReturnType<typeof useCloud>;
   snapshot: Snapshot; installations: Installation[]; providers: Provider[];
   perform: (action: () => Promise<unknown>, message?: string) => Promise<void>; refresh: () => Promise<void>; onMessage: (message: string) => void;
   onSettings: () => void; /** Opens the project dialog without an item: add a project folder for a location. */ onAddProject: () => void; onCompare: (itemId: string, targetId: string) => void; onUninstall: (receiptId: string) => void;
@@ -78,10 +79,8 @@ export function updatedMessage(results: UpdateResult[]) {
  * reaches another machine directly: marks for another machine are committed to its report and take effect when it next syncs.
  * While `multiMachine` is off no Git reports are read or shared. Optional Kiln Cloud uses a separate connection.
  */
-export function MachinesView({ snapshot, installations, providers, perform, refresh, onMessage, onSettings, onAddProject, onCompare, onUninstall, onInstall, onOpenItem, onKeep, onInvocation }: Props) {
+export function MachinesView({ cloud: { state: cloud, adding, setAdding }, snapshot, installations, providers, perform, refresh, onMessage, onSettings, onAddProject, onCompare, onUninstall, onInstall, onOpenItem, onKeep, onInvocation }: Props) {
   const [view, setView] = useState<FleetView | null>(null);
-  // Kiln Cloud (Cloud.tsx), when this build has a deployment: other machines come from there, read-only, instead of Git reports.
-  const { state: cloud } = useCloud();
   // Only the name while multi-machine is off: fleet.view reads other machines' reports and may publish this one.
   const [identity, setIdentity] = useState<MachineIdentity | null>(null);
   const [selected, setSelected] = useState<Selection>('self');
@@ -171,7 +170,7 @@ export function MachinesView({ snapshot, installations, providers, perform, refr
   const remote = cloudOn && (cloud?.status === 'connected' || cloud?.status === 'connecting') ? cloud : null;
   const peer = cloudView && cloud?.status === 'connected' ? cloud.machines.find(m => m.id === selected && !m.self && m.status === 'trusted') : null;
   return <RemoteProvider identity={remote?.keyId}><div className="fleet">
-    {cloudOn ? <CloudSwitcher state={cloud!} selected={cloudView || libraryView ? selected : 'self'} onSelect={id => { setSelected(id); setOpen(null); }} selfName={self.name} selfPlatform={self.platform} perform={perform} onMessage={onMessage} />
+    {cloudOn ? <CloudSwitcher state={cloud!} adding={adding} setAdding={setAdding} selected={cloudView || libraryView ? selected : 'self'} onSelect={id => { setSelected(id); setOpen(null); }} selfName={self.name} selfPlatform={self.platform} perform={perform} onMessage={onMessage} />
     : !multiMachine ? <div className="fleet-switcher">
       <div className="fleet-machine fleet-here"><span className="fleet-machine-icon"><Monitor size={16} /></span><span className="fleet-machine-text"><b>This machine <span className="fleet-here-meta">· {self.name} · {platformName(self.platform)}</span></b></span></div>
       {cloud && !cloud.server?.restart && <ServerSetup server={cloud.server} />}

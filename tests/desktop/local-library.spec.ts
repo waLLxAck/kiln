@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { Workbench } from '../../packages/domain/workbench';
+import type { Snapshot } from '../../packages/protocol/schema';
 import { ghCalls, offlineEnv } from './offline';
 
 /** A loopback server that answers nothing and counts every request and connection upgrade it sees. */
@@ -15,6 +16,44 @@ async function listener() {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   return { seen, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
+
+test('fresh Cloud sign-in explicitly starts the eligible local library and opens Machines without GitHub or enrollment', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-welcome-cloud-'));
+  const library = path.join(root, 'library'), site = await listener();
+  const env = offlineEnv(root, library, { KILN_CLOUD_CONVEX_URL: site.url, KILN_CLOUD_HTTP_URL: site.url, KILN_CLOUD_ACCOUNT_URL: site.url });
+  const app = await electron.launch({ args: ['.', '--password-store=basic'], env });
+  try {
+    const page = await app.firstWindow();
+    const snapshot = () => page.evaluate(() => window.kiln.call<Snapshot>('snapshot'));
+    const local = page.getByRole('region', { name: 'Local library' });
+    const signIn = local.getByRole('button', { name: 'Sign in to Kiln Cloud' });
+    await expect(signIn).toBeVisible();
+    await expect(local).toContainText(library);
+    await expect(local.getByRole('button', { name: 'Start with a local library' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Connect GitHub/ })).toBeVisible();
+    expect((await snapshot()).repository.local).toBeUndefined();
+
+    // The folder can become ineligible while the welcome screen is open. The domain still has the last word.
+    const other = path.join(library, 'other.txt');
+    fs.writeFileSync(other, 'unrelated');
+    await signIn.click();
+    await expect(local.getByRole('alert')).toContainText('holds other files');
+    expect((await snapshot()).repository.local).toBeUndefined();
+    fs.unlinkSync(other);
+    await signIn.click();
+    const dialog = page.getByRole('dialog', { name: 'Add this machine to Kiln Cloud' });
+    await expect(dialog.getByRole('textbox', { name: /Name this machine/ })).toHaveValue(/^(Linux|Windows|macOS) machine$/);
+    await expect(dialog.getByRole('button', { name: 'Continue in browser' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('heading', { name: 'Machines' })).toBeVisible();
+    expect(await snapshot()).toMatchObject({ root: library, repository: { local: true, ready: false } });
+    expect(ghCalls(root)).toEqual([]);
+    expect(site.seen).toEqual([]);
+  } finally {
+    await app.close(); await site.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('a local library in a build with Kiln Cloud, signed out: Machines offers adding this machine and contacts nothing', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-local-cloud-'));
@@ -30,7 +69,13 @@ test('a local library in a build with Kiln Cloud, signed out: Machines offers ad
     const nav = page.getByRole('navigation', { name: 'Main navigation' });
     await expect(nav).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Set up your Kiln repository' })).toHaveCount(0);
-    await nav.getByRole('button', { name: 'Machines' }).click();
+    const choice = path.join(wb.local, 'library-mode.json'), before = fs.readFileSync(choice, 'utf8');
+    const dialog = page.getByRole('dialog', { name: 'Add this machine to Kiln Cloud' });
+    await nav.getByRole('button', { name: 'Sign in to Kiln Cloud' }).click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(fs.readFileSync(choice, 'utf8')).toBe(before);
     await expect(page.getByRole('tab', { name: /This machine/ })).toBeVisible();
     const add = page.getByRole('button', { name: /Add this machine to Kiln Cloud/ });
     await expect(add).toBeVisible();
@@ -39,7 +84,6 @@ test('a local library in a build with Kiln Cloud, signed out: Machines offers ad
     await expect(page.getByText(/Couldn’t reach GitHub|no GitHub remote/)).toHaveCount(0);
     // The dialog explains what joining means; closing it starts nothing (no browser, no enrollment).
     await add.click();
-    const dialog = page.getByRole('dialog', { name: 'Add this machine to Kiln Cloud' });
     await expect(dialog).toBeVisible();
     const actions = new URL(convex.url);
     actions.port = String(Number(actions.port) + 1);
@@ -103,6 +147,7 @@ test('Machines reviews a self-managed server offline, pins it until restart and 
     await review(true);
     await check.click();
     await expect(page.getByText('Server choice saved.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign in to Kiln Cloud' })).toHaveCount(0);
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(origins);
     expect(await page.evaluate(() => window.kiln.call<{ status: string }>('cloud.state').then(s => s.status))).toBe('unconfigured');
     await app.close();
@@ -119,6 +164,7 @@ test('Machines reviews a self-managed server offline, pins it until restart and 
     await review(true);
     await next.getByRole('button', { name: 'Restore default…' }).click();
     await expect(next.getByText('Server choice saved.')).toBeVisible();
+    await expect(next.getByRole('button', { name: 'Sign in to Kiln Cloud' })).toHaveCount(0);
     expect(fs.existsSync(file)).toBe(false);
     expect(await next.evaluate(() => window.kiln.call<{ status: string }>('cloud.state').then(s => s.status))).toBe('signedOut');
     expect(api.seen).toEqual([]);

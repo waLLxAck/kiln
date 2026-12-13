@@ -62,6 +62,10 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
         changed(); return cloud;
       case 'cloud.account': return true;
       case 'cloud.retryCleanup': cloud = { status: 'signedOut', notice: 'Signed out here.' }; changed(); return cloud;
+      case 'cloud.enroll':
+        cloud = { status: 'enrolling', name: args.name, keyId: member.keyId, code: '123456', expiresAt: Date.now() + 300_000 };
+        changed(); return cloud;
+      case 'cloud.cancel': cloud = { status: 'signedOut' }; changed(); return cloud;
     }
     throw coded('UNKNOWN_METHOD', `Not simulated in this test: ${method}`);
   }
@@ -166,11 +170,24 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     await forget.getByRole('button', { name: 'Forget keys' }).click();
     const warning = page.getByRole('alert').filter({ hasText: 'local device keys' });
     await expect(warning).toBeVisible();
+    const signIn = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Sign in to Kiln Cloud' });
+    await expect(signIn).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Add this machine to Kiln Cloud/ })).toHaveCount(0);
     await warning.getByRole('button', { name: 'Account site' }).click();
     await warning.getByRole('button', { name: 'Retry cleanup' }).click();
-    await page.getByRole('button', { name: /Add this machine to Kiln Cloud/ }).click();
+    await signIn.click();
     await expect(page.getByRole('dialog')).toContainText(/encrypted account library.*Remote requests are off by default.*separate permission.*confirm each refresh or install/);
+    await page.getByRole('textbox', { name: /Name this machine/ }).fill('Work laptop');
+    await page.getByRole('button', { name: 'Continue in browser' }).click();
+    const approval = page.getByRole('dialog', { name: 'Approve this machine in your browser' });
+    await expect(approval.getByLabel('Code 123456')).toBeVisible();
+    await expect(approval).toContainText(member.keyId);
+    await approval.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await signIn.click();
+    await expect(page.getByRole('button', { name: 'Continue in browser' })).toBeEnabled();
+    expect(calls.filter(c => c.method === 'cloud.enroll').map(c => c.args)).toEqual([{ name: 'Work laptop' }]);
+    expect(calls.filter(c => c.method === 'cloud.cancel')).toHaveLength(1);
     expect(calls.filter(c => c.method === 'cloud.retryCleanup').map(c => c.args)).toEqual([{ token: 'failed-attempt' }]);
     expect(calls.filter(c => c.method === 'cloud.signOut')).toHaveLength(2);
     expect(calls.filter(c => c.method === 'cloud.account')).toHaveLength(1);
