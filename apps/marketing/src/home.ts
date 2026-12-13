@@ -45,8 +45,11 @@ function closing() {
   const library = hasLocalAndCloud
     ? 'Start with a free local library to keep it on this machine without GitHub. With a GitHub library, Kiln publishes the exact revision you approve to your repository.'
     : 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.';
+  const signIn = version === '0.26.0'
+    ? 'Sign in with Google in your browser and enter the code from Kiln.'
+    : 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln to confirm the account and add this machine.';
   const connect = hasLocalAndCloud
-    ? ` Invited testers can choose <a href="${cloudGuide}">Connect to Kiln Cloud</a> in the sidebar. No server setup needed. Personal, expiring links work. Email restrictions and remote requests are off.`
+    ? ` Invited testers can choose <a href="${cloudGuide}">Connect to Kiln Cloud</a> in the sidebar. No server setup needed. ${signIn} Personal, expiring links work. Email restrictions are off and remote requests are paused.`
     : '';
   const faq = [
     ['Do I need an API key?', 'No. Kiln drives the Codex or Claude Code you’re already signed into, on your ChatGPT or Claude plan. Its usage limits still apply. Editing, approving and installing never call a model.'],

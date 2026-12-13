@@ -23,7 +23,7 @@ const canSignIn = (state: DesktopCloudState) => !state.server?.restart && (
   (state.status === 'signedOut' && !state.cleanupToken) || (state.status === 'unavailable' && !state.stored)
 );
 const canAdd = (state: DesktopCloudState) => canSignIn(state) || state.status === 'enrolling';
-type EnrollmentAction = 'enroll' | 'cancel' | 'reopen';
+type EnrollmentAction = 'enroll' | 'useCode' | 'cancel' | 'reopen';
 export type CloudConnect = { hosted: boolean; open: () => void };
 
 export function useCloud() {
@@ -46,12 +46,13 @@ export function useCloud() {
     return () => window.removeEventListener('kiln:cloud-changed', changed);
   }, [load]);
   // Start only from a user action. Cancel supersedes even an unfinished start or browser launch.
-  const run = async (action: EnrollmentAction, name?: string) => {
+  const run = async (action: EnrollmentAction, name?: string, keyId?: string) => {
     if (active.current && (action !== 'cancel' || active.current.action === 'cancel')) return;
     const work = active.current = { action };
+    if (action === 'useCode') setMode('direct');
     setBusy(action); setError('');
     let problem = '';
-    try { await api(`cloud.${action}`, name === undefined ? {} : { name }); }
+    try { await api(`cloud.${action}`, name === undefined ? {} : { name, ...(keyId ? { keyId } : {}) }); }
     catch (failure) { problem = (failure instanceof Error ? failure.message : String(failure)).replace(/^[A-Z_]+: /, ''); }
     if (active.current !== work) return;
     await load();
@@ -73,7 +74,8 @@ export function useCloud() {
   };
   const dialog = state && canAdd(state) && (mode || state.status === 'enrolling') &&
     <AddMachine state={state} defaultName={defaultName} direct={mode === 'direct'} busy={busy} error={error}
-      onStart={name => void run('enroll', name)} onReopen={() => void run('reopen')} onClose={close} />;
+      onStart={name => void run('enroll', name)} onUseCode={(name, keyId) => void run('useCode', name, keyId)}
+      onReopen={() => void run('reopen')} onClose={close} />;
   return { state, canSignIn: state && canSignIn(state), hosted, connect, review, dialog };
 }
 /** Machines whose inventories are compared: trusted ones (verified here or not), never ones waiting or listed with other keys. */
@@ -262,9 +264,9 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
 }
 
 /** The pilot's shortcut and the explicit Machines setup share the same approval and cancellation. */
-function AddMachine({ state, defaultName, direct, busy, error, onStart, onReopen, onClose }: {
+function AddMachine({ state, defaultName, direct, busy, error, onStart, onUseCode, onReopen, onClose }: {
   state: DesktopCloudState; defaultName: string; direct: boolean; busy: EnrollmentAction | null; error: string;
-  onStart: (name: string) => void; onReopen: () => void; onClose: () => void;
+  onStart: (name: string) => void; onUseCode: (name: string, keyId?: string) => void; onReopen: () => void; onClose: () => void;
 }) {
   const [name, setName] = useState(defaultName);
   const hosted = state.server?.hostedPilot;
@@ -277,6 +279,24 @@ function AddMachine({ state, defaultName, direct, busy, error, onStart, onReopen
       : <li><b>Remote requests are off by default.</b> The receiving machine must grant separate permission and confirm each refresh or install.</li>}
   </ul>;
   const pilot = hosted && <p className="modal-copy"><b>Invite only.</b> Use only non-sensitive test data. You choose which skills to share.</p>;
+  const fallback = <button type="button" className="text-button" disabled={Boolean(busy)}
+    onClick={() => state.status === 'enrolling' ? onUseCode(state.name, state.keyId) : onUseCode(name.trim())}>Use a code instead</button>;
+  if (state.status === 'enrolling' && state.handoff) {
+    const waiting = state.handoff === 'browser';
+    return <Modal title={waiting ? 'Sign in with Google' : 'Adding this machine'} onClose={onClose}>
+      {waiting ? <>
+        <p>Sign in with your <b>invited Google account</b> in the browser on this computer. Kiln will come back to the front so you can confirm your account.</p>
+        {pilot}
+        <details className="cloud-consent"><summary>What connecting shares</summary>{facts}</details>
+        <p className="modal-copy">Using another device or having trouble returning? {fallback}</p>
+      </> : <p className="inline" role="status"><Loader2 size={16} className="spin" />
+        {state.handoff === 'confirming' ? 'Waiting for your confirmation…' : 'Connecting to Kiln Cloud…'}</p>}
+      <InlineError error={error || state.error || ''} />
+      <div className="modal-actions">{cancel}
+        {waiting && <button className="button" disabled={Boolean(busy)} onClick={onReopen}><ExternalLink size={15} />Open the page again</button>}
+      </div>
+    </Modal>;
+  }
   if (state.status === 'enrolling') return <Modal title="Approve this machine in your browser" subtitle={`Adding “${state.name}”. You can rename it later in Machines.`} onClose={onClose}>
     <p>{hosted ? <>Sign in with your <b>invited Google account</b></> : <>Sign in on your Kiln Cloud account page</>}, then enter this one-time code.</p>
     <div className="cloud-code" role="status" aria-label={`Code ${state.code}`}>{state.code}</div>
@@ -294,15 +314,18 @@ function AddMachine({ state, defaultName, direct, busy, error, onStart, onReopen
     ? <><InlineError error={state.reason} /><p>Kiln stores device keys only in protected storage. Unlock your keyring and try again, or set one up and restart Kiln.</p></>
     : <InlineError error={error} />;
   if (direct) return <Modal title="Connect to Kiln Cloud" onClose={onClose}>
-    {busy ? <p className="inline" role="status"><Loader2 size={16} className="spin" />{busy === 'cancel' ? 'Cancelling…' : 'Getting your code and opening your browser…'}</p> : problem}
+    {busy ? <p className="inline" role="status"><Loader2 size={16} className="spin" />{busy === 'cancel' ? 'Cancelling…' : busy === 'useCode' ? 'Getting your code…' : 'Opening your browser…'}</p> : problem}
     {pilot}
+    {!busy && error && state.status === 'signedOut' && fallback}
     <div className="modal-actions">{cancel}{!busy && <button className="button primary" onClick={() => onStart(defaultName)}><RefreshCw size={15} />Try again</button>}</div>
   </Modal>;
   return <Modal title="Add this machine to Kiln Cloud" onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); onStart(name.trim()); }}>
       {state.server?.active && (!hosted || state.server.custom) && <ServerAddresses origins={state.server.active} />}
       <Field label="Name this machine" hint="Shown on your other machines. Choose a label that keeps your network name private."><input value={name} onChange={e => setName(e.target.value)} maxLength={80} disabled={Boolean(busy)} pattern=".*\S.*" autoFocus required /></Field>
-      <p className="modal-copy">{hosted ? 'Sign in with your invited Google account' : 'Sign in to Kiln Cloud'} in your browser, then enter the code shown here. No GitHub needed.</p>
+      <p className="modal-copy">{hosted && !state.server?.custom
+        ? 'Sign in with your invited Google account in your browser, then confirm the account in Kiln.'
+        : 'Sign in to Kiln Cloud in your browser, then enter the code shown here. No GitHub needed.'}</p>
       {pilot}{facts}
       {problem}
       <div className="modal-actions">{cancel}<Submit busy={Boolean(busy)}><ExternalLink size={15} />Continue in browser</Submit></div>

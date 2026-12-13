@@ -76,8 +76,8 @@ export async function freshHuman(ctx: MutationCtx, confirmation: Confirmation) {
   if (!/^[a-f0-9]{64}$/.test(confirmation.proof) || confirmation.expiresAt <= Date.now()) fail('REVERIFICATION_REQUIRED', 'Confirm it’s you to continue.');
   const used = await ctx.db.query('confirmations').withIndex('by_proof', q => q.eq('proof', confirmation.proof)).first();
   if (used) fail('EXPIRED', 'That confirmation was already used. Try again.');
-  await ctx.db.insert('confirmations', { proof: confirmation.proof, expiresAt: confirmation.expiresAt });
-  return found;
+  const confirmationId = await ctx.db.insert('confirmations', { proof: confirmation.proof, expiresAt: confirmation.expiresAt });
+  return { ...found, confirmationId };
 }
 /** Masks an email for display on the desktop: first letter and domain. */
 export function maskEmail(email: string | undefined) {

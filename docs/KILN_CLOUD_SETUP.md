@@ -1,6 +1,6 @@
 # Kiln Cloud setup
 
-**Testing the hosted pilot?** Use the regular [0.26.0 download](../README.md#download) and [connect from the sidebar](GUIDE.md#link-two-machines). The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. It allows personal, expiring links and disables public signup, payments, email-restricted sharing and remote requests.
+**Testing the hosted pilot?** Use the regular [0.26.1 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running to confirm the account after browser sign-in. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
 
 This guide covers development and self-managed evaluation with synthetic data. Local libraries, the CLI and GitHub workflows need no Cloud account.
 
@@ -11,7 +11,7 @@ Machines integrates [inventory consent](KILN_CLOUD_INVENTORY.md), [manual sync](
 | Piece | Location | Role |
 | --- | --- | --- |
 | Backend | `convex/` | Accounts, enrollment, devices, trust, encrypted profiles and inventories, device sessions, releases, preferences, share links, remote-request relay, access policy, deletion |
-| Account site | `apps/account/` (`@kiln/account`) | Sign-in with Clerk, approving a new machine, removing one, recovery permissions, access, deleting hosted data |
+| Account site | `apps/account/` (`@kiln/account`) | Clerk sign-in, browser return to Kiln or manual code approval, machine removal, recovery permissions, access, deleting hosted data |
 | Guest share page | `apps/account/share/` (built into `dist/account/share/`) | Opens share links without an account; no Clerk and nothing third-party |
 | Desktop | `packages/cloud/`, `apps/desktop/main.ts` | Keys in the main process, enrollment, trust, sharing, comparison, sync, export, preferences, share links, remote requests |
 
@@ -24,15 +24,15 @@ The person signs in only on the account site. A desktop never sees a Clerk sessi
 
 Use the integration, not a custom JWT template. Its session tokens carry audience `convex` and Clerk's `fva` claim (minutes since the person last verified each factor).
 
-Approving a machine and removing one require a recent verification: the second factor in the last 10 minutes, or the first factor for someone without a second factor (Clerk's `strict` reverification). Convex leaves `fva` out of `ctx.auth.getUserIdentity()`, so those two operations are actions that check it themselves (`convex/lib/clerk.ts`):
+Issuing a return ticket, approving a machine by code and removing a machine require recent verification. Clerk's `strict` reverification requires a second factor in the last 10 minutes, or the first factor for someone without a second factor. Convex leaves `fva` out of `ctx.auth.getUserIdentity()`, so these actions check it themselves (`convex/lib/clerk.ts`).
 
 - The account site fetches a new Clerk session token and sends it as the action's `sessionToken` argument, and authenticates the same call with it.
 - The action verifies the RS256 signature against `<issuer>/.well-known/jwks.json`. It checks the issuer, audience `convex`, expiry and `nbf`, that the token was issued in the last two minutes, and that the session is active and nobody is impersonating (`act`).
 - The token's `sub` and `sid` must match the Convex identity of the caller, and `fva` must be recent.
 - An internal mutation then rechecks the identity and records a SHA-256 digest of the token's signature bytes, so one token confirms one action. Only the canonical base64url text of the signature is accepted: other spellings of the last character decode to the same bytes and would otherwise pass as a new token. The token itself is never stored or logged.
-- The record is kept for as long as the token could pass the check, which ends five seconds after the token's `exp` or two minutes after its `iat`, whichever comes first. The mutation refuses a confirmation from that moment, and the sweep deletes the record only after it.
+- A token can pass until five seconds after its `exp` or two minutes after its `iat`, whichever comes first. The server retains the spent confirmation until both the token and any attached return ticket have expired.
 
-When the check fails, the site shows Clerk's reverification prompt (`useReverification`) and retries with a new token. The typed code and the request are kept. A token without `fva` (a custom template, or the integration turned off) gets a "not configured" error instead of an endless prompt.
+When reverification is needed, the site shows Clerk's prompt (`useReverification`) and retries with a new token. It keeps the request and any manually entered code. A token without `fva` (a custom template, or the integration turned off) gets a "not configured" error instead of an endless prompt.
 
 Set `KILN_ACCOUNT_ORIGINS` on the deployment to the account site's origin, for example `https://account.example.com`. A comma-separated list restricts confirmations to session tokens Clerk minted for those origins (`azp`).
 
@@ -55,9 +55,9 @@ To create the deployment without the failed first push, create it explicitly fir
 - `KILN_DEVICE_JWT_KEY` is the P-256 private key (JWK) the deployment signs device sessions with. `scripts/cloud-device-key.mjs` generates it in memory and pipes it to `convex env set` on standard input. It is never written to a file, put on a command line or printed. The script refuses to replace a key that is already set unless you pass `--rotate`. Replacing a key ends every open device session once; desktops get a new session by themselves. The same key is also the root of the keys that sign enrollment requests (see "Enrollment: abuse limits and caveats"), so replacing it also ends requests nobody has approved yet; those desktops say the request expired and the person starts again. Use `-- --prod` or `-- --deployment <name>` for other deployments, and a different key for each deployment.
 - `CONVEX_SITE_URL` is provided by Convex. Device sessions are issued by `<CONVEX_SITE_URL>/device`, audience `kiln-device`, with public keys at `<CONVEX_SITE_URL>/.well-known/jwks.json` (`convex/auth.config.ts`, `convex/http.ts`).
 - `convex/_generated` is checked in. It was produced by Convex 1.51's code generation against a local backend; `npx convex dev` keeps it up to date. Keep the generated files.
-- A cron (`convex/crons.ts`) runs every five minutes. It removes approvals of expired enrollment requests (ten minutes after they expire; a request nobody approved is never stored), finished rate-limit windows and code counters, old challenges, spent confirmations, abandoned inventory uploads and audit entries older than 180 days. Each run deletes a bounded batch per table and runs again at once while a batch comes back full, so a backlog drains in minutes.
+- A cron (`convex/crons.ts`) runs every five minutes. It removes approvals ten minutes after the enrollment request expires, finished rate-limit windows and code counters, old challenges, expired confirmations and their return tickets, abandoned inventory uploads and audit entries older than 180 days. Each run deletes a bounded batch per table and runs again at once while a batch comes back full, so a backlog drains in minutes.
 - For self-managed access, set `KILN_SELF_HOST_USERS` in the Convex environment to a comma-separated list of Clerk user IDs from that issuer. Keep real IDs out of source files, client settings and logs. Sign-in alone grants no access. Leave `KILN_PILOT_USERS`, payment configuration and `KILN_BILLING_FREE_DEVELOPMENT` unset. A missing, malformed or conflicting access list denies enrollment. The unrestricted development switch is for isolated, disposable fixtures only.
-- The hosted pilot uses `KILN_PILOT_USERS` as its only access list. It disables remote requests and email delivery. Neither access list enables checkout. All deployments still enforce machine trust, storage limits and server permissions. Removing machines, revoking links and deleting data remain separate controls.
+- The hosted pilot uses `KILN_PILOT_USERS` as its only access list. Pilot policy keeps remote requests paused and email delivery disabled. Neither access list enables checkout. All deployments still enforce machine trust, storage limits and server permissions. Removing machines, revoking links and deleting data remain separate controls.
 - Guest share links (a private, expiring link to one skill, opened without an account) need `KILN_ACCOUNT_SITE_URL` and the account site's `/share/` page; email-restricted links also need `RESEND_API_KEY` and `KILN_SHARE_EMAIL_FROM`. Setup, hosting headers and retention are in [KILN_CLOUD_SHARING.md](KILN_CLOUD_SHARING.md).
 - No secret belongs in the repository. `.gitignore` covers `.env.local`, `.convex/` (a local deployment's state, including its admin key), `*.pem` and `.kiln-device-key*.json`, the key file older versions of the script wrote. If you still have one, delete it.
 
@@ -85,7 +85,7 @@ Host `dist/account` at the root of an HTTPS origin such as `https://account.exam
 
 1. **`/share/` serves `dist/account/share/index.html`**, the separate guest page, before any fallback. `/share` may redirect to `/share/` (a redirect keeps the fragment). If `/share/` falls back to the main `index.html`, share links open the signed-in site with Clerk instead of the guest page, and the guest page's Content-Security-Policy doesn't apply.
 2. Built files (`/assets/…`) as they are.
-3. Every other path falls back to `index.html`. Kiln opens `/enroll?request=…` to approve a machine, `/` for the account page and `/billing` for access status and any subscription controls the service offers.
+3. Every other path falls back to `index.html`. Keep the query string intact for `/enroll`. Kiln opens `/` for the account page and `/billing` for access status and any subscription controls the service offers.
 
 Headers for `/share/*` (a meta tag can't set the framing rule):
 
@@ -110,13 +110,12 @@ Use one origin for the account site everywhere:
 How the site behaves:
 
 - Without either required account variable the main page shows configuration help and offers no sign-in. A separately configured guest page can still work without Clerk.
-- Signing in returns to the same `/enroll?request=…` page. The request is also kept in the tab's session storage for at most 10 minutes (a request's lifetime), in case a sign-in redirect drops it. It holds only public data: approving still needs the code from Kiln and a recent verification.
-- The approval page says which account approves ("Approving as …", the signed-in Clerk account's email) and offers **Use another account**, which signs out and returns to the same request. After approving, it also shows the masked address Kiln will display ("Approved for a•••@example.com"), so the person can check both screens name the same account.
-- **Don't add it** only closes the page. The site can't cancel a request (see "Enrollment: abuse limits and caveats" below). It says so, and tells the person to choose **Cancel** in the Kiln window that shows the code, or to ignore a request they didn't start.
-- An unfinished request is offered again on the account page only while the server still accepts it from this person and its expiry hasn't passed. Once it is approved, used, expired or locked by wrong codes, the site forgets it.
-- If Clerk signs the person in but the deployment refuses the token (no or wrong `CLERK_JWT_ISSUER_DOMAIN`, or the integration is off), the site says so and offers to sign out, instead of loading forever.
+- **Hosted sign-in.** Clerk returns to the full `/enroll?request=…&port=…&state=…` page. After verification, the browser [returns to the running desktop](#hosted-browser-return) on the same computer. The user reviews the account and confirms in Kiln. Signing in alone cannot add a machine.
+- **Manual approval.** Kiln 0.26.0, self-managed servers and **Use a code instead** open `/enroll?request=…`. Check the account and fingerprint before entering the code from Kiln. **Use another account** signs out and returns to the same request. **Don't add it** dismisses the page. Cancel the request in Kiln.
+- Only manual requests are saved in the tab’s session storage, for at most ten minutes. **Continue** on the account page resumes a request while the server still accepts it from that person.
+- If Clerk signs the person in but the deployment refuses the token, check `CLERK_JWT_ISSUER_DOMAIN` and the Clerk integration.
 - "Online" is worked out in the browser from each machine's last heartbeat and re-evaluated every 15 seconds. A live query result only changes when its data does, so a server-side flag would stay "online" after a machine went quiet.
-- Only confirmed server access enables enrollment. A still-valid request in the same tab offers **Continue**. Otherwise start in **Machines → Add this machine to Kiln Cloud**. Approval reserves a place until redemption or expiry. Waiting devices and outstanding approvals count toward the account allowance and hard maximum. A locked, read-only account with no occupied places can add a single recovery machine.
+- Only confirmed server access enables enrollment. Approval reserves a place until redemption or expiry. Waiting devices and outstanding approvals count toward the account allowance and hard maximum. A locked, read-only account with no occupied places can add a single recovery machine.
 
 ## 4. Desktop
 
@@ -179,7 +178,7 @@ To run two desktops on one computer, give the second its own `KILN_LIBRARY`, `KI
 
 ## 5. Trying it
 
-Set `KILN_SELF_HOST_USERS` **before adding the first machine**. Check that an unlisted test identity cannot enroll and that an allowed identity sees **Self-managed access** without checkout. Use separate disposable profiles, libraries and personal skill locations. Choose **Start with a local library** to try this without GitHub.
+For this self-managed test, set `KILN_SELF_HOST_USERS` **before adding the first machine**. Check that an unlisted test identity cannot enroll and that an allowed identity sees **Self-managed access** without checkout. Use separate disposable profiles, libraries and personal skill locations. Choose **Start with a local library** to try this without GitHub.
 
 1. **Enroll Desktop.** In **Machines → Add this machine to Kiln Cloud**, choose a label and **Continue in browser**. Check the account and fingerprint and enter the displayed code. If the page doesn't open, use **Open the page again** or the address shown. The first machine creates the library key. Save an offline recovery file from **Kiln Cloud → Recovery key…**.
 2. **Enroll Laptop.** Use the same account. Confirm that the waiting machine has no account content. On Desktop choose **Trust…** and compare Laptop's fingerprint with its screen. On Laptop choose **Confirm…** and compare Desktop's fingerprint with its screen. Both confirmations use native dialogs. For devices trusted elsewhere use **Verify…**.
@@ -209,7 +208,8 @@ Local work remains available. A live session that disconnects can show stale det
 | Limit | Value |
 | --- | --- |
 | Machines per account (waiting or trusted) | 20, including approved requests not yet redeemed |
-| Enrollment request lifetime | 10 minutes (the desktop counts it on its own clock) |
+| Enrollment request lifetime | 10 minutes |
+| Hosted return ticket | Single use, up to 2 minutes within the request lifetime, 20 tickets per person per hour |
 | Session challenges | 30 a minute per device, counted only with a valid, fresh proof; each challenge lives 60 seconds |
 | Device session | 10 minutes, renewed as Convex asks |
 | Clock difference for session requests | 15 minutes |
@@ -228,29 +228,34 @@ Enrollment's own limits, all per person, are in the next section. The other feat
 
 ## Enrollment: abuse limits and caveats
 
-Starting a request stores nothing. The desktop has no account yet, and Convex gives functions no client address worth trusting, so there is nothing to scope a per-client limit to. `enrollment:start` therefore needs none: it is an action without database access that checks the protocol version and the two public keys, then answers a request and its code (`convex/lib/requests.ts`):
+[`enrollment:start`](../convex/enrollment.ts) checks the protocol and both device public keys without reading or writing the database. Anonymous starts cost function calls but consume no shared enrollment allowance. The [request](../convex/lib/requests.ts) is 140 base64url characters encoding a version, the public keys, issue time, a random nonce and a 16-byte HMAC-SHA256 tag. Its SHA-256 digest identifies it. **Sign-in links never contain a code.**
 
-- **The request** is 140 characters of base64url: a version, the two public keys, when it was issued and a random nonce, then a 16-byte HMAC-SHA256 tag under a key only the deployment has. Its SHA-256 is the request's ID. The desktop puts it in `/enroll?request=…` and signs it on every poll. It is not a secret and not a credential: it shows the key fingerprint and when the request was issued and expires, as the link always did. A request the deployment didn't issue, or one changed in any way, is refused.
-- **The code** is the first 40 bits of HMAC-SHA256 over the same fields under a second key, shown as 8 characters from 32. The server works it out again when someone approves, so it is stored nowhere and is never in the link, and only the desktop that called `start` is told it.
-- **Both keys come from `KILN_DEVICE_JWT_KEY`**, through HKDF-SHA256 under labels of their own. There is nothing new to configure or keep secret, and the desktop holds no signing material beyond its own device keys. Replacing that key (`--rotate`) ends requests nobody approved yet. Approved ones are kept by their record and still redeem.
+Separate MAC keys bind the request to either a browser return or manual approval. The server derives these keys and the code key from `KILN_DEVICE_JWT_KEY` using distinct HKDF-SHA256 labels. Rotation invalidates unapproved requests. Approved requests can still be redeemed.
 
-Anonymous calls can't fill storage, and there is no shared allowance for them to use up: a flood of `enrollment:start` costs function calls and nothing else, and doesn't keep anyone from adding a machine. Polling `enrollment:redeem` before approval needs a signature by the request's own key, reads one index entry and writes nothing.
+### Hosted browser return
 
-Storage begins with a verified person:
+1. Kiln opens a [temporary listener](../packages/cloud/enrollment-return.ts) on `127.0.0.1` and sends the system browser to the account site with the request, local port and random state. The desktop must stay running on that computer.
+2. After [recent Clerk verification](#1-clerk) and an access check, `enrollment:handoff` issues a single-use ticket for that account and device request. The server stores hashes of the ticket and request with the spent confirmation. The ticket expires after two minutes or with the request, whichever comes first. It doesn’t count against the machine limit.
+3. The account site returns the ticket in the fragment of a fixed loopback URL. The local page clears the fragment and posts the ticket to the same origin. Kiln signs `enroll.inspect` over the request and ticket hash to retrieve the masked account and fingerprint. The listener closes after successful inspection.
+4. When the user chooses **Add this machine** in Kiln’s native dialog, the desktop signs `enroll.confirm` separately. The server rechecks access and consumes the ticket on approval. Inspection alone cannot add a device.
 
-- **Approving is the first write.** A right code stores one record with the request's public keys, the account and the role. It reserves a place in the account until it is redeemed or expires (10 minutes), and the sweep deletes it ten minutes after that.
-- **Every attempt costs a fresh verification.** Each spends a Clerk session token minted in the last two minutes, with a factor verified in the last ten. The spent token is recorded until it could no longer pass the check, so the records approval attempts leave are bounded by how many such tokens a person can get.
-- **Wrong codes count per person.** Each signed-in person gets 5 wrong codes per request and 20 per hour across all requests. One account's guesses never use up another's attempts or close the request. A person who used up their 5 can't approve that request at all, even with the right code; the machine's owner cancels in Kiln and starts again for a new code.
-- **Guessing stays bounded.** The code has 40 bits, and a request lives 10 minutes. Someone with many Clerk accounts gets 5 tries per account per request. Turn on Clerk's bot protection for sign-ups, so accounts can't be made in bulk. There is deliberately no total cap per request: that would let a stranger with a handful of accounts lock out the real owner.
-- **No remote cancel.** Only the desktop that holds the request's private key has authority over it. It cancels by no longer polling, and the request then expires. There is no server function for the site or anyone else to close a request early, so nobody can deny another person's enrollment that way.
-- **Someone else's public keys gain nothing.** Anyone who knows a machine's public keys can start a request for them, get its code and approve it into their own account. Only the holder of the private key can redeem it, and that desktop polls only its own request. Once the keys belong to a device, every other request for them reads as used.
+### Manual approval
 
-Additional precautions for a networked preview
+Kiln 0.26.0 and self-managed connections use codes. **Use a code instead** starts a separate manual request with new keys. Neither approval method can complete the other’s request.
+
+- **Code.** Only the desktop receives the code from `start`. It uses the first 40 bits of HMAC-SHA256 over the request fields, rendered as eight characters. The server recomputes it on approval.
+- **Attempts.** Each attempt spends a fresh Clerk verification. The server allows five wrong codes per person per request and 20 per person per hour across all requests. One person’s guesses cannot lock out another. After five wrong codes, cancel and start a new request in Kiln.
+
+### Approval and redemption
+
+Approval reserves a place on the account until redemption or request expiry. Both methods require a device signature over the request for `enrollment:redeem`. Manual enrollment polls while waiting, and polls before approval write nothing. Hosted enrollment waits for confirmation in Kiln before redeeming. Cancel in Kiln to stop the attempt. The account site cannot cancel a machine’s request.
+
+### Additional precautions for a networked preview
 
 - **Usage monitoring.** The deployment URL is public and every call counts, including refused calls and calls that store nothing. Watch the deployment's function calls, storage and `RATE_LIMITED` errors in the Convex dashboard, and set usage alerts or spending limits on the Convex team if your plan offers them.
 - **Clerk's attack protection.** Turn on bot protection for sign-up and failed-sign-in lockout. They bound how many accounts and verifications a guesser can get, and so how many approval attempts anyone can make.
 
-If a machine joins the wrong account (someone else typed its code), the desktop shows "Approved for" with that account's masked address. Remove it on that account's site, or sign out on the machine.
+If the account shown in Kiln is wrong, cancel before confirming. If the machine already joined, sign out on that machine or remove it on the account site.
 
 ## Preview checks
 
@@ -268,7 +273,9 @@ Use an isolated deployment and test data. These checks cover the public template
 
 ```sh
 npm run test:cloud                   # all of the below
-npx tsx --test tests/cloud-server.test.ts    # Convex functions on convex-test: enrollment, requests that store nothing until approved (forged, altered, expired and foreign requests; key rotation), per-person code attempts, recent verification, replay (including re-encoded signatures), confirmation expiry, sweeping, limits, trust, revocation, isolation
+npx tsx --test tests/cloud-server.test.ts    # Manual enrollment, verification, replay, expiry, sweeping, limits, trust, revocation, isolation
+npx tsx --test tests/cloud-enrollment-handoff.test.ts tests/cloud-return.test.ts  # Hosted tickets, device signatures and local return
+npx tsx --test tests/cloud-account-handoff.test.ts tests/cloud-desktop-enrollment.test.ts  # Browser links, native confirmation and code fallback
 npx tsx --test tests/cloud-guards.test.ts    # signed session challenges (nothing counted or revealed without a valid, fresh proof; CLOCK_SKEW; the device's allowance), uploads under old keys, vouching
 npx tsx --test tests/cloud-account.test.ts tests/cloud-account-disclosure.test.ts   # the account site: unconfigured page, presence ageing, request kept across sign-in, approving account, "Don't add it", reverification retry
 npx tsx --test tests/cloud-service.test.ts   # two desktops end to end over a convex-test transport, with a test-only secret box: protected storage, reconnects, a clock far off, a browser that won't open

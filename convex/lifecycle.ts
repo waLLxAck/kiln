@@ -69,7 +69,7 @@ export const HOSTED_DATA: Record<TableNames, { fate: 'deleted' | 'expires' | 're
   audit: { fate: 'deleted', note: 'the account’s history' },
   challenges: { fate: 'expires', note: 'session challenges, minutes (maintenance.ts); useless once machines are cut off' },
   rateLimits: { fate: 'expires', note: 'counters keyed by digests, within their window' },
-  confirmations: { fate: 'expires', note: 'spent verification digests, minutes' },
+  confirmations: { fate: 'expires', note: 'spent verification digests, minutes. Deletion and library reset clear live handoffs immediately.' },
   releaseUploads: { fate: 'deleted', note: 'with their parts and files' },
   releaseParts: { fate: 'deleted', note: 'with their files' },
   releases: { fate: 'deleted', note: '' },
@@ -122,6 +122,14 @@ async function dropReleaseParts(ctx: MutationCtx, budget: Budget, uploadId: Id<'
 const accountOf = (job: Job) => job.accountId!;
 const devicesOf = (ctx: QueryCtx, accountId: Id<'accounts'>) => ctx.db.query('devices').withIndex('by_account', q => q.eq('accountId', accountId));
 
+/** Include handoffs made before the first account existed. Keep the spent verification so it cannot be reused.
+ * Only two minutes of rate-limited tickets can be live, even if the sweep has a backlog. */
+async function clearHandoffs(ctx: MutationCtx, owner: string) {
+  const rows = await ctx.db.query('confirmations').withIndex('by_handoff_owner', q => q.eq('handoff.owner', owner).gt('handoff.expiresAt', Date.now())).collect();
+  for (const row of rows) await ctx.db.patch(row._id, { handoff: undefined });
+  return rows.length;
+}
+
 /** Ends every session of the account's machines at once (the next call of each is refused), without deleting anything yet. */
 async function cutOff(ctx: MutationCtx, accountId: Id<'accounts'>, budget?: Budget) {
   const now = Date.now();
@@ -134,7 +142,11 @@ async function cutOff(ctx: MutationCtx, accountId: Id<'accounts'>, budget?: Budg
 
 /** Deleting an account, in order: nothing is deleted that a later step needs to find what it deletes. */
 export const ACCOUNT_STEPS: Step[] = [
-  { name: 'machines', run: async (ctx, job, budget) => { await cutOff(ctx, accountOf(job), budget); return true; } },
+  { name: 'machines', run: async (ctx, job, budget) => {
+    if (job.owner) budget.records -= await clearHandoffs(ctx, job.owner);
+    await cutOff(ctx, accountOf(job), budget);
+    return true;
+  } },
   { name: 'enrollments', run: (ctx, job, budget) => dropRows(ctx, budget, n => ctx.db.query('enrollments').withIndex('by_account', q => q.eq('accountId', accountOf(job))).take(n)) },
   {
     name: 'shares', run: async (ctx, job, budget) => {
@@ -339,6 +351,7 @@ async function startJob(ctx: MutationCtx, fields: Pick<Job, 'kind' | 'reason' | 
  * library's. A newer fresh start replaces an older isolation still running (its `before` covers everything the older one would).
  */
 export async function isolateLibrary(ctx: MutationCtx, account: Doc<'accounts'>, before: number) {
+  await clearHandoffs(ctx, account.clerkToken);
   await endIsolations(ctx, account._id);
   return startJob(ctx, { kind: 'library', reason: 'fresh-start', accountId: account._id, owner: null, ownerDigest: ownerDigest(account.clerkToken), before, billing: 'none' });
 }
@@ -419,6 +432,7 @@ export const deleteConfirmed = internalMutation({
     const running = await closingJob(ctx, { owner, accountId: account?._id ?? null });
     if (running) return { state: 'running', startedAt: running.startedAt };
     const billing = await retention.prepareDeletion?.(ctx, owner) ?? 'none';
+    await clearHandoffs(ctx, owner);
     if (account) {
       // At once, in this transaction: no machine of the account can call Kiln Cloud again, and no approval can be used.
       await cutOff(ctx, account._id);

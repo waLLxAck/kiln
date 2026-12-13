@@ -23,7 +23,7 @@ import { desktopPath } from '../../packages/providers/path';
 import { commandSections } from './src/command-names';
 import { notifyRunFinished, openRunScript } from './run-notifications';
 import { CloudConnection } from './cloud-config';
-import { DesktopEnrollment } from './cloud-enrollment';
+import { DesktopEnrollment, confirmEnrollment } from './cloud-enrollment';
 import { CloudError, CloudService, nameSchema } from '../../packages/cloud/service';
 import { convexTransport } from '../../packages/cloud/transport';
 import { AccessReader, billingUrl } from '../../packages/cloud/access';
@@ -395,6 +395,9 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     case 'cloud.enroll':
       invariant(!connection.changing, 'CLOUD_STATE', 'Finish reviewing the server or restart Kiln to apply the saved choice.');
       return enrollment.start(z.object({ name: nameSchema }).parse(args));
+    case 'cloud.useCode':
+      invariant(!connection.changing, 'CLOUD_STATE', 'Finish reviewing the server or restart Kiln to apply the saved choice.');
+      return enrollment.useCode(z.strictObject({ name: nameSchema, keyId: z.string().max(32).optional() }).parse(args));
     case 'cloud.reopen': await cloud!.reopenEnrollment(); return cloud!.state();
     case 'cloud.cancel': return enrollment.cancel();
     case 'cloud.account': await cloud!.openAccount(); return true;
@@ -413,7 +416,7 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     case 'cloud.share': return cloud!.share(args);
     case 'cloud.rename': return cloud!.rename(z.object({ name: z.string().max(200) }).parse(args));
     case 'cloud.refresh': return cloud!.refresh();
-    case 'cloud.signOut': return cloud!.signOut();
+    case 'cloud.signOut': return enrollment.busy ? enrollment.cancel() : cloud!.signOut();
     case 'cloud.dismiss': return cloud!.dismissNotice();
     // Recovery: the file, its path and its secret stay in the main process (native dialogs); the renderer gets display data.
     case 'cloud.recoveryKey': return cloud!.makeRecoveryKey();
@@ -525,7 +528,9 @@ if (singleInstance) void app.whenReady().then(async () => {
       cloudSync?.cloudChanged(); cloudPrefs?.cloudChanged(); sharing?.ownerChanged(); cloudRemote?.cloudChanged(); notifyCloud();
     },
   });
-  enrollment = new DesktopEnrollment(cloud);
+  const server = connection.view();
+  enrollment = new DesktopEnrollment(cloud, server?.hostedPilot && !server.custom
+    ? (hint, signal) => confirmEnrollment(dialog, main, hint, signal) : undefined);
   cloudAccess = new AccessReader(() => cloud?.ownerSession() ?? null, Date.now, resume => {
     // A usage change (including an upload's own reservation) only updates the display. Never start another upload for it.
     if (resume) {

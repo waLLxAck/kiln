@@ -4,10 +4,11 @@
  * 1. The desktop makes fresh signing and encryption keys and calls `start` with the public halves. The server stores nothing:
  *    it answers a request (the public keys, when it was issued and a nonce, under the deployment's MAC; lib/requests.ts) and
  *    its code, which only the deployment can derive from the request and which this answer is the only place to learn.
- * 2. The desktop opens the fixed account-site page for that request in the system browser. The request in the link is not a
- *    credential: approving needs a signed-in person who verified a factor in the last few minutes (checked from their Clerk
- *    session token, see lib/clerk.ts) and types the code Kiln shows; redeeming needs the private key.
- * 3. Approving is the first time anything about the request is stored: one record that reserves a place in the account.
+ * 2. The account site needs a signed-in person who recently verified a factor (lib/clerk.ts). For a handoff it gets a one-use
+ *    ticket to return locally to the desktop. Only the request's signing key can inspect the account hint and then separately
+ *    confirm that choice. Older desktops show a code the person types on the site. The MAC fixes which method applies.
+ * 3. Only approval reserves a place in the account. An outstanding handoff lives on the spent Clerk confirmation until used
+ *    or expired and cannot be redeemed.
  * 4. The desktop polls `redeem` with a signature over the request. Polls before approval read and write nothing. Once approved,
  *    the first poll uses the request: it creates the device and the request is spent. A founder (no trusted device in the
  *    account) is trusted at once and establishes the library key; any other device waits until a trusted device admits it
@@ -16,10 +17,8 @@
  *    its keys). Until the device opens its first session or the request expires, the same signed poll reads it again
  *    (redelivery, see `redeem`). The first session shows the desktop stored its keys, so it ends the request (`received`).
  *
- * Only two parties can change a request: the desktop that holds its private key, and a person who types its code. A signed-in
- * stranger who has the link sees the request's fingerprint and times, nothing more. The account site cannot cancel a request,
- * because only the desktop has authority over it; the desktop cancels by no longer polling, and the request expires. Wrong codes
- * are counted per person, so one account's guesses never use up another's attempts or close the request for them.
+ * A signed-in stranger who has the link can neither approve the request alone nor prevent someone else's approval. Wrong codes
+ * and issued tickets are counted per person, so one account cannot use up another's attempts or close the request for them.
  *
  * Abuse limits, each on the narrowest scope the call offers:
  * - `start` is anonymous (the desktop has no account yet, and Convex gives functions no client address worth trusting), so it
@@ -29,6 +28,7 @@
  * - Storage starts with a verified person. Approving: `CLOUD_LIMITS.codeAttempts` wrong codes per person per request, and
  *   `WRONG_CODES_PER_HOUR` per person across all requests, counted in `rateLimits`. Each attempt also spends a newly minted,
  *   recently verified Clerk session token. A right code stores the approval, which takes one of the account's places.
+ * - Each handoff also spends one verification, up to `HANDOFFS_PER_HOUR` per person across all requests.
  * - Redeeming: every poll is signed with the request's private key; only the one that uses an approved request writes.
  *
  * An account holds at most `CLOUD_LIMITS.maxDevices` unrevoked devices. Approving reserves a place for the request until it is
@@ -39,20 +39,22 @@ import { v } from 'convex/values';
 import { action, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { audit, fail, freshHuman, humanAccount, maskEmail } from './lib/access';
+import { audit, fail, freshHuman, humanAccount, maskEmail, rateLimit } from './lib/access';
 import { confirmRecentVerification } from './lib/clerk';
 import { approvalPredatesAccess, checkEnrollment, requireEnrollment } from './lib/policy';
-import { issueRequest, issuedRequest } from './lib/requests';
-import { CLOUD_LIMITS, CLOUD_PROTOCOL, isBase64UrlOf, keyFingerprint, normaliseCode, readEnrollmentRequest, sameCode, sha256Hex, verifyStatement } from '../packages/protocol/cloud';
+import { issueRequest, issuedRequest, type IssuedRequest } from './lib/requests';
+import { CLOUD_LIMITS, CLOUD_PROTOCOL, fromBase64Url, isBase64UrlOf, keyFingerprint, normaliseCode, readEnrollmentRequest, sameCode, sha256Hex, toBase64Url, verifyStatement } from '../packages/protocol/cloud';
 
 /** Wrong codes one person may type per hour, across every request. */
 export const WRONG_CODES_PER_HOUR = 20;
 const HOUR = 3_600_000;
+const HANDOFF_TTL = 2 * 60_000;
+export const HANDOFFS_PER_HOUR = 20;
 
 const live = (request: Doc<'enrollments'> | null): request is Doc<'enrollments'> => Boolean(request) && request!.expiresAt > Date.now();
 const FULL = 'This account already has the most machines it can hold. Remove one on the account site first.';
 
-/** The stored approval of a request, if a person approved it. Requests nobody approved have no record. */
+/** Only completed approvals have an enrollment record. */
 const approvalOf = (ctx: QueryCtx, request: string) => ctx.db.query('enrollments').withIndex('by_request', q => q.eq('request', request)).unique();
 /** Whether these keys already belong to a device: keys are single use, so their requests are spent. */
 const keysUsed = async (ctx: QueryCtx, signingKey: string) => Boolean(await ctx.db.query('devices').withIndex('by_signing_key', q => q.eq('signingKey', signingKey)).first());
@@ -97,11 +99,11 @@ export type ApproveResult = { ok: true; role: 'founder' | 'member'; keyId: strin
  * as often as they like without storing anything or taking anything from anyone else. The code is answered only here.
  */
 export const start = action({
-  args: { protocol: v.number(), signingKey: v.string(), encryptionKey: v.string() },
+  args: { protocol: v.number(), signingKey: v.string(), encryptionKey: v.string(), handoff: v.optional(v.boolean()) },
   handler: async (_ctx, args): Promise<{ request: string; code: string; expiresAt: number }> => {
     if (args.protocol !== CLOUD_PROTOCOL) fail('INVALID_INPUT', 'Update Kiln to use Kiln Cloud.');
     if (!isBase64UrlOf(args.signingKey, 32) || !isBase64UrlOf(args.encryptionKey, 32) || args.signingKey === args.encryptionKey) fail('INVALID_INPUT', 'Invalid device keys.');
-    return issueRequest(args.signingKey, args.encryptionKey);
+    return issueRequest(args.signingKey, args.encryptionKey, Date.now(), args.handoff);
   },
 });
 
@@ -121,6 +123,7 @@ export const forApproval = query({
     // Billing, the operator's switch and the plan's machines (lib/policy.ts): the page offers to subscribe instead when needed.
     const allowed = await checkEnrollment(ctx, identity.tokenIdentifier, account, taken, anyTrusted);
     return {
+      ...(request.handoff ? { handoff: true as const } : {}),
       keyId: keyFingerprint(request.signingKey, request.encryptionKey), createdAt: request.issuedAt, expiresAt: request.expiresAt,
       founder: !anyTrusted && !established, devices: devices.length, attemptsLeft: Math.max(0, CLOUD_LIMITS.codeAttempts - wrong),
       full: taken >= CLOUD_LIMITS.maxDevices || (!allowed.ok && allowed.code === 'LIMIT_REACHED'),
@@ -146,9 +149,11 @@ export const approve = action({
 export const approveConfirmed = internalMutation({
   args: { request: v.string(), code: v.string(), confirmation },
   handler: async (ctx, args): Promise<ApproveResult> => {
-    const { identity, account: existing } = await freshHuman(ctx, args.confirmation);
     const request = await openRequest(ctx, args.request);
-    if (!request) return { ok: false as const, reason: 'gone' as const };
+    // A code cannot act on a handoff or spend its verification. Preserve the legacy response for a closed request.
+    if (request?.handoff) return { ok: false, reason: 'gone' };
+    const { identity, account: existing } = await freshHuman(ctx, args.confirmation);
+    if (!request) return { ok: false, reason: 'gone' };
     const who = guesser(identity.tokenIdentifier);
     const mine = await failures(ctx, onRequest(request.id, who));
     // This person used up their attempts on this request, so nothing more they type is checked. Nobody else is affected.
@@ -162,22 +167,99 @@ export const approveConfirmed = internalMutation({
       await addFailure(ctx, inHour(who), hourly, Date.now() + HOUR);
       return { ok: false as const, reason: 'code' as const, attemptsLeft: Math.max(0, CLOUD_LIMITS.codeAttempts - mine.count - 1) };
     }
-    // The policy hook (lib/policy.ts): paid access, or the one recovery machine a read-only account may add; never while the
-    // account is being deleted or enrollment is paused; within the plan's machines. Checked before an account is made.
-    const before = existing ? await placesTaken(ctx, existing._id) : { devices: [], taken: 0 };
-    await requireEnrollment(ctx, identity.tokenIdentifier, existing, before.taken, before.devices.some(d => d.status === 'trusted'));
-    const accountId = existing?._id ?? await ctx.db.insert('accounts', { clerkToken: identity.tokenIdentifier, hint: maskEmail(identity.email), keyGeneration: 0, rotationNeeded: false, createdAt: Date.now() });
-    const { devices, taken } = await placesTaken(ctx, accountId);
-    if (taken >= CLOUD_LIMITS.maxDevices) fail('LIMIT_REACHED', FULL);
-    // A founder establishes the library key. An account that has a library (even with no machine left holding its key) gets members
-    // only: they wait, and recover it with the recovery key or start a new one on purpose (recovery.ts), never by accident.
-    const role = devices.some(d => d.status === 'trusted') || (existing?.keyGeneration ?? 0) > 0 ? 'member' as const : 'founder' as const;
-    // The first record of this request. Two approvals at once both read "no record" here and both write one; Convex runs
-    // mutations serializably, so the second is retried, finds the first's record and answers `gone`.
-    await ctx.db.insert('enrollments', { request: request.id, status: 'approved', signingKey: request.signingKey, encryptionKey: request.encryptionKey, createdAt: request.issuedAt, expiresAt: request.expiresAt, accountId, role, approvedAt: Date.now() });
-    await audit(ctx, accountId, 'enrollment.approved');
-    const accountHint = existing?.hint ?? maskEmail(identity.email);
-    return { ok: true as const, role, keyId: keyFingerprint(request.signingKey, request.encryptionKey), accountHint };
+    return approveRequest(ctx, request, identity.tokenIdentifier, existing, existing?.hint ?? maskEmail(identity.email));
+  },
+});
+
+/** Check deletion, billing, recovery, operator controls and available places before creating an account or reserving a place. */
+async function enrollmentRole(ctx: QueryCtx, owner: string, account: Doc<'accounts'> | null) {
+  const { devices, taken } = account ? await placesTaken(ctx, account._id) : { devices: [], taken: 0 };
+  const trusted = devices.some(d => d.status === 'trusted');
+  await requireEnrollment(ctx, owner, account, taken, trusted);
+  // Even a locked library with no trusted machines gets members only. Starting over is a separate decision in recovery.ts.
+  return trusted || (account?.keyGeneration ?? 0) > 0 ? 'member' as const : 'founder' as const;
+}
+
+/** Both approval methods check the open request and reserve its place in one serializable mutation. */
+async function approveRequest(ctx: MutationCtx, request: IssuedRequest, owner: string, account: Doc<'accounts'> | null, accountHint: string) {
+  const role = await enrollmentRole(ctx, owner, account);
+  const accountId = account?._id ?? await ctx.db.insert('accounts', { clerkToken: owner, hint: accountHint, keyGeneration: 0, rotationNeeded: false, createdAt: Date.now() });
+  await ctx.db.insert('enrollments', { request: request.id, status: 'approved', signingKey: request.signingKey, encryptionKey: request.encryptionKey, createdAt: request.issuedAt, expiresAt: request.expiresAt, accountId, role, approvedAt: Date.now() });
+  await audit(ctx, accountId, 'enrollment.approved');
+  return { ok: true as const, role, keyId: keyFingerprint(request.signingKey, request.encryptionKey), accountHint };
+}
+
+/** The browser receives the ticket once. Only its digest crosses into the transaction. */
+export const handoff = action({
+  args: { request: v.string(), sessionToken: v.string() },
+  handler: async (ctx, args): Promise<{ ticket: string }> => {
+    const confirmed = await confirmRecentVerification(ctx, args.sessionToken);
+    const ticket = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    await ctx.runMutation(internal.enrollment.issueHandoff, { request: args.request, confirmation: confirmed, ticketHash: sha256Hex(ticket) });
+    return { ticket };
+  },
+});
+
+const expiredHandoff = (): never => fail('EXPIRED', 'This sign-in is no longer available. Start again in Kiln.');
+
+export const issueHandoff = internalMutation({
+  args: { request: v.string(), confirmation, ticketHash: v.string() },
+  handler: async (ctx, args) => {
+    const { identity, account, confirmationId } = await freshHuman(ctx, args.confirmation);
+    const request = await openRequest(ctx, args.request);
+    if (!request?.handoff) return expiredHandoff();
+    const owner = identity.tokenIdentifier;
+    await enrollmentRole(ctx, owner, account);
+    await rateLimit(ctx, `enroll.handoff:${guesser(owner)}`, HANDOFFS_PER_HOUR, HOUR, 'Too many machine sign-ins in the last hour. Try again later.');
+    const createdAt = Date.now(), expiresAt = Math.min(request.expiresAt, createdAt + HANDOFF_TTL);
+    await ctx.db.patch(confirmationId, {
+      expiresAt: Math.max(args.confirmation.expiresAt, expiresAt),
+      handoff: {
+        ticketHash: args.ticketHash, requestHash: sha256Hex(args.request), owner, accountId: account?._id ?? null,
+        accountHint: account?.hint ?? maskEmail(identity.email), createdAt, expiresAt,
+      },
+    });
+  },
+});
+
+const desktopProof = { request: v.string(), ticket: v.string(), signature: v.string() };
+const canonicalBytes = (text: string, length: number) => isBase64UrlOf(text, length) && toBase64Url(fromBase64Url(text)) === text;
+
+/** Verify the desktop before looking up the ticket. The verified owner and the presence or absence of an account are fixed. */
+async function verifiedHandoff(ctx: QueryCtx, args: { request: string; ticket: string; signature: string }, purpose: 'enroll.inspect' | 'enroll.confirm') {
+  const sent = readEnrollmentRequest(args.request);
+  if (!sent || !canonicalBytes(args.ticket, 32) || !canonicalBytes(args.signature, 64)) return fail('INVALID_SIGNATURE', 'Invalid machine proof.');
+  const ticketHash = sha256Hex(args.ticket);
+  if (!verifyStatement(sent.signingKey, purpose, { request: args.request, ticketHash }, args.signature)) return fail('INVALID_SIGNATURE', 'Invalid machine proof.');
+  const row = await ctx.db.query('confirmations').withIndex('by_ticket', q => q.eq('handoff.ticketHash', ticketHash)).unique();
+  const grant = row?.handoff;
+  if (!grant || grant.expiresAt <= Date.now() || grant.requestHash !== sha256Hex(args.request)) return expiredHandoff();
+  const request = await openRequest(ctx, args.request);
+  if (!request?.handoff) return expiredHandoff();
+  const caller = await ctx.auth.getUserIdentity();
+  if (caller && caller.tokenIdentifier !== grant.owner) return fail('UNAUTHENTICATED', 'This sign-in belongs to another account.');
+  const account = await ctx.db.query('accounts').withIndex('by_clerk', q => q.eq('clerkToken', grant.owner)).unique();
+  if ((account?._id ?? null) !== grant.accountId || (account && account.hint !== grant.accountHint)) return expiredHandoff();
+  if (await approvalPredatesAccess(ctx, grant.owner, grant.createdAt)) return expiredHandoff();
+  return { request, account, grant, confirmationId: row._id };
+}
+
+export const inspectHandoff = mutation({
+  args: desktopProof,
+  handler: async (ctx, args) => {
+    const { request, account, grant } = await verifiedHandoff(ctx, args, 'enroll.inspect');
+    await enrollmentRole(ctx, grant.owner, account);
+    return { accountHint: grant.accountHint, keyId: keyFingerprint(request.signingKey, request.encryptionKey), expiresAt: grant.expiresAt };
+  },
+});
+
+export const confirmHandoff = mutation({
+  args: desktopProof,
+  handler: async (ctx, args) => {
+    const { request, account, grant, confirmationId } = await verifiedHandoff(ctx, args, 'enroll.confirm');
+    const approved = await approveRequest(ctx, request, grant.owner, account, grant.accountHint);
+    await ctx.db.patch(confirmationId, { handoff: undefined });
+    return approved;
   },
 });
 

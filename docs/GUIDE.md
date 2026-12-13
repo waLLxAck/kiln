@@ -62,7 +62,7 @@ What ships today:
 | Usage | See which skills your agents used on this machine (uses, trend, last use, projects), installed skills nobody uses, used skills that aren't in the library or approved (import them in one click), and tokens with an estimated cost by model, project, month and Kiln run, all read locally from Claude Code's and Codex's session logs. |
 | Features added in 0.22.0 | Keeping outside edits, a code editor, background GitHub sync, run notifications and a run queue, and keyboard navigation and undo. Always on. |
 
-Everything above is free. Kiln 0.26.0 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
+Everything above is free. Kiln 0.26.1 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
 
 ## Installing
 
@@ -70,7 +70,7 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.26.0 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.26.0). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.26.1 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.26.1). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
 **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
@@ -79,27 +79,27 @@ Before running a manual download, compare its SHA-256 checksum with the matching
 **Linux.** There are three files. The AppImage is one executable file:
 
 ```sh
-chmod +x Kiln-0.26.0-x86_64.AppImage
-./Kiln-0.26.0-x86_64.AppImage
+chmod +x Kiln-0.26.1-x86_64.AppImage
+./Kiln-0.26.1-x86_64.AppImage
 ```
 
 AppImages need FUSE 2. If it fails with `dlopen(): error loading libfuse.so.2`, install it (`sudo pacman -S fuse2` on Arch, `sudo apt install libfuse2` on Debian and older Ubuntu, `sudo apt install libfuse2t64` on Ubuntu 24.04 and later), or run it without FUSE:
 
 ```sh
-./Kiln-0.26.0-x86_64.AppImage --appimage-extract-and-run
+./Kiln-0.26.1-x86_64.AppImage --appimage-extract-and-run
 ```
 
 The tar.gz is the same app as a plain folder and needs no FUSE. Unpack it anywhere and run `kiln-workbench` inside:
 
 ```sh
-tar -xzf Kiln-0.26.0-x64.tar.gz
-./Kiln-0.26.0-x64/kiln-workbench
+tar -xzf Kiln-0.26.1-x64.tar.gz
+./Kiln-0.26.1-x64/kiln-workbench
 ```
 
 The Debian/Ubuntu package adds Kiln to the applications menu (the package is named `kiln-workbench`; remove it with `sudo apt remove kiln-workbench`):
 
 ```sh
-sudo apt install ./kiln_0.26.0_amd64.deb
+sudo apt install ./kiln_0.26.1_amd64.deb
 ```
 
 Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. The .deb installs an AppArmor profile meant to keep the sandbox on.
@@ -114,7 +114,9 @@ Kiln keeps your library in a GitHub repository it manages, or in a local library
 - **Approved** means you reviewed an exact revision. Only approved revisions can be installed. A local library records the approval here. A GitHub library queues your approval for publication. A revision received from the [Cloud account library](#publish-approve-and-sync-here) needs separate permission to publish to GitHub.
 - **Installed**: a copy of the approved version sits in an agent's skills folder.
 
-On a fresh installation, choose **Start with a local library** or **Connect GitHub instead…**. Invited testers can also choose **Connect to Kiln Cloud** on the welcome screen. This starts a local library and opens sign-in in your browser. Only a repository Kiln created counts, and a local library only in a folder of Kiln's own. Your own skills repositories, including one that had the Kiln layout added in place, are import sources: their skills come in as drafts to approve.
+On a fresh installation, choose **Start with a local library** or **Connect GitHub instead…**. Invited testers can also choose **Connect to Kiln Cloud** on the welcome screen. This starts a local library and opens your browser. [Finish connecting in Kiln](#link-two-machines).
+
+Only a repository Kiln created counts, and a local library only in a folder of Kiln's own. Your own skills repositories, including one that had the Kiln layout added in place, are import sources: their skills come in as drafts to approve.
 
 The left rail follows the same path. **Library** holds everything live; under **Stages**, **Drafts**, **Testing** and **Approved** show items by status and **Installed** shows skills and agents with at least one copy on this machine, each with a count. Choosing a stage filters the library; choosing a collection clears the stage. Collections, **Archive** and **Trash** come next, then the tools: **Experiments**, **Config files**, **Machines**, **Activity** and **Settings & repository**.
 
@@ -138,7 +140,7 @@ The main Codex default is **GPT‑6.1 Sol / xhigh**. CLI commit messages default
 
 The default quick-search shortcut is **Ctrl+Shift+Space** (**Cmd+Shift+Space** on macOS) and can be changed in Settings. Global shortcuts may not work under Wayland on Linux.
 
-See [what changed in 0.26.0](releases/0.26.0.md).
+See [what changed in 0.26.1](releases/0.26.1.md).
 
 ## Quick search
 
@@ -637,9 +639,9 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 
 ## Kiln Cloud
 
-**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.26.0 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
+**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.26.1 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
 
-**The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). The pilot disables email-restricted guest links and remote requests. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
+**The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). Email-restricted guest links are disabled and remote requests are paused. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
 
 ### Why use it
 
@@ -655,8 +657,10 @@ A published Cloud version stays available while the original machine sleeps. Clo
 
 The regular download has the **hosted pilot** addresses built in. For **self-hosting**, [connect to your own server](KILN_SELF_HOST.md#connect-a-desktop-to-an-existing-server) first. Kiln keeps your saved server choice when you update. Each server has separate enrollments and sharing choices.
 
-1. **Start on Desktop.** In your local or GitHub library, choose **Connect to Kiln Cloud** in the sidebar. For the hosted pilot, Kiln opens the browser and shows a code straight away. You can rename the machine later in **Machines**. For a saved server, check the addresses, name this machine and select **Continue in browser**.
-2. **Approve the machine.** For the pilot, sign in with your invited Google account through Clerk. On your own server, use the account your operator added. Check the account and compare the fingerprint on the page with the one in Kiln. If they match, enter the eight-character code from Kiln and choose **Approve**. Signing in alone adds no machine. If the browser doesn’t open, choose **Open the page again** in Kiln. If the code expires after ten minutes, start again.
+1. **Start on Desktop.** Choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running. For the hosted pilot, sign in with your invited Google account through Clerk in your system browser if prompted. For a saved server, check the addresses, name the machine and choose **Continue in browser**. Sign in with the account your operator added.
+2. **Confirm the account.** Signing in alone doesn’t add a machine.
+   - **Hosted pilot in 0.26.1.** The browser returns you to Kiln automatically on the same computer. Check the account in Kiln and choose **Add this machine** only if it’s yours. You can rename the machine later in **Machines**. If the browser can’t return, choose **Use a code instead** in Kiln to start a separate request.
+   - **Using a code.** Kiln 0.26.0 and self-managed servers use this step. Check the account in your browser and compare the fingerprint with the one in Kiln. If they match, enter Kiln’s eight-character code in the browser and choose **Approve**. If the code expires after ten minutes, start again.
 3. **Protect the first machine.** It creates the library key and is trusted immediately. Choose **Machines → Kiln Cloud → Recovery key…** and store the file offline, away from your computers. Enrollment shares public keys, connection times and an encrypted profile. It starts no reports, publishing, preference sync or remote permissions.
 4. **Add Laptop to the same account.** Repeat the first two steps on Laptop. It waits for trust. On Desktop, select **Trust…** and compare Laptop's fingerprint with Laptop's screen. On Laptop, use **Confirm…** to compare Desktop's fingerprint with Desktop's screen. Stop on any mismatch. Until confirmed, Laptop can't use the key to open your library. Use **Verify…** to check a machine trusted elsewhere.
 5. **Try one skill.** On Desktop, choose **Machines → Skills in Kiln Cloud → Publish…** for an approved test skill. On Laptop, **Join** the account library if prompted, **Review…** the files, **Approve here**, choose a personal location and preview **Sync here…**. Desktop can be offline after publishing.
@@ -728,7 +732,7 @@ Nothing from Kiln Cloud or from a share link is ever approved or installed for y
 
 ### Requests between machines
 
-**Self-managed services can allow a report refresh. The hosted pilot disables remote requests.** Remote installs remain blocked. Both machines must verify a signed release and its update chain. There are no real signing identities pinned yet. For an install today, use **Sync here** on the destination.
+**The hosted pilot has paused remote requests.** Self-managed services can allow a report refresh. Remote installs also require both machines to verify a signed release and its update chain. There are no real signing identities pinned yet, so remote installs remain blocked. For an install today, use **Sync here** on the destination.
 
 1. On Laptop, share a report. In **Machines → Kiln Cloud → Remote requests…**, turn on **Allow remote requests on this machine** and choose **Give a machine permission…**. Select verified Desktop and the refresh permission. Check the fingerprint and expiry. The default is seven days. This lets Desktop ask Laptop. The reverse direction needs its own permission.
 2. On Desktop, choose Laptop's tile and **Request inventory refresh** while Laptop is connected. On Laptop, open **Review…**. Check who asked, then decline or confirm the refresh in the system dialog. Each request needs a separate decision. It can only refresh the selection Laptop already shares.
@@ -785,8 +789,8 @@ In the hosted pilot, choose **Anyone with the link**. Send the expiring link pri
 - External client hooks can be edited in Config files; Kiln does not execute them itself.
 - MCP servers are installed into client configs, never started or tested by Kiln. Which servers are installed is recorded on this machine only (receipts), not in the library, so another machine installs them from its own item pages. Secrets stay in each machine's environment.
 - Usage reads Claude Code's and Codex's session logs on this machine only; Copilot's aren't read, other machines' use isn't combined, and a Codex skill the agent chose itself is inferred from a SKILL.md read. Dollar figures are estimates from list prices, not billing.
-- Kiln has no SSH command runner or unattended remote installer. The hosted pilot disables [requests between machines](#requests-between-machines). A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
-- The 0.26.0 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
+- Kiln has no SSH command runner or unattended remote installer. The hosted pilot keeps [requests between machines](#requests-between-machines) paused. A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
+- The 0.26.1 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
 
 See [implementation and verification](IMPLEMENTATION.md) for earlier checks of the local workflow.
 

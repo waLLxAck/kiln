@@ -151,6 +151,7 @@ test('manual skill sync between two desktops on a disposable local Convex backen
   const site = accountSite(cloud, 'user_ada_local');
   const enroll = async (d: Desktop, name: string) => {
     const state = await d.service.enroll({ name }) as Extract<CloudState, { status: 'enrolling' }>;
+    assert.ok(state.code);
     const request = new URL(d.urls.at(-1)!).searchParams.get('request')!;
     assert.equal((await site.approve(request, state.code)).ok, true);
   };

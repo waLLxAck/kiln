@@ -37,12 +37,13 @@ entry and exact guest CSP. They exclude local environment files and leave the ch
 
 Set `KILN_PUBLIC_BUILD=1` before building any public artifact. It omits checkout and release folder paths from desktop
 metadata and enforces the same host rules on runtime overrides. Set both `KILN_CLOUD_CONVEX_URL` and
-`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. The regular 0.26.0 desktop release includes the public addresses of the invitation-only development pilot.
+`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. The regular 0.26.1 desktop release includes the public addresses of the invitation-only development pilot.
 This grants no account access or remote install permission. Public URLs must be canonical HTTPS origins with DNS labels. Omit trailing dots, paths, credentials, trailing
 slashes, query strings, fragments and explicit default ports. Localhost and its subdomains, IP literals and single-label
 hosts are refused. The desktop and guest page infer the HTTP actions origin for standard `.convex.cloud` API hosts.
 Custom API hosts require `KILN_CLOUD_HTTP_URL` on the desktop and `VITE_CONVEX_HTTP_URL` on the site.
 A [saved server](KILN_CLOUD_SETUP.md#4-desktop) takes priority over build and environment defaults after restart.
+The temporary `127.0.0.1` listener for [hosted sign-in](KILN_CLOUD_SETUP.md#hosted-browser-return) runs on the user's computer. The public origin checks still apply to all configured servers.
 
 Set `VITE_CONVEX_URL` for the guest site. A signed-in site also needs
 `VITE_CLERK_PUBLISHABLE_KEY`. With no API or HTTP actions URL the guest CSP allows no connections. See the

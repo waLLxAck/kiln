@@ -239,6 +239,7 @@ test('Kiln Cloud phase 1 between two desktops on a disposable local Convex backe
       const enrolling = await desk.service.enroll({ name: 'Integration Desk' });
       assert.equal(enrolling.status, 'enrolling');
       const { code, keyId } = enrolling as Extract<CloudState, { status: 'enrolling' }>;
+      assert.ok(code);
       const url = new URL(desk.urls.at(-1)!);
       assert.equal(url.origin + url.pathname, `${ACCOUNT_URL}/enroll`, 'only the fixed account page is opened');
       const request = url.searchParams.get('request')!;
@@ -281,6 +282,7 @@ test('Kiln Cloud phase 1 between two desktops on a disposable local Convex backe
     await step('enroll: a second, independent desktop joins the same account and waits to be trusted', async () => {
       const enrolling = await laptop.service.enroll({ name: 'Integration Laptop' });
       const { code, keyId } = enrolling as Extract<CloudState, { status: 'enrolling' }>;
+      assert.ok(code);
       const request = new URL(laptop.urls.at(-1)!).searchParams.get('request')!;
       assert.equal((await site.forApproval(request))?.founder, false);
       const approved = await site.approve(request, code);

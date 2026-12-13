@@ -67,11 +67,11 @@ export type CloudState =
   /** This machine's keys are stored but can't be read now. Kept until the person tries again or forgets them. */
   | { status: 'recovery'; reason: string }
   | { status: 'signedOut'; notice?: string; /** Only retries this local cleanup. */ cleanupToken?: string }
-  /**
-   * Waiting for the code to be typed on the account site. `expiresAt` is on this computer's clock. `link`: the page couldn't be
-   * opened in the browser, so it is shown to open by hand (the request ID in it is not a credential).
-   */
-  | { status: 'enrolling'; code: string; keyId: string; expiresAt: number; name: string; link?: string; error?: string }
+  /** Only manual enrollment has a code or a link. The browser return and native account confirmation stay in main. */
+  | ({ status: 'enrolling'; keyId: string; expiresAt: number; name: string; error?: string } & (
+    { handoff: 'browser' | 'confirming' | 'adding'; code?: never; link?: never }
+    | { handoff?: never; code: string; link?: string }
+  ))
   /** In an account, without a session yet: starting up, offline, or refused (see `error`). */
   | ({ status: 'connecting' } & Member)
   | ({ status: 'pending'; library?: CloudLibraryLock } & Member)

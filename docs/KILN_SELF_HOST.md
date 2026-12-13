@@ -2,9 +2,9 @@
 
 You can run Kiln Cloud from the MIT-licensed source without a Kiln subscription. You supply a Convex deployment, a Clerk application and HTTPS hosting for the account and guest pages. You control access and pay any provider costs. The managed service and its payment processing are operated separately.
 
-Use the [regular Kiln 0.26.0 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+Use the [regular Kiln 0.26.1 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
 
-If you’re an invited tester using the hosted pilot, [start from the sidebar](GUIDE.md#link-two-machines). The regular download already has the hosted addresses.
+Self-managed servers still use a code to add a machine. Invited testers using the hosted pilot can [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines) without setting up a server.
 
 ## Connect a desktop to an existing server
 

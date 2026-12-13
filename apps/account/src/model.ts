@@ -19,7 +19,7 @@ export function isOnline(lastSeenAt: number | null, now: number, offlineAfterMs:
 // The enrollment request across sign-in
 
 /**
- * Kiln opens `/enroll?request=<request>`. The request is public data the server issued and signed with its own key (the
+ * For manual enrollment Kiln opens `/enroll?request=<request>`. The request is public data the server issued and signed with its own key (the
  * machine's public keys, when it was issued, a nonce: packages/protocol/cloud.ts `ENROLLMENT_REQUEST`), not a credential:
  * approving needs the code shown in Kiln, which is not in the link, and a recent verification. Signing in (including a round trip
  * through a social provider), switching account and verifying again must not lose it, so the page asks Clerk to come back to the
@@ -27,16 +27,40 @@ export function isOnline(lastSeenAt: number | null, now: number, offlineAfterMs:
  *
  * It is kept no longer than a request can live (`CLOUD_LIMITS.enrollmentTtlMs`, ten minutes), and forgotten as soon as the
  * request is approved, used up, dismissed or no longer offered by the server, so the account page never offers a dead request.
+ * A same-computer link instead travels in full through Clerk. Never restore its parts independently or offer it as a code request.
  */
 export const REQUEST_KEY = 'kiln.enroll.request';
 export const REQUEST_TTL_MS = 10 * 60_000;
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 /** An enrollment request's text: 140 characters of canonical base64url (`ENROLLMENT_REQUEST.chars`; checked in tests). */
 const REQUEST = /^[A-Za-z0-9_-]{140}$/;
+// 32 bytes leave two unused low bits in the last base64url character. They must be zero.
+const canonical32 = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+const validPort = (port: number) => Number.isInteger(port) && port >= 1024 && port <= 65535;
+export type Handoff = { port: number; state: string };
+export type Enrollment = { request: string; handoff?: Handoff };
+
+/** Only the two exact query strings emitted by Kiln. Comparing raw text also rejects duplicates, escapes and alternate numbers. */
+export function enrollmentFromSearch(search: string): Enrollment | null {
+  const params = new URLSearchParams(search);
+  const request = params.get('request');
+  if (!request || !REQUEST.test(request)) return null;
+  if (search === `?request=${request}`) return { request };
+  const port = Number(params.get('port')), state = params.get('state');
+  if (!validPort(port) || !canonical32(state) || search !== `?request=${request}&port=${port}&state=${state}`) return null;
+  return { request, handoff: { port, state } };
+}
 
 export function requestFromSearch(search: string) {
-  const request = new URLSearchParams(search).get('request');
-  return request && REQUEST.test(request) ? request : null;
+  return enrollmentFromSearch(search)?.request ?? null;
+}
+
+/** Never accept a URL from either side. The ticket goes only in the fragment of a fixed IPv4 loopback destination. */
+export function handoffDestination({ port, state }: Handoff, response: unknown) {
+  if (!validPort(port) || !canonical32(state) || !response || typeof response !== 'object' ||
+      Object.keys(response).length !== 1 || !Object.hasOwn(response, 'ticket')) return null;
+  const { ticket } = response as { ticket?: unknown };
+  return canonical32(ticket) ? `http://127.0.0.1:${port}/kiln/return/${state}#${ticket}` : null;
 }
 export function rememberRequest(store: Store | null, id: string, now: number) {
   try { store?.setItem(REQUEST_KEY, JSON.stringify({ id, at: now })); } catch { /* storage may be unavailable; the URL still has it */ }
@@ -81,11 +105,16 @@ export function sensitiveCaller(deps: {
   getToken: () => Promise<string | null>;
   run: (name: string, args: Record<string, unknown>, token: string) => Promise<unknown>;
 }) {
-  return async (name: string, args: Record<string, unknown>) => {
+  return async (name: string, args: Record<string, unknown>, current?: () => boolean) => {
+    // Clerk may retry after a modal. A stopped handoff must never spend a new account's proof.
+    const check = () => { if (current && !current()) throw new SiteError('CANCELLED', 'This sign-in is no longer active.'); };
+    check();
     const token = await deps.getToken();
+    check();
     if (!token) throw new SiteError('SIGNED_OUT', 'Your sign-in ended. Sign in again to continue.');
     try { return await deps.run(name, { ...args, sessionToken: token }, token); }
     catch (error) {
+      check();
       if (errorCode(error) === 'REVERIFICATION_REQUIRED') return REVERIFY_HINT;
       throw error;
     }

@@ -38,7 +38,12 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
       if (method === 'cloud.enroll') {
         starts.push(args);
         if (starts.length === 1) return { ok: false, message: 'Late failure after Cancel' };
-        if (starts.length === 2) return { ok: false, message: 'Couldn’t get a code from Kiln Cloud.' };
+        if (starts.length === 2) return { ok: false, message: 'Couldn’t reach Kiln Cloud.' };
+        cloud = { status: 'enrolling', handoff: 'browser', name, keyId, expiresAt: Date.now() + 600_000 };
+        return { ok: true, data: cloud };
+      }
+      if (method === 'cloud.useCode') {
+        expect(args).toEqual({ name, keyId });
         cloud = { status: 'enrolling', code: 'ABCD-5678', name, keyId, expiresAt: Date.now() + 600_000 };
         return { ok: true, data: cloud };
       }
@@ -65,7 +70,7 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     const twice = (button: HTMLElement) => { button.click(); button.click(); };
     await welcome.getByRole('button', action).evaluate(twice);
     const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('Getting your code');
+    await expect(dialog).toContainText('Opening your browser');
     await expect.poll(() => starts).toEqual([{ name }]);
     expect(calls.filter(m => m === 'repository.useLocally')).toHaveLength(1);
     expect(calls.indexOf('repository.useLocally')).toBeLessThan(calls.indexOf('cloud.enroll'));
@@ -77,10 +82,17 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     await expect(page.getByRole('button', { name: 'Connect to your own server' })).toBeVisible();
     await nav.getByRole('button', { name: 'Library', exact: true }).click();
     await connect.evaluate(twice);
-    await expect(dialog.getByRole('alert')).toContainText('Couldn’t get a code');
+    await expect(dialog.getByRole('alert')).toContainText('Couldn’t reach Kiln Cloud');
     expect(starts).toHaveLength(2);
     await dialog.getByRole('button', { name: 'Try again' }).click();
+    const fallback = dialog.getByRole('button', { name: 'Use a code instead' });
+    await expect(fallback).toBeVisible();
+    await expect(dialog).toContainText(/Google account.*this computer.*confirm/i);
+    await expect(dialog).not.toContainText(/ABCD|one-time code|fingerprint|https:|Approve|Name this machine/);
+    expect(calls).not.toContain('cloud.useCode');
+    await fallback.evaluate(twice);
     await expect(dialog.getByLabel('Code ABCD-5678')).toBeVisible();
+    expect(calls.filter(m => m === 'cloud.useCode')).toHaveLength(1);
     await expect(dialog).toContainText(/rename.*invited Google account.*one-time code.*Approve.*ABCD-EFGH-JKMN-PQRS.*non-sensitive test data/);
     await expect(dialog).not.toContainText(/https:|Continue in browser|Name this machine/);
     await dialog.getByText('What connecting shares').click();
@@ -111,13 +123,21 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     await changed();
     await expect(connect).toContainText('Invite only');
     await connect.click();
-    await expect(dialog.getByLabel('Code ABCD-5678')).toBeVisible();
+    await expect(fallback).toBeVisible();
     cloud = { status: 'signedOut', notice: 'Adding this machine timed out. Start again when you’re ready.' };
     await changed();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText(/Adding this machine timed out/)).toBeVisible();
     await connect.click();
-    await expect(dialog.getByLabel('Code ABCD-5678')).toBeVisible();
+    await expect(fallback).toBeVisible();
+    cloud = { status: 'enrolling', handoff: 'confirming', name, keyId, expiresAt: Date.now() + 120_000 };
+    await changed();
+    await expect(fallback).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Add this machine' })).toHaveCount(0);
+    cloud = { ...cloud, handoff: 'adding' };
+    await changed();
+    await expect(dialog).toContainText('Adding this machine');
+    await expect(dialog).not.toContainText(/code|ABCD/);
     cloud = { status: 'pending', name, keyId, account: 'i•••@example.com', online: true,
       sharing: { enabled: false, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false } };
     await changed();

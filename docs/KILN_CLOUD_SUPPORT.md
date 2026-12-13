@@ -1,15 +1,16 @@
 # Kiln Cloud help
 
-The [regular Kiln 0.26.0 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
+The [regular Kiln 0.26.1 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
 
-**The hosted pilot is invitation-only.** It runs in development. Use only synthetic, non-sensitive test data. There’s no public signup or payment. Personal, expiring links work. Email-restricted links and remote requests are disabled. You can also [run your own server](KILN_SELF_HOST.md) without a Kiln subscription and cover your own provider costs.
+**The hosted pilot is invitation-only.** It runs in development. Use only synthetic, non-sensitive test data. There’s no public signup or payment. Personal, expiring links work. Email-restricted links are disabled and remote requests are paused. You can also [run your own server](KILN_SELF_HOST.md) without a Kiln subscription and cover your own provider costs.
 
 ## Getting started
 
-- **Invited to the hosted pilot.** Open a library and choose **Connect to Kiln Cloud** in the sidebar. Kiln shows a code and opens your browser. Sign in with your invited Google account through Clerk. No manual server setup is needed. [Check the account and fingerprint](GUIDE.md#link-two-machines), enter the code shown in Kiln and choose **Approve**.
+- **Invited to the hosted pilot.** Choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running. If prompted, sign in with your invited Google account through Clerk in your system browser. When the browser returns you to Kiln, check the account and choose **Add this machine**. If the account looks wrong, choose **Cancel**. Signing in alone doesn’t add a machine.
+- **Browser can’t return to Kiln.** Use the browser on the computer running Kiln. A return address starting with `http://127.0.0.1` points back to that computer. In Kiln, choose **Open the page again** to retry or **Use a code instead** to start a separate request. If the app closed, reopen it and start again.
+- **Kiln shows a code.** This is expected on 0.26.0, on self-managed servers and when you choose the code option. [Check the account and fingerprint](GUIDE.md#link-two-machines), enter the eight-character code in the browser and choose **Approve**. If the account page offers **Continue**, you can resume an unfinished code request in the same tab.
 - **Using your own server.** Choose **Machines → Connect to your own server**, verify the operator’s addresses and restart Kiln. A saved server takes priority over the hosted default, including after an update. Check its addresses and choose **Continue in browser** to sign in. To switch back, review **Restore default…**, quit Kiln and reopen it. [Connections have separate keys and settings](KILN_SELF_HOST.md#connect-a-desktop-to-an-existing-server).
 - **Access required.** Check that you signed in with the invited account or the account your server operator added. Sign-in alone doesn’t grant access. If access is missing, ask the operator to check the access list.
-- **Access confirmed but no machine appeared.** Choose **Continue** for an unfinished request in the same tab. Otherwise start again from Kiln. The website can’t add a machine on its own.
 - **Waiting for trust.** On a trusted machine choose **Trust…** and compare the waiting machine's fingerprint. On the new machine choose **Confirm…** and compare the first machine's fingerprint. Stop if either differs. Signing in alone can't open the library. On the first machine, save a recovery key before adding another.
 - **No skills on the second machine.** Reports carry no skill files. Publish an approved test skill from the first machine. On the other, open **Machines → Skills in Kiln Cloud**, choose **Join** if offered, review and approve the exact version, pick a personal location and use **Sync here…**.
 
@@ -18,7 +19,7 @@ The [regular Kiln 0.26.0 download](../README.md#download) is for everyone. The d
 Support can diagnose a problem without access to your private data.
 
 - **Share links**, or any part of one. The text after `/share/#` is the key to the skill. Send a link only to the person you made it for, over a channel you trust, and never in an issue or a support request. If one went to the wrong place, revoke it in **Your share links…** and share again.
-- **Codes**: the 8-character code Kiln shows when adding a machine, and email codes for share links. A code is only for the person who asked for it, typed where they asked.
+- **Sign-in and return links**, machine approval codes and email codes for share links. Only enter a code where you requested it.
 - **Your recovery key file**, or anything copied out of it.
 - **Files from Kiln's private data folder**, especially `cloud/device-….bin` (this machine's keys).
 - **Passwords, sign-in or verification codes, session tokens, and card or bank details.**
@@ -60,7 +61,7 @@ If **Retry cleanup** appears, check local file permissions and retry. This only 
 
 ## Something went stale
 
-- **Adding a machine: the request expired or too many wrong codes were typed.** A request lasts 10 minutes. Choose **Cancel** in Kiln and add the machine again for a new code.
+- **Adding a machine took too long.** A request lasts ten minutes. The browser’s return ticket lasts at most two minutes. If either expires or you enter too many wrong codes, start again in Kiln.
 - **"Open … again" or `PREVIEW_STALE`.** Reopen the preview and review it again. Publishing, review and install previews expire after 15 minutes. A library switch, new version or change to your session can invalidate them sooner.
 - **A publication is waiting.** On reconnect Kiln rechecks approval and account access. A lapse or pause may require fresh review. Check **Skills in Kiln Cloud** for the reason, **Try again** or **Drop**. Inspect a **held** revision and its warnings before publishing it yourself. Sign-out drops waiting publications.
 - **Copy again isn't offered for a link.** Kiln keeps the link in memory only during the same session and library. If it was lost, revoke it in **Your share links…** and share again.
@@ -68,7 +69,7 @@ If **Retry cleanup** appears, check local file permissions and retry. This only 
 
 ## Requests between machines
 
-The hosted pilot disables requests. These steps apply where the operator allows them.
+The hosted pilot has paused remote requests. These steps apply where the operator allows them.
 
 - **View only.** Sharing an encrypted report grants no permission. On the receiver, verify the other machine, open **Kiln Cloud → Remote requests…**, enable receiving and give that machine an expiring permission. To ask in the opposite direction, set up a separate permission there.
 - **No refresh or an expired request.** Both machines need to be connected with access. The receiver must already share a report. Choose its tile on the sender and use **Request inventory refresh**. On the receiver, review the sender and confirm in the system dialog. A refresh respects existing exclusions. A new connection or an expired grant can require a new request.
@@ -116,5 +117,5 @@ You can edit, approve, install and roll back local work without Cloud. GitHub an
 
 - Never request keys, codes, links or export files. An unrestricted link works for anyone who has it. If someone sends one, leave it unopened and ask them to revoke it.
 - The mail provider may retain the recipient address and code for messages it delivers. Restrict access to delivery logs and document the provider’s retention period.
-- Check the [server access list](KILN_SELF_HOST.md) and the account’s Clerk identity. Operators can pause uploads, remote requests or adding machines with `operations:pause`. Check `operations:controls` before resuming. The hosted pilot always blocks remote requests.
+- Check the [server access list](KILN_SELF_HOST.md) and the account’s Clerk identity. Operators can pause uploads, remote requests or adding machines with `operations:pause`. Check `operations:controls` before resuming. Hosted pilot policy keeps remote requests paused.
 - Setup, hosting rules and limits are in [KILN_CLOUD_SETUP.md](KILN_CLOUD_SETUP.md). Recovery, guest links and manual sync each have their own document: [KILN_CLOUD_RECOVERY.md](KILN_CLOUD_RECOVERY.md), [KILN_CLOUD_SHARING.md](KILN_CLOUD_SHARING.md), [KILN_CLOUD_SYNC.md](KILN_CLOUD_SYNC.md).

@@ -105,6 +105,7 @@ async function enroll(d: Desktop, cloud: LocalCloud) {
   await check(dialog).toBeVisible();
   const state = await d.state();
   assert.equal(state.status, 'enrolling');
+  assert.ok(state.code);
   await check(dialog).toContainText(state.code);
   await check(dialog).toContainText(state.keyId);
   const url = new URL((await handoff.jsonValue()).url);

@@ -389,6 +389,7 @@ test('a browser that won’t open doesn’t stop adding a machine: the page’s 
   const started = await desk.service.enroll({ name: 'Desk' });
   assert.equal(started.status, 'enrolling');
   const enrolling = started as Extract<typeof started, { status: 'enrolling' }>;
+  assert.ok(enrolling.code);
   assert.match(enrolling.error ?? '', /couldn’t open your browser/);
   assert.equal(enrolling.link?.startsWith(`${CONFIG_URL}/enroll?request=`), true);
   assert.equal((await desk.service.reopenEnrollment()).status, 'enrolling', 'failing again changes nothing');

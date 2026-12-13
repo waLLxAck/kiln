@@ -8,7 +8,7 @@ KILN_CLOUD_LOCAL=1 node tests/integration/run-cloud-local.mjs
 
 A run takes about 20 seconds; about 5 of them wait for Convex to renew a device session.
 
-For a separate run through the built Electron app, see [Linux desktop integration](#linux-desktop-integration) below.
+Both this test and the [Linux desktop integration](#linux-desktop-integration) below use manual codes. To check the [hosted browser return](KILN_CLOUD_SETUP.md#hosted-browser-return) with simulated accounts and network responses, run `node --import tsx --test tests/integration/account-handoff.test.ts` with Playwright Chromium installed.
 
 ## Prerequisites
 

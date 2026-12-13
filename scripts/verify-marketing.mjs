@@ -90,7 +90,13 @@ async function checkStatic(run) {
   if (major > 0 || minor >= 26) {
     assert.match(faq, /free local library[^]*without GitHub/, `${label}: local library without GitHub`);
     assert.match(faq, /Connect to Kiln Cloud in the sidebar\. No server setup needed/, `${label}: hosted connection from the sidebar`);
-    assert.match(faq, /expiring links work[^]*Email restrictions and remote requests are off/, `${label}: hosted feature limits`);
+    if (version === '0.26.0') {
+      assert.match(faq, /enter the code from Kiln/, `${label}: manual approval on 0.26.0`);
+    } else {
+      assert.match(faq, /Google sign-in[^]*back to Kiln to confirm the account and add this machine/, `${label}: confirm hosted sign-in in Kiln`);
+      assert.doesNotMatch(faq, /enter the code/, `${label}: no code required by default`);
+    }
+    assert.match(faq, /expiring links work[^]*Email restrictions are off and remote requests are paused/, `${label}: hosted feature limits`);
     assert.equal(await page.locator(`.faq a[href="${repository}/blob/main/docs/GUIDE.md#kiln-cloud"]`).count(), 1, `${label}: Cloud guide`);
   } else {
     assert.doesNotMatch(faq, /local library|Connect to Kiln Cloud/i, `${label}: no 0.26 controls on older releases`);

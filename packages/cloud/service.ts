@@ -43,6 +43,8 @@ import { requestFacts, type FactSource } from './remote-inventory';
 import type { RequestDevice } from './requests';
 
 import { resolveCloudConfig, type CloudConfig, type CloudOrigins } from './origins.mjs';
+import { listenForEnrollment } from './enrollment-return';
+import { confirmAnswer, inspectAnswer } from './schemas';
 export type { CloudConfig } from './origins.mjs';
 /**
  * What the person is asked to compare. admit: a machine waiting to be trusted (its own screen shows `keyId`); admitter: the
@@ -187,7 +189,17 @@ type Phase = 'unconfigured' | 'unavailable' | 'recovery' | 'signedOut' | 'enroll
  * it early nor shows the wrong time; the server enforces its own. `timer`/`polling`: the one poll loop. `openFailed`: the
  * browser couldn't be opened, so the page's link is shown to open by hand.
  */
-type Enrollment = { request: string; code: string; keyId: string; expiresAt: number; secrets: DeviceSecrets; name: string; cancelled: boolean; timer: ReturnType<typeof setTimeout> | null; polling: boolean; openFailed: boolean };
+export type AccountConfirmation = (accountHint: string, signal: AbortSignal) => Promise<boolean>;
+type Handoff = {
+  stage: 'browser' | 'confirming' | 'adding'; confirm: AccountConfirmation; controller: AbortController;
+  returnTo?: { port: number; state: string }; accountHint?: string;
+};
+type Enrollment = {
+  request: string; keyId: string; expiresAt: number; secrets: DeviceSecrets; name: string;
+  timer?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout>; polling: boolean; openFailed: boolean;
+} & ({ handoff: Handoff; code?: never } | { handoff?: never; code: string });
+const enrollmentTimeout = 'Adding this machine timed out. Start again when you’re ready.';
+const enrollmentMismatch = 'Kiln couldn’t verify this sign-in. Start again in Kiln.';
 /**
  * What the person was shown in the sharing dialog (`preview`): the session and library it was for, and the locations and skills
  * (by local identity, with the folders each is in) a choice made from it may name. One at a time; spent by `share`, and
@@ -391,8 +403,11 @@ export class CloudService {
         return { status: 'signedOut', ...(notice ? { notice } : {}), ...(this.cleanup?.token ? { cleanupToken: this.cleanup.token } : {}) };
       }
       case 'enrolling': {
-        const e = this.enrollment!, error = this.error || (e.openFailed ? 'Kiln couldn’t open your browser. Open the link below in a browser yourself, or choose Open the page again.' : '');
-        return { status: 'enrolling', code: e.code, keyId: e.keyId, expiresAt: e.expiresAt, name: e.name, ...(e.openFailed ? { link: this.enrollUrl(e.request) } : {}), ...(error ? { error } : {}) };
+        const e = this.enrollment!;
+        const base = { status: 'enrolling' as const, keyId: e.keyId, expiresAt: e.expiresAt, name: e.name };
+        if (e.handoff) return { ...base, handoff: e.handoff.stage, ...(this.error ? { error: this.error } : {}) };
+        const error = this.error || (e.openFailed ? 'Kiln couldn’t open your browser. Open the link below in a browser yourself, or choose Open the page again.' : '');
+        return { ...base, code: e.code, ...(e.openFailed ? { link: this.enrollUrl(e.request).href } : {}), ...(error ? { error } : {}) };
       }
       case 'connecting': return { status: 'connecting', ...this.member() };
       case 'pending': return { status: 'pending', ...this.member(), ...this.lifecycle.pendingView() };
@@ -501,8 +516,8 @@ export class CloudService {
   // -------------------------------------------------------------------------------------------------------------------------
   // Adding this machine
 
-  async enroll(input: { name: string }) {
-    this.requirePhase(['signedOut', 'unavailable', 'enrolling']);
+  async enroll(input: { name: string }, confirm?: AccountConfirmation) {
+    this.requirePhase(['signedOut', 'unavailable']);
     if (this.leaving || this.cleanup!.blocked()) throw new CloudError('CLOUD_STATE', 'Finish local sign-out cleanup before adding this machine.');
     // Stored keys that can't be read now are never replaced by a new enrollment; the person forgets them first.
     if (this.phase === 'unavailable' && this.stored) throw new CloudError('CLOUD_STATE', 'This machine’s Kiln Cloud keys are stored but locked. Unlock the keyring and try again, or sign out here first.');
@@ -510,85 +525,181 @@ export class CloudService {
     const reason = this.vault!.unavailable();
     if (reason) { this.phase = 'unavailable'; this.reason = reason; this.stored = this.vault!.exists(); this.changed(); throw new CloudError('PROTECTED_STORAGE_UNAVAILABLE', reason); }
     if (this.vault!.exists()) throw new CloudError('CLOUD_STATE', 'This machine already has Kiln Cloud keys. Restart Kiln, or sign out here first.');
-    if (this.enrollment) this.enrollment.cancelled = true;
+    if (confirm && !this.config.accountUrl.startsWith('https://')) throw new CloudError('CLOUD_STATE', 'Browser sign-in requires HTTPS.');
     this.notice = ''; this.error = '';
     const generation = ++this.generation;
     const secrets = createDeviceSecrets(), transport = this.transport ??= this.options.transport(this.config.convexUrl);
-    // Stores nothing on the server: the request is public data under the deployment's MAC, and the code is told only here.
-    const started = startAnswer.parse(await transport.call('action', 'enrollment:start', { protocol: CLOUD_PROTOCOL, signingKey: secrets.signing.x, encryptionKey: secrets.encryption.x }));
+    const keys = { signingKey: secrets.signing.x, encryptionKey: secrets.encryption.x };
+    // The server binds the approval method to the request. A code fallback always starts over with fresh keys.
+    const started = startAnswer.parse(await transport.call('action', 'enrollment:start', { protocol: CLOUD_PROTOCOL, ...keys, ...(confirm ? { handoff: true } : {}) }));
     if (generation !== this.generation || this.transport !== transport) this.stale();
-    // The request names the keys it is for; one naming other keys would add some other machine, so nothing goes further.
     const issued = readEnrollmentRequest(started.request);
-    if (!issued || issued.signingKey !== secrets.signing.x || issued.encryptionKey !== secrets.encryption.x) throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud answered with a request for other keys. Nothing was added.');
-    const enrollment: Enrollment = { request: started.request, code: started.code, keyId: fingerprintOf({ signingKey: secrets.signing.x, encryptionKey: secrets.encryption.x }), expiresAt: this.now() + CLOUD_LIMITS.enrollmentTtlMs, secrets, name, cancelled: false, timer: null, polling: false, openFailed: false };
+    if (!issued || issued.signingKey !== keys.signingKey || issued.encryptionKey !== keys.encryptionKey) throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud answered with a request for other keys. Nothing was added.');
+    const expiresAt = this.now() + CLOUD_LIMITS.enrollmentTtlMs;
+    const enrollment: Enrollment = {
+      request: started.request, keyId: fingerprintOf(keys), expiresAt: confirm ? Math.min(issued.expiresAt, expiresAt) : expiresAt,
+      secrets, name, polling: false, openFailed: false,
+      ...(confirm ? { handoff: { stage: 'browser' as const, confirm, controller: new AbortController() } } : { code: started.code }),
+    };
     this.enrollment = enrollment; this.phase = 'enrolling';
     this.log('enroll.started');
+    this.setEnrollmentDeadline(enrollment, enrollment.expiresAt);
+    // Only the legacy path polls while the browser is open. A handoff waits for explicit native consent.
+    if (!confirm) this.schedulePoll(enrollment, this.timing.pollMs);
     this.changed();
-    // Polling starts before the browser opens: when it can't be opened, the page can be opened another way and Kiln still finishes.
-    this.schedulePoll(enrollment, this.timing.pollMs);
     await this.openEnrollmentPage(enrollment);
     return this.state();
   }
-  /**
-   * The fixed account page for one request. The request is public data, not a credential: approving needs a signed-in person and
-   * the code, which is never in the link; redeeming needs this machine's private key.
-   */
-  private enrollUrl(request: string) { const url = new URL('/enroll', this.config.accountUrl); url.searchParams.set('request', request); return url.href; }
-  /** Opens the request's page in the browser. A failure is shown with the link to open by hand; it never stops the request. */
-  private async openEnrollmentPage(enrollment: Enrollment) {
+  private enrollUrl(request: string) {
+    const url = new URL('/enroll', this.config.accountUrl);
+    url.searchParams.set('request', request);
+    return url;
+  }
+  private async openEnrollmentPage(e: Enrollment) {
+    if (!this.currentEnrollment(e)) return;
+    const url = this.enrollUrl(e.request), handoff = e.handoff;
+    if (handoff) {
+      if (handoff.stage !== 'browser') return;
+      this.error = '';
+      try {
+        handoff.returnTo ??= await listenForEnrollment(handoff.controller.signal, ticket => this.inspectHandoff(e, ticket));
+      } catch {
+        if (this.enrollment === e) {
+          this.error = 'Kiln couldn’t open a local connection for sign-in. Try again or use a code instead.';
+          this.changed();
+        }
+        return;
+      }
+      if (!this.currentEnrollment(e)) return;
+      url.searchParams.set('port', String(handoff.returnTo.port));
+      url.searchParams.set('state', handoff.returnTo.state);
+    }
     let failed = false;
-    try { await this.options.openUrl(this.enrollUrl(enrollment.request)); }
+    try { await this.options.openUrl(url.href); }
     catch { failed = true; this.log('enroll.browserFailed'); }
-    if (this.enrollment === enrollment && enrollment.openFailed !== failed) { enrollment.openFailed = failed; this.changed(); }
+    if (this.enrollment !== e) return;
+    if (handoff && handoff.stage === 'browser') {
+      if (failed) this.error = 'Kiln couldn’t open your browser. Try again or use a code instead.';
+      this.changed();
+    } else if (e.openFailed !== failed) { e.openFailed = failed; this.changed(); }
+  }
+
+  /** A malformed or foreign ticket cannot spend the listener, surface server text, or prompt the user. */
+  private async inspectHandoff(e: Enrollment, ticket: string) {
+    if (!this.currentEnrollment(e) || e.handoff?.stage !== 'browser') return;
+    const request = e.request, ticketHash = sha256Hex(ticket);
+    try {
+      const signature = signStatement(e.secrets.signing, 'enroll.inspect', { request, ticketHash });
+      const answer = inspectAnswer.parse(await this.transport!.call('mutation', 'enrollment:inspectHandoff', { request, ticket, signature }));
+      if (!this.currentEnrollment(e)) return;
+      const expiresAt = Math.min(answer.expiresAt, e.expiresAt, this.now() + 120_000);
+      if (answer.keyId !== e.keyId || answer.accountHint.includes(ticket) || expiresAt <= this.now()) throw new Error();
+      return () => { void this.confirmHandoff(e, ticket, answer.accountHint, expiresAt); };
+    } catch {
+      if (this.enrollment === e) {
+        this.error = 'Kiln couldn’t verify the browser sign-in. Open the page again or use a code instead.';
+        this.changed();
+      }
+    }
+  }
+  private async confirmHandoff(e: Enrollment, ticket: string, accountHint: string, expiresAt: number) {
+    const handoff = e.handoff!;
+    if (!this.currentEnrollment(e, expiresAt)) return;
+    handoff.stage = 'confirming'; this.error = '';
+    this.setEnrollmentDeadline(e, expiresAt);
+    this.changed();
+    try {
+      const consent = await handoff.confirm(accountHint, handoff.controller.signal);
+      if (!this.currentEnrollment(e, expiresAt)) return;
+      if (!consent) return this.cancelEnrollment();
+      handoff.stage = 'adding';
+      this.changed();
+      const request = e.request, signature = signStatement(e.secrets.signing, 'enroll.confirm', { request, ticketHash: sha256Hex(ticket) });
+      let result: unknown;
+      try {
+        result = await this.transport!.call('mutation', 'enrollment:confirmHandoff', { request, ticket, signature });
+      } catch (error) {
+        if (!this.currentEnrollment(e, expiresAt)) return;
+        if (cloudErrorCode(error)) return this.stopEnrollment(e, enrollmentMismatch);
+        // A lost reply may have spent the single-use ticket. Only this device could approve this
+        // request. Check the signed redeem result, never replay consent or accept a different account.
+        this.error = 'Kiln lost the connection. Checking whether this machine was added…';
+        this.changed();
+        handoff.accountHint = accountHint;
+        return this.poll(e);
+      }
+      if (!this.currentEnrollment(e, expiresAt)) return;
+      const answer = confirmAnswer.parse(result);
+      if (answer.keyId !== e.keyId || answer.accountHint !== accountHint) return this.stopEnrollment(e, enrollmentMismatch);
+      handoff.accountHint = accountHint;
+      this.setEnrollmentDeadline(e, e.expiresAt);
+      void this.poll(e);
+    } catch { this.stopEnrollment(e, enrollmentMismatch); }
   }
   async reopenEnrollment() {
     this.requirePhase(['enrolling']);
-    const enrollment = this.enrollment!;
-    await this.openEnrollmentPage(enrollment);
-    // The poll loop runs for as long as the request does; should it ever have stopped, this starts it again.
-    if (this.enrollment === enrollment && !enrollment.timer && !enrollment.polling) this.schedulePoll(enrollment, 0);
+    await this.openEnrollmentPage(this.enrollment!);
     return this.state();
   }
   async openAccount() { this.requirePhase(['signedOut', 'enrolling', 'pending', 'confirm', 'connecting', 'connected', 'unavailable', 'recovery']); await this.options.openUrl(new URL('/', this.config.accountUrl).href); }
   cancelEnrollment() {
-    if (this.phase !== 'enrolling' || !this.enrollment) return this.state();
-    this.enrollment.cancelled = true; if (this.enrollment.timer) { clearTimeout(this.enrollment.timer); this.timers.delete(this.enrollment.timer); }
-    this.enrollment = null; this.phase = 'signedOut'; this.error = '';
+    if (this.enrollment) this.stopEnrollment(this.enrollment, '');
+    return this.state();
+  }
+  private currentEnrollment(e: Enrollment, expiresAt = e.expiresAt) {
+    if (this.enrollment !== e) return false;
+    if (this.now() < expiresAt) return true;
+    this.stopEnrollment(e, enrollmentTimeout);
+    return false;
+  }
+  private setEnrollmentDeadline(e: Enrollment, expiresAt: number) {
+    if (e.deadline) { clearTimeout(e.deadline); this.timers.delete(e.deadline); }
+    e.deadline = this.later(expiresAt - this.now(), () => this.stopEnrollment(e, enrollmentTimeout));
+  }
+  private releaseEnrollment() {
+    const e = this.enrollment;
+    this.enrollment = null;
+    e?.handoff?.controller.abort();
+    for (const timer of [e?.timer, e?.deadline]) if (timer) { clearTimeout(timer); this.timers.delete(timer); }
+  }
+  private stopEnrollment(e: Enrollment, message: string) {
+    if (this.enrollment !== e) return;
+    this.releaseEnrollment();
+    this.phase = 'signedOut'; this.error = ''; this.notice = message;
     this.generation++;
     void this.closeTransport();
     this.changed();
-    return this.state();
   }
   private schedulePoll(enrollment: Enrollment, ms: number) {
     if (enrollment.timer) { clearTimeout(enrollment.timer); this.timers.delete(enrollment.timer); }
-    enrollment.timer = this.later(ms, () => { enrollment.timer = null; void this.poll(enrollment); });
+    enrollment.timer = this.later(ms, () => { enrollment.timer = undefined; void this.poll(enrollment); });
   }
   private async poll(enrollment: Enrollment) {
-    if (enrollment.cancelled || this.enrollment !== enrollment || enrollment.polling) return;
-    const stop = (message: string) => { if (this.enrollment !== enrollment) return; this.enrollment = null; this.phase = 'signedOut'; this.notice = message; void this.closeTransport(); this.changed(); };
-    if (this.now() > enrollment.expiresAt) return stop('Adding this machine timed out. Start again when you’re ready.');
+    if (!this.currentEnrollment(enrollment) || enrollment.polling || (enrollment.handoff && !enrollment.handoff.accountHint)) return;
+    const stop = (message: string) => this.stopEnrollment(enrollment, message);
     enrollment.polling = true;
     try {
       // Proof that this desktop holds the private key the request was made for; the request alone redeems nothing.
       const signature = signStatement(enrollment.secrets.signing, 'enroll.redeem', { request: enrollment.request });
       const answer = redeemAnswer.parse(await this.transport!.call('mutation', 'enrollment:redeem', { request: enrollment.request, signature }));
       enrollment.polling = false;
-      if (enrollment.cancelled || this.enrollment !== enrollment) return;
+      if (!this.currentEnrollment(enrollment)) return;
       if (answer.state !== 'enrolled') {
         // Nobody can decline a request (convex/enrollment.ts): it waits until approved here, used or expired.
-        if (answer.state === 'expired') return stop('Adding this machine timed out. Start again when you’re ready.');
+        if (answer.state === 'expired') return stop(enrollmentTimeout);
         if (answer.state === 'used') return stop('That request was already used. If this machine is listed on the account site, remove it there, then start again.');
         if (this.error) { this.error = ''; this.changed(); }
         this.schedulePoll(enrollment, this.timing.pollMs);
         return;
       }
+      if (enrollment.handoff && answer.accountHint !== enrollment.handoff.accountHint) return stop(enrollmentMismatch);
       const self: Pin = { deviceId: answer.deviceId, signingKey: enrollment.secrets.signing.x, encryptionKey: enrollment.secrets.encryption.x };
       const record: DeviceRecord = { schemaVersion: 2, server: this.config.convexUrl, httpUrl: this.config.httpUrl, accountUrl: this.config.accountUrl, accountId: answer.accountId, accountHint: answer.accountHint, deviceId: answer.deviceId, secrets: enrollment.secrets, pins: [self], removed: [], keyGeneration: 0 };
       // Storing can fail for a while (a locked or busy keyring). The next poll reads the same answer again until this machine's
       // first session or the request's end (convex/enrollment.ts `redeem`), so this is retried rather than the keys discarded.
       try { this.vault!.save(record); }
       catch { throw new CloudError('PROTECTED_STORAGE_UNAVAILABLE', 'Kiln couldn’t store this machine’s keys in protected storage. Unlock the keyring if it’s locked; Kiln keeps trying while the request lasts.'); }
-      this.record = record; this.enrollment = null; this.stored = true;
+      this.record = record; this.releaseEnrollment(); this.stored = true;
       this.settings = defaultSettings(enrollment.name);
       // The keys are stored, so the machine is added whatever happens next; settings that can't be written are only defaults.
       try { this.writeSettings(); } catch { this.log('enroll.settingsFailed'); }
@@ -596,7 +707,7 @@ export class CloudService {
       this.connect();
     } catch (error) {
       enrollment.polling = false;
-      if (enrollment.cancelled || this.enrollment !== enrollment) return;
+      if (!this.currentEnrollment(enrollment)) return;
       this.error = error instanceof CloudError ? error.message : cloudErrorMessage(error); this.changed();
       this.schedulePoll(enrollment, this.timing.retryMs);
     }
@@ -1398,7 +1509,7 @@ export class CloudService {
     this.generation++; this.shareEpoch++;
     const transport = this.transport; this.transport = null; this.active = null;
     this.phase = this.vault ? 'signedOut' : 'unconfigured'; this.error = ''; this.reason = '';
-    this.record = null; this.settings = null; this.me = null; this.token = null; this.enrollment = null; this.admitter = null; this.stored = false; this.offer = null;
+    this.record = null; this.settings = null; this.me = null; this.token = null; this.releaseEnrollment(); this.admitter = null; this.stored = false; this.offer = null;
     this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
     this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
     this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };

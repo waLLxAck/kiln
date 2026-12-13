@@ -74,8 +74,13 @@ export function watchSocket(client: Pick<ConvexClient, 'connectionState' | 'subs
 
 export function convexTransport(url: string, options: LiveOptions = {}): CloudTransport {
   if (checkCloudOrigin(url, { convex: true }).problem) throw new Error('Invalid Kiln Cloud API origin.');
-  // Enrollment and session proofs must never follow a redirect to another server.
-  const http = new ConvexHttpClient(url, { fetch: (input, init) => fetch(input, { ...init, redirect: 'error', credentials: 'omit', cache: 'no-store' }) });
+  // Bound the lifetime of enrollment and session proofs, including when the person cancels mid-request.
+  // Never follow redirects or forward server diagnostics containing arguments to the desktop console.
+  const closed = new AbortController();
+  const http = new ConvexHttpClient(url, { logger: false, fetch: (input, init) => fetch(input, {
+    ...init, redirect: 'error', credentials: 'omit', cache: 'no-store',
+    signal: AbortSignal.any([closed.signal, AbortSignal.timeout(15_000)]),
+  }) });
   let live: ConvexClient | null = null;
   const client = () => live ??= new ConvexClient(url, { unsavedChangesWarning: false, ...(options.refreshLeewaySeconds === undefined ? {} : { authRefreshTokenLeewaySeconds: options.refreshLeewaySeconds }) });
   return {
@@ -88,6 +93,6 @@ export function convexTransport(url: string, options: LiveOptions = {}): CloudTr
     },
     setAuth: (fetcher, onChange) => client().setAuth(deviceSessions(fetcher), onChange),
     onConnection: callback => watchSocket(client(), callback),
-    close: async () => { await live?.close(); live = null; },
+    close: async () => { closed.abort(); await live?.close(); live = null; },
   };
 }

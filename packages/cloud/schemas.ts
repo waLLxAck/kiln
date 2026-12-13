@@ -17,6 +17,10 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
  * reads to check it names its own keys (packages/protocol/cloud.ts `readEnrollmentRequest`), and its code, told only here.
  */
 export const startAnswer = z.strictObject({ request: z.string().regex(/^[A-Za-z0-9_-]+$/).length(ENROLLMENT_REQUEST.chars), expiresAt: time, code: z.string().regex(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/) });
+/** Shown verbatim in a native confirmation. Refuse invisible controls, blank hints and layout changes. */
+const accountHint = z.string().min(1).max(200).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(s => s === s.trim());
+export const inspectAnswer = z.strictObject({ accountHint, keyId, expiresAt: time });
+export const confirmAnswer = z.strictObject({ ok: z.literal(true), role: z.enum(['founder', 'member']), accountHint, keyId });
 /** What polling an enrollment request answers (convex/enrollment.ts `redeem`). Nobody can decline a request, so there is no such state. */
 export const redeemAnswer = z.discriminatedUnion('state', [
   z.strictObject({ state: z.enum(['waiting', 'expired', 'used']) }),

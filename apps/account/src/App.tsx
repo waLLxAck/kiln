@@ -1,9 +1,10 @@
 import { Component, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Show, SignIn, UserButton, useAuth, useClerk, useReverification, useUser } from '@clerk/react';
+import { ClerkFailed, ClerkLoaded, Show, SignIn, UserButton, useAuth, useClerk, useReverification, useUser } from '@clerk/react';
 import { useConvexAuth, useQuery } from 'convex/react';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { errorMessage, forgetRequest, isOnline, recoverRequest, rememberRequest, requestFromSearch, returnTo, sensitiveCaller, settle } from './model';
+import { enrollmentFromSearch, errorMessage, forgetRequest, isOnline, recoverRequest, rememberRequest, returnTo, sensitiveCaller, settle, type Enrollment } from './model';
+import { CodeFallback, HandoffCard, InvalidLink } from './Handoff';
 import { BillingCard } from './BillingCard';
 import { BILLING_PATH } from './billing';
 import { LockedLibraryCard, LoseMachines, askedFrom, type AccountRecovery, type Allowed } from './Recovery';
@@ -13,10 +14,8 @@ import { DeleteCard, EnrollAccessNotice, type EnrollAccess } from './Closing';
  * The Kiln Cloud account site (docs/KILN_CLOUD_PLAN.md, "Trust a machine separately from signing in"). People sign in here with
  * Clerk; machines never do. Three routes:
  *
- * - /enroll?request=… — Kiln opens this to add a machine. The request in the link is public data, not a credential: approving
- *   needs this signed-in person, a factor verified in the last ten minutes (Clerk reverification, checked by the server from a
- *   fresh Clerk session token) and the code Kiln shows, which is never in the link. The page says which account approves and offers to switch first. The request
- *   survives signing in and verifying again. The site cannot cancel a request; only the Kiln app that made it can.
+ * - /enroll?request=… — manual approval needs the code Kiln shows and a fresh Clerk proof. With port and state on a
+ *   handoff request, the same proof gets a short-lived ticket instead. Only Kiln can finish that request (Handoff.tsx).
  * - / — the account's machines, and removing one (also after reverification). Removal cuts the machine off at once.
  * - /billing — the same page with account access first. Managed checkout and portal returns land here (BillingCard.tsx).
  *
@@ -24,7 +23,7 @@ import { DeleteCard, EnrollAccessNotice, type EnrollAccess } from './Closing';
  * the person's machines. `KeptData` lists everything the deployment stores, and is the account site's privacy disclosure.
  */
 /** `locked` (convex/enrollment.ts `forApproval`): the account has a library but no trusted machine holds its key. */
-type Approval = { keyId: string; createdAt: number; expiresAt: number; founder: boolean; locked?: boolean; devices: number; attemptsLeft: number; full: boolean; access?: EnrollAccess } | null;
+export type Approval = { keyId: string; createdAt: number; expiresAt: number; founder: boolean; locked?: boolean; devices: number; attemptsLeft: number; full: boolean; access?: EnrollAccess; handoff?: boolean } | null;
 export type Device = { id: string; keyId: string; status: 'pending' | 'trusted' | 'revoked'; createdAt: number; revokedAt: number | null; lastSeenAt: number | null; allowed?: Allowed };
 /** `locked`: the library exists but no trusted machine holds its key (Recovery.tsx). `recovery`: the account's recovery key, if any. */
 type Overview = { account: { hint: string; createdAt: number; encrypted: boolean; rotationNeeded: boolean; locked?: boolean; recovery?: AccountRecovery } | null; devices: Device[]; offlineAfterMs: number };
@@ -41,10 +40,16 @@ function useSensitive(convexUrl: string) {
   const call = useMemo(() => sensitiveCaller({
     getToken: () => getToken({ skipCache: true }),
     // A client per call, authenticated with the same token the server checks, so it is never an older one.
-    run: (name, args, token) => { const http = new ConvexHttpClient(convexUrl); http.setAuth(token); return http.action(makeFunctionReference<'action'>(name), args); },
+    run: (name, args, token) => {
+      const http = new ConvexHttpClient(convexUrl, name === 'enrollment:handoff' ? {
+        logger: false, fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
+      } : undefined);
+      http.setAuth(token);
+      return http.action(makeFunctionReference<'action'>(name), args);
+    },
   }), [convexUrl, getToken]);
   const reverifying = useReverification(call);
-  return useCallback(async <T,>(name: string, args: Record<string, unknown>) => settle<T>(await reverifying(name, args) as T), [reverifying]);
+  return useCallback(async <T,>(name: string, args: Record<string, unknown>, current?: () => boolean) => settle<T>(await reverifying(name, args, current) as T), [reverifying]);
 }
 
 /** Re-renders every `ms` so time-based labels (online, offline) follow the clock even when no data changes. */
@@ -67,43 +72,93 @@ export function NotConfigured({ missing }: { missing: string[] }) {
 }
 
 /** Shows a failed read (for example a deployment that refuses the sign-in) instead of a blank page. */
-class Failure extends Component<{ children: ReactNode }, { error: unknown }> {
+class Failure extends Component<{ children: ReactNode; handoff?: boolean }, { error: unknown }> {
   state = { error: null as unknown };
   static getDerivedStateFromError(error: unknown) { return { error }; }
   render() {
     if (!this.state.error) return this.props.children;
-    return <section className="card"><h1>Something went wrong</h1><p role="alert" className="error">{errorMessage(this.state.error)}</p><button className="button" onClick={() => location.reload()}>Reload</button></section>;
+    return <section className="card"><h1>Something went wrong</h1><p role="alert" className="error">{errorMessage(this.state.error)}</p>{this.props.handoff && <CodeFallback />}<button className="button" onClick={() => location.reload()}>Reload</button></section>;
   }
 }
 
 export function App({ convexUrl }: { convexUrl: string }) {
-  const enrolling = location.pathname.replace(/\/+$/, '') === '/enroll';
-  // Read once: from the link Kiln opened, or restored after a sign-in redirect dropped it.
-  const [request] = useState(() => {
-    const fromLink = requestFromSearch(location.search);
-    if (fromLink) { rememberRequest(session(), fromLink, Date.now()); return fromLink; }
-    const restored = enrolling ? recoverRequest(session(), Date.now()) : null;
-    if (restored) history.replaceState(history.state, '', `/enroll?request=${encodeURIComponent(restored)}${location.hash}`);
-    return restored;
+  // Let Clerk consume its transient sign-in parameters before we check the desktop's exact URL.
+  if (location.pathname.replace(/\/+$/, '') === '/enroll') return <>
+    <ClerkLoaded><EnrollmentPage convexUrl={convexUrl} /></ClerkLoaded>
+    <ClerkFailed><main className="page"><Brand /><section className="card">
+      <h1>Sign-in couldn’t load</h1><p>Check your connection and reload this page.</p>
+      {enrollmentFromSearch(location.search)?.handoff && <CodeFallback />}
+      <button className="button" onClick={() => location.reload()}>Reload</button>
+    </section></main></ClerkFailed>
+  </>;
+  return <Site convexUrl={convexUrl} />;
+}
+
+function EnrollmentPage({ convexUrl }: { convexUrl: string }) {
+  const [link] = useState<Enrollment | null | 'invalid'>(() => {
+    if (!location.search) {
+      const request = recoverRequest(session(), Date.now());
+      if (request) history.replaceState(history.state, '', `/enroll?request=${request}${location.hash}`);
+      return request ? { request } : null;
+    }
+    const parsed = enrollmentFromSearch(location.search);
+    if (parsed && !parsed.handoff) rememberRequest(session(), parsed.request, Date.now());
+    else forgetRequest(session());
+    if (!parsed || (parsed.handoff && (location.pathname !== '/enroll' || window.top !== window))) return 'invalid';
+    return parsed;
   });
-  const back = returnTo(location);
+  if (link === 'invalid') return <main className="page"><Brand /><InvalidLink /></main>;
+  return <Site convexUrl={convexUrl} link={link} />;
+}
+
+function Site({ convexUrl, link }: { convexUrl: string; link?: Enrollment | null }) {
+  const [back] = useState(() => returnTo(location));
+  const { isSignedIn } = useAuth();
+  useEffect(() => {
+    if (link?.handoff && isSignedIn === false && history.state?.kilnHandoffStarted) {
+      history.replaceState({ ...history.state, kilnHandoffStarted: false }, '');
+    }
+  }, [link, isSignedIn]);
   return <>
     <Show when="signed-out"><main className="signin">
+      {/* Keep Clerk's automatic popup/redirect selection and restricted sign-in handling. A popup needs a user gesture. */}
       <SignIn routing="hash" forceRedirectUrl={back} signUpForceRedirectUrl={back} />
     </main></Show>
-    <Show when="signed-in"><main className="page">
-      <Brand><UserButton /></Brand>
-      <Connected><Failure>{enrolling ? <Enroll request={request} convexUrl={convexUrl} /> : <Account convexUrl={convexUrl} />}</Failure></Connected>
-    </main></Show>
+    <Show when="signed-in">
+      {link?.handoff ? <BrowserHandoff back={back}>
+        <Connected handoff><Failure handoff><Enroll link={link} convexUrl={convexUrl} /></Failure></Connected>
+      </BrowserHandoff> : <main className="page">
+        <Brand><UserButton /></Brand>
+        <Connected><Failure>{link !== undefined ? <Enroll link={link} convexUrl={convexUrl} /> : <Account convexUrl={convexUrl} />}</Failure></Connected>
+      </main>}
+    </Show>
   </>;
+}
+
+/** Keep switching available even if Convex rejects this account or the eligibility query fails. */
+function BrowserHandoff({ back, children }: { back: string; children: ReactNode }) {
+  const { sessionId } = useAuth();
+  const { signOut } = useClerk();
+  const [switching, setSwitching] = useState(false), [failed, setFailed] = useState(false);
+  const switchAccount = async () => {
+    setSwitching(true);
+    try { await signOut({ redirectUrl: back }); }
+    catch { setSwitching(false); setFailed(true); }
+  };
+  return <main className="page" key={sessionId}>
+    <Brand><button type="button" className="link" disabled={switching} onClick={switchAccount}>Use another account</button></Brand>
+    {switching ? <p role="status">Signing out…</p> : failed ? <section className="card">
+      <p role="alert" className="error">Couldn’t sign out. Check your connection and try switching accounts again.</p><CodeFallback />
+    </section> : children}
+  </main>;
 }
 
 /**
  * Signed in with Clerk is not enough: Convex must accept the token too. If it does not (the deployment has no Clerk issuer, or
  * Clerk's Convex integration is off), say so instead of loading forever.
  */
-function Connected({ children }: { children: ReactNode }) {
-  const { isLoading, isAuthenticated } = useConvexAuth();
+function Connected({ children, handoff }: { children: ReactNode; handoff?: boolean }) {
+  const { isLoading, isAuthenticated, isRefreshing } = useConvexAuth();
   const { signOut } = useClerk();
   const [waited, setWaited] = useState(false);
   useEffect(() => {
@@ -111,12 +166,13 @@ function Connected({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setWaited(true), 2_000);
     return () => clearTimeout(timer);
   }, [isLoading, isAuthenticated]);
-  if (isAuthenticated) return <>{children}</>;
+  if (isAuthenticated && !(handoff && isRefreshing)) return <>{children}</>;
   if (!waited) return <section className="card"><p className="muted">Loading…</p></section>;
   return <section className="card">
     <h1>Kiln Cloud didn’t accept your sign-in</h1>
     <p>You’re signed in, but this Kiln Cloud deployment couldn’t confirm it. Try again in a moment. If it keeps happening, the deployment isn’t set up for this sign-in yet (see <code>docs/KILN_CLOUD_SETUP.md</code>).</p>
-    <div className="actions"><button className="button" onClick={() => void signOut()}>Sign out</button><button className="button primary" onClick={() => location.reload()}>Try again</button></div>
+    {handoff && <CodeFallback />}
+    <div className="actions">{!handoff && <button className="button" onClick={() => void signOut()}>Sign out</button>}<button className="button primary" onClick={() => location.reload()}>Try again</button></div>
   </section>;
 }
 
@@ -172,17 +228,20 @@ export function ApprovedView({ approved, email }: { approved: ApprovedMachine; e
   </section>;
 }
 
-function Enroll({ request, convexUrl }: { request: string | null; convexUrl: string }) {
+function Enroll({ link, convexUrl }: { link: Enrollment | null; convexUrl: string }) {
+  const request = link?.request;
   const details = useQuery(query<Approval>('enrollment:forApproval'), request ? { request } : 'skip');
   const sensitive = useSensitive(convexUrl);
   const { user } = useUser();
   const { signOut } = useClerk();
   const email = user?.primaryEmailAddress?.emailAddress ?? user?.username ?? null;
   const [typed, setTyped] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [done, setDone] = useState<ApprovedMachine | 'dismissed' | null>(null);
-  const closed = details === null || details?.attemptsLeft === 0;
+  const closed = details === null || details?.attemptsLeft === 0 || details?.handoff === true;
   // A request this person can no longer approve is not offered again on the account page.
   useEffect(() => { if (closed) forgetRequest(session()); }, [closed]);
   if (!request) return <section className="card"><h1>Nothing to approve</h1><p>Open this page from Kiln with <b>Add this machine to Kiln Cloud</b> in Machines.</p><a className="button" href="/">Your machines</a></section>;
+  if (link.handoff) return <HandoffCard request={request} target={link.handoff} details={details} email={email} sensitive={sensitive} />;
+  if (details?.handoff) return <InvalidLink />;
   if (done === 'dismissed') return <NotAdded expiresAt={details?.expiresAt ?? null} />;
   if (done) return <ApprovedView approved={done} email={email} />;
   if (details === undefined) return <section className="card"><p className="muted">Loading…</p></section>;
@@ -225,7 +284,7 @@ function Enroll({ request, convexUrl }: { request: string | null; convexUrl: str
  */
 function Unfinished({ request, now, onGone }: { request: string; now: number; onGone: () => void }) {
   const details = useQuery(query<Approval>('enrollment:forApproval'), { request });
-  const gone = details === null || (details !== undefined && (details.attemptsLeft === 0 || now >= details.expiresAt));
+  const gone = details === null || (details !== undefined && (details.handoff || details.attemptsLeft === 0 || now >= details.expiresAt));
   useEffect(() => { if (gone) onGone(); }, [gone, onGone]);
   if (!details || gone) return null;
   return <section className="card">
@@ -264,7 +323,8 @@ export function KeptData({ hint }: { hint: string | null }) {
 export function FirstMachine() {
   return <>
     <h2>Add your first machine</h2>
-    <p>For the invite-only hosted pilot, open Kiln 0.26.0 or later and choose <b>Connect to Kiln Cloud</b> in the sidebar. Sign in with the Google account on your invitation and enter the code from Kiln to approve this machine.</p>
+    <p>For the invite-only hosted pilot, open Kiln 0.26.1 or later and choose <b>Connect to Kiln Cloud</b> on the welcome screen or in the sidebar. Keep Kiln open and sign in with your invited Google account in the browser on this computer. Back in Kiln, check the account and choose <b>Add this machine</b>. No code needed.</p>
+    <p>If the browser can’t return to Kiln, choose <b>Use a code instead</b> in Kiln to start a new request. Kiln 0.26.0 and self-managed servers also use codes. Check the fingerprint and enter the code from Kiln on the approval page.</p>
     <p className="muted small">No GitHub needed. If you use a self-managed server, first choose <b>Machines → Connect to your own server</b>, verify the addresses with your operator and restart Kiln. Then choose <b>Machines → Add this machine to Kiln Cloud</b> and <b>Continue in browser</b>.</p>
   </>;
 }

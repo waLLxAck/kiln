@@ -179,7 +179,9 @@ test('authenticated transfers use only the reviewed actions site, and guest call
   t.after(() => { globalThis.fetch = original; });
   const transport = convexTransport(convexUrl);
   await transport.call('action', 'enrollment:start', {});
+  assert.equal(calls.at(-1)?.init.signal?.aborted, false);
   await transport.close();
+  assert.equal(calls.at(-1)?.init.signal?.aborted, true, 'closing an enrollment also stops any in-flight HTTPS requests');
   assert.deepEqual(calls.map(({ url }) => url.origin + url.pathname), [
     httpUrl + '/releases/part', httpUrl + '/releases/part', httpUrl + '/shares/part', convexUrl + '/api/mutation', httpUrl + '/shares/part', convexUrl + '/api/action',
   ]);

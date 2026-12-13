@@ -146,8 +146,22 @@ export default defineSchema({
 
   /**
    * Spent confirmations of a recent factor verification (lib/clerk.ts): a SHA-256 digest of the Clerk session token's verified
-   * signature bytes, never the token. `expiresAt` is the last moment that token could pass the check; the record is kept until
-   * then, so the token cannot confirm a second sensitive action, and deleted afterwards.
+   * signature bytes, never the token. Keep each digest until both the token and any attached handoff have expired. A handoff
+   * belongs to exactly one verification. Consuming or cancelling it leaves the spent verification in place.
    */
-  confirmations: defineTable({ proof: v.string(), expiresAt: v.number() }).index('by_proof', ['proof']).index('by_expiry', ['expiresAt']),
+  confirmations: defineTable({
+    proof: v.string(),
+    expiresAt: v.number(),
+    handoff: v.optional(v.object({
+      ticketHash: v.string(),
+      /** SHA-256 of the complete request, including both keys, nonce, time and deployment MAC. */
+      requestHash: v.string(),
+      owner: v.string(),
+      accountId: v.union(v.id('accounts'), v.null()),
+      accountHint: v.string(),
+      createdAt: v.number(),
+      expiresAt: v.number(),
+    })),
+  }).index('by_proof', ['proof']).index('by_expiry', ['expiresAt'])
+    .index('by_ticket', ['handoff.ticketHash']).index('by_handoff_owner', ['handoff.owner', 'handoff.expiresAt']),
 });

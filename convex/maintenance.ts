@@ -1,6 +1,6 @@
 /**
- * Clean-up of short-lived records, run every five minutes by crons.ts: approvals of expired enrollment requests (a request nobody
- * approved is never stored), finished abuse counters, old challenges, spent confirmations, abandoned uploads and old history.
+ * Clean-up of short-lived records, run every five minutes by crons.ts: approvals of expired enrollment requests, finished abuse
+ * counters, old challenges, spent confirmations and their handoffs, abandoned uploads and old history.
  *
  * Each run deletes a bounded batch per table, so it stays inside Convex's per-mutation limits however much has piled up. When a
  * batch comes back full the sweep schedules itself again at once, so a backlog drains within minutes instead of growing: the

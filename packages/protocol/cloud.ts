@@ -97,8 +97,10 @@ export function canonical(value: CanonicalValue): string {
 // Signed statements
 
 /** What each signature is for. A signature over one purpose is never accepted for another. */
-export type Purpose = 'enroll.redeem' | 'session.request' | 'session.open' | 'device.admit' | 'device.vouch' | 'library.key';
+export type Purpose = 'enroll.inspect' | 'enroll.confirm' | 'enroll.redeem' | 'session.request' | 'session.open' | 'device.admit' | 'device.vouch' | 'library.key';
 export type Statements = {
+  'enroll.inspect': { request: string; ticketHash: string };
+  'enroll.confirm': { request: string; ticketHash: string };
   /**
    * The desktop proves it holds the private key of the request it is redeeming. `request` is the request's text exactly as the
    * server issued it (`readEnrollmentRequest`), which names both public keys, so the signature covers them.
