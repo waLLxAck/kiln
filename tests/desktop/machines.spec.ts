@@ -83,12 +83,14 @@ test('the state chips filter the matrix, combine with the name and column filter
     const show = page.getByRole('group', { name: 'Show' }), states = page.getByRole('group', { name: 'Filter by state' });
     const chip = (name: string) => states.getByRole('button', { name: new RegExp(`^${name} \\d+$`) });
     const byName = page.getByRole('textbox', { name: 'Filter by name' });
-    await expect(rows).toHaveText([/^Careful review/, /^Plan first/, /^Rough idea/]);
+    // Refresh imports the different hand-copied skill as a draft. Both items refer to the same unmanaged folder.
+    const planRows = [/^Plan first/, /^plan-firstDraft/];
+    await expect(rows).toHaveText([/^Careful review/, ...planRows, /^Rough idea/]);
     await expect(show.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true');
     // The chips are the legend, each with its count; a state nothing is in can't be chosen, and marks only show when there are some.
     await expect(chip('Installed')).toHaveText(/1$/);
     await expect(chip('Changed outside Kiln')).toHaveText(/1$/);
-    await expect(chip('Not managed')).toHaveText(/1$/);
+    await expect(chip('Not managed')).toHaveText(/2$/);
     await expect(chip('Outdated')).toBeDisabled();
     await expect(chip('Marked')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
@@ -98,21 +100,21 @@ test('the state chips filter the matrix, combine with the name and column filter
     await expect(chip('Installed')).toHaveAttribute('aria-pressed', 'true');
     await expect(show.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'false');
     await expect(rows).toHaveText([/^Careful review/]);
-    await expect(page.getByRole('status').filter({ hasText: 'shown' })).toHaveText(/1 of 3 shown/);
+    await expect(page.getByRole('status').filter({ hasText: 'shown' })).toHaveText(/1 of 4 shown/);
     await expect(page.getByRole('cell').filter({ has: page.getByRole('button', { name: 'Careful review in Claude: Changed outside Kiln' }) })).toHaveClass(/fleet-faded/);
     await expect(page.getByRole('cell').filter({ has: page.getByRole('button', { name: 'Careful review in Agents: Installed' }) })).not.toHaveClass(/fleet-faded/);
     // Chips add up: installed or not managed.
     await chip('Not managed').click();
-    await expect(rows).toHaveText([/^Careful review/, /^Plan first/]);
+    await expect(rows).toHaveText([/^Careful review/, ...planRows]);
     await page.screenshot({ path: 'test-results/machines-filter.png' });
     // Needs attention is changed, outdated or not managed.
     await show.getByRole('button', { name: /^Needs attention/ }).click();
     await expect(chip('Installed')).toHaveAttribute('aria-pressed', 'false');
     for (const name of ['Changed outside Kiln', 'Outdated', 'Not managed']) await expect(chip(name)).toHaveAttribute('aria-pressed', 'true');
-    await expect(rows).toHaveText([/^Careful review/, /^Plan first/]);
+    await expect(rows).toHaveText([/^Careful review/, ...planRows]);
     // The name and column filters narrow further.
     await byName.fill('plan');
-    await expect(rows).toHaveText([/^Plan first/]);
+    await expect(rows).toHaveText(planRows);
     await expect(page.getByRole('columnheader', { name: /my-app/ })).toBeVisible();
     await page.getByRole('group', { name: 'Columns' }).getByRole('button', { name: 'Personal' }).click();
     await expect(page.getByRole('columnheader', { name: /my-app/ })).toHaveCount(0);
@@ -120,14 +122,14 @@ test('the state chips filter the matrix, combine with the name and column filter
     // Kept for the session: a reload shows the same filtered view.
     await page.reload();
     await nav(page).getByRole('button', { name: 'Machines' }).click();
-    await expect(rows).toHaveText([/^Plan first/]);
+    await expect(rows).toHaveText(planRows);
     await expect(show.getByRole('button', { name: /^Needs attention/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(byName).toHaveValue('plan');
     await expect(page.getByRole('columnheader', { name: /my-app/ })).toHaveCount(0);
 
     // One click clears everything.
     await page.getByRole('button', { name: 'Clear filters' }).click();
-    await expect(rows).toHaveText([/^Careful review/, /^Plan first/, /^Rough idea/]);
+    await expect(rows).toHaveText([/^Careful review/, ...planRows, /^Rough idea/]);
     await expect(show.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(byName).toHaveValue('');
     await expect(page.getByRole('columnheader', { name: /my-app/ })).toBeVisible();
