@@ -68,15 +68,18 @@ export class Publisher {
   /**
    * `queue` is shared with background fetches, pulls and machine reports; each job commits and pushes in its turn there.
    * `fetcher` fetches again when GitHub refuses a push because another machine pushed first.
+   * `holdCheck`: revisions kept from GitHub until the person publishes them there (received from Kiln Cloud, domain/cloud-local.ts). A
+   * job for one is refused, and no other job's commit carries one; a check that fails counts as held.
    */
-  constructor(private wb: Workbench, private log: (event: string, fields?: Record<string, unknown>) => void = () => {}, private composer: Composer | null = codexComposer, private queue = new GitQueue(), private fetcher = new BackgroundFetch(wb, queue)) {
+  constructor(private wb: Workbench, private log: (event: string, fields?: Record<string, unknown>) => void = () => {}, private composer: Composer | null = codexComposer, private queue = new GitQueue(), private fetcher = new BackgroundFetch(wb, queue), private holdCheck: () => (itemId: string, revision: string) => boolean = () => () => false) {
     this.folder = path.join(wb.local, 'publish'); fs.mkdirSync(path.join(this.folder, 'jobs'), { recursive: true });
     for (const job of readRecords(path.join(this.folder, 'jobs'), value => value as PublishJob)) {
       if (!['done', 'failed'].includes(job.status)) { job.status = 'failed'; job.error = 'Kiln closed before this reached GitHub. Retry to push it.'; job.finishedAt = now(); this.save(job); }
       this.jobs.set(job.id, job);
     }
   }
-  list() { return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 100); }
+  /** Never hide a pending job or an unresolved failure behind the recent history limit. */
+  list() { return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).filter((job, i) => i < 100 || job.status !== 'done'); }
   get busy() { return this.active > 0; }
   /** Resolves once metadata loading and every queued job have finished, successfully or not. */
   async idle() { await this.loading; await this.chain; }
@@ -195,6 +198,19 @@ export class Publisher {
     this.chain = this.chain.then(() => this.run(job)).catch(() => {}).finally(() => { this.active--; });
   }
   private save(job: PublishJob) { this.jobs.set(job.id, job); writeJson(path.join(this.folder, 'jobs', `${job.id}.json`), job); }
+  /** Share lookups within a synchronous check, never across waits in the Git queue. */
+  private checkHolds(job: PublishJob, files?: Record<string, string>) {
+    const held = this.holdCheck();
+    const check = (itemId: string, revision: string) => invariant(!held(itemId, revision), 'GITHUB_HELD', 'This revision came from Kiln Cloud and is held back from GitHub. Choose Publish to GitHub for it first.');
+    check(job.itemId, job.revision);
+    // A persisted snapshot can predate the hold, or a record can have been damaged since it was captured.
+    // Recheck every historical revision carried by the snapshot as well as the job itself.
+    if (files) for (const name of Object.keys(files)) {
+      const revision = /\/items\/([a-f0-9-]{36})\/revisions\/([a-f0-9]{64})\.json$/.exec(name);
+      if (revision) check(revision[1], revision[2]);
+    }
+    return held;
+  }
   private snapshot(job: PublishJob) {
     const infrastructure = infrastructurePlan(this.wb.root);
     invariant(!infrastructure.files.some(file => file.blocked), 'INFRASTRUCTURE_UNMANAGED', 'Review locally modified repository infrastructure before publishing.');
@@ -206,6 +222,7 @@ export class Publisher {
       files[name] = Buffer.from(fs.readFileSync(path.join(this.wb.root, name), 'utf8').replace(/\r\n/g, '\n')).toString('base64');
     }
     const approvals = this.wb.approvals(true).filter(a => a.itemId === job.itemId && a.revision === job.revision && a.trust === 'local');
+    const held = this.checkHolds(job);
     const publishedItem = job.action === 'unapprove' ? committedJsonSync(this.wb.root, `${relative}/items/${job.itemId}/item.json`) as { revision?: string } : null;
     let withdrawingLegacy = false;
     if (publishedItem?.revision && publishedItem.revision !== job.revision) {
@@ -226,6 +243,8 @@ export class Publisher {
       const published = new Map([[hash, revision]]);
       const publishedApprovals = [];
       for (const approval of this.wb.approvals(true).filter(a => a.itemId === item.id && a.trust === 'local')) {
+        // A revision held back from GitHub stays out, with its approval, until the person publishes that revision itself.
+        if (approval.revision !== job.revision && held(item.id, approval.revision)) continue;
         const old = this.wb.getRevision(item.id, approval.revision);
         if (!Object.keys(old.files).some(privateAttachment) && portableSource(old.source) === old.source) {
           published.set(old.hash, old); publishedApprovals.push(approval);
@@ -251,6 +270,7 @@ export class Publisher {
     const started = Date.now();
     try {
       if (job.action === 'organise') { await this.queue.run(() => this.publishOrganisation(job)); return; }
+      this.checkHolds(job);
       job.status = 'composing'; this.save(job);
       const revision = this.wb.getRevision(job.itemId, job.revision), settings = this.wb.settings();
       const base = { action: job.action, title: revision.title, kind: revision.kind, summary: revision.summary, diff: revision.content.slice(0, 20000), revision: job.revision };
@@ -284,6 +304,7 @@ export class Publisher {
       if (snapshot.install.providers.length) installs[job.itemId] = snapshot.install.providers; else delete installs[job.itemId];
       snapshot.files[snapshot.install.path] = Buffer.from(JSON.stringify(installs, null, 2) + '\n').toString('base64');
     }
+    this.checkHolds(job, snapshot.files);
     try { job.commit = (await commitSnapshot(this.wb.root, this.wb.canonical, snapshot.files, snapshot.replace, job.message)).commit; }
     catch (error) {
       // A retry after a successful commit but failed push has nothing new to commit; push what is there.

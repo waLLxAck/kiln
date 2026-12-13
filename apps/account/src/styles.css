@@ -1,0 +1,44 @@
+:root { color-scheme: light dark; --bg: #f6f6f8; --panel: #fff; --text: #17171d; --muted: #6a6a76; --line: #e3e3ea; --accent: #e8590c; --accent-ink: #fff; --danger: #c92a2a; --ok: #2b8a3e; font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg: #17171d; --panel: #202028; --text: #ececf1; --muted: #9a9aa8; --line: #33333d; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+.page { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; display: flex; flex-direction: column; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 16px; }
+.brand .mark { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), #f59f00); }
+.grow { flex: 1; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; }
+.card h1 { font-size: 21px; margin: 0 0 8px; }
+.card h2 { font-size: 15px; margin: 16px 0 6px; }
+.card h2:first-child { margin-top: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+code { font: 13px ui-monospace, 'SF Mono', Menlo, monospace; background: color-mix(in srgb, var(--line) 60%, transparent); padding: 1px 5px; border-radius: 4px; }
+.facts { padding-left: 18px; margin: 8px 0 14px; display: flex; flex-direction: column; gap: 4px; }
+.approve { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.approve label { font-weight: 600; }
+.approve input { font: 600 24px ui-monospace, monospace; letter-spacing: .12em; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); max-width: 260px; text-transform: uppercase; }
+.approve input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.actions { display: flex; gap: 10px; justify-content: flex-end; }
+.button { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+.button:disabled { opacity: .5; cursor: default; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.button.danger { color: var(--danger); }
+.error { color: var(--danger); margin: 0; }
+.notice { padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.devices { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 14px; }
+.devices th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.devices td { padding: 8px; border-bottom: 1px solid var(--line); }
+.online { color: var(--ok); font-weight: 600; }
+.signin { display: flex; justify-content: center; margin-top: 12px; }
+.signer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 12px; margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 8px; }
+.link { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.link:disabled { opacity: .5; cursor: default; }
+.badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: 2px; color: var(--muted); border: 1px solid var(--line); }
+.billing-state { margin: 4px 0 8px; padding-left: 10px; border-left: 3px solid var(--line); }
+.billing-state.ok { border-left-color: var(--ok); }
+.billing-state.warn { border-left-color: var(--accent); }
+
+/* A locked library (Recovery.tsx). */
+.card.locked { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.devices tr.asked td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.devices .row-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }

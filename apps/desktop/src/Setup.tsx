@@ -17,8 +17,10 @@ type Props = { snapshot: Snapshot; previous: PreviousLibrary; /** Attach a repos
 const short = (message: string) => message.replace(/^[A-Z_]+: /, '');
 const why = (state: Snapshot['repository']) => !state.standard ? 'This folder is not a Kiln repository.' : !state.dedicated ? 'This is a skills repository, not a Kiln repository.' : !state.git ? 'This folder is not a Git repository.' : 'This repository has no GitHub remote yet.';
 /**
- * First-launch (and any-time-unready) flow. Kiln keeps every approval in a GitHub repository it owns,
- * so nothing else works until one is connected: sign in through GitHub CLI, create or open a Kiln repo, then bring in existing skills.
+ * First-launch (and any-time-unready) flow: sign in through GitHub CLI, create or open a Kiln repo, then bring in existing skills.
+ * Or start with a local library instead (`repository.useLocally`), which the domain allows only for a folder of Kiln's own: the
+ * current one when it qualifies, else a new folder (`repository.prepareLocal`). A local library returns here from Settings to
+ * connect GitHub, and can leave again without connecting.
  */
 export function Setup({ snapshot, previous, onAttach, onRefresh, providers, onSetLocation, onDone }: Props) {
   const [github, setGithub] = useState<GitHubState | null>(null), [checking, setChecking] = useState(false);
@@ -32,10 +34,20 @@ export function Setup({ snapshot, previous, onAttach, onRefresh, providers, onSe
   const [busy, setBusy] = useState(''), [error, setError] = useState('');
   const [dialog, setDialog] = useState<'' | 'repository'>(''), [imported, setImported] = useState<string[]>([]);
   const importedDone = async (summary: string) => { await onRefresh(); setImported(list => [...list, summary]); setDialog(''); };
-  const ready = snapshot.repository.ready;
+  const ready = snapshot.repository.ready, local = Boolean(snapshot.repository.local);
   const [changing, setChanging] = useState(false);
   useEffect(() => { setChanging(false); }, [snapshot.root]);
-  useEffect(() => { void api<string>('repository.defaultParent').then(value => setParent(current => current || value)).catch(() => {}); }, []);
+  useEffect(() => { void api<string>('repository.defaultParent').then(value => { setParent(current => current || value); setLocalParent(current => current || value); }).catch(() => {}); }, []);
+  // Whether this folder can be used without GitHub (only a folder of Kiln's own can); otherwise a new folder is offered.
+  const [localStatus, setLocalStatus] = useState<{ available: boolean; reason: string } | null>(null);
+  const [localParent, setLocalParent] = useState(''), [localName, setLocalName] = useState('kiln-library');
+  useEffect(() => {
+    setLocalStatus(null);
+    if (ready || local) return;
+    let active = true;
+    void api<{ available: boolean; reason: string }>('repository.localStatus').then(value => { if (active) setLocalStatus(value); }).catch(error => { if (active) setLocalStatus({ available: false, reason: short(String(error)) }); });
+    return () => { active = false; };
+  }, [snapshot.root, ready, local]);
   const check = async () => { setChecking(true); try { setGithub(await api<GitHubState>('github.status')); } catch (e) { setError(short(String(e))); } finally { setChecking(false); } };
   useEffect(() => { void check(); }, []);
   useEffect(() => {
@@ -77,6 +89,15 @@ export function Setup({ snapshot, previous, onAttach, onRefresh, providers, onSe
     if (!result.dedicated) throw new Error(`${repo.nameWithOwner} is not a Kiln repository. Import its skills in the last step instead.`);
     await onAttach(result.root);
   });
+  const startLocal = () => run('local', async () => { await api('repository.useLocally', { confirm: true }); await onDone(); });
+  /** A new folder of Kiln's own, opened as the library, then used locally. */
+  const createLocal = () => run('local', async () => {
+    const created = await api<{ root: string }>('repository.prepareLocal', { parent: localParent, name: localName });
+    await onAttach(created.root);
+    await api('repository.useLocally', { confirm: true });
+    await onDone();
+  });
+  const chooseLocal = async () => { const folder = await api<string | null>('desktop.chooseDirectory'); if (folder) setLocalParent(folder); };
   const publishCurrent = () => run('publish', async () => { await api('github.publish', { root: snapshot.root, name: snapshot.root.split(/[\\/]/).filter(Boolean).at(-1) ?? 'kiln', visibility, confirm: true }); await onAttach(snapshot.root); });
   const signedIn = Boolean(github?.authenticated);
   const filtered = (repos ?? []).filter(r => !filter.trim() || r.nameWithOwner.toLowerCase().includes(filter.toLowerCase()));
@@ -84,9 +105,18 @@ export function Setup({ snapshot, previous, onAttach, onRefresh, providers, onSe
   const step = (n: number, done: boolean) => <span className={`setup-number ${done ? 'done' : ''}`}>{done ? <Check size={14} /> : n}</span>;
 
   return <div className="setup"><div className="setup-column">
-    <header className="setup-hero"><span className="brand-symbol"><KilnMark /></span><div><h1>{ready ? 'Your Kiln repository is ready' : 'Set up your Kiln repository'}</h1><p>Kiln keeps your approved prompts and skills in a GitHub repository it manages. Approving something commits and pushes it there; only approved items can be installed. Drafts stay on this machine until you approve them.</p></div></header>
-    {!ready && snapshot.root && (previous?.items || snapshot.repository.standard) ? <div className="notice warning"><b>{why(snapshot.repository)}</b><p>Kiln is currently pointed at <code>{snapshot.root}</code>{previous?.items ? ` with ${previous.items} item${previous.items === 1 ? '' : 's'}` : ''}. {publishable ? 'Publish it to GitHub below, or connect a different repository.' : snapshot.repository.standard && !snapshot.repository.dedicated ? 'Kiln keeps approved skills in a repository of its own. Create one below, then import this repository’s skills as drafts in the last step.' : previous?.items ? 'Connect a Kiln repository below; you can bring these items over at the end.' : 'Connect a Kiln repository below.'}</p>{publishable && signedIn && <button className="button primary" disabled={Boolean(busy)} onClick={publishCurrent}><Github size={15} />Publish this repository to GitHub ({visibility})</button>}{publishable && !signedIn && <p>Sign in with GitHub first (step 1) to publish it.</p>}</div> : null}
+    <header className="setup-hero"><span className="brand-symbol"><KilnMark /></span><div><h1>{ready ? 'Your Kiln repository is ready' : 'Set up your Kiln repository'}</h1><p>{ready ? 'Kiln keeps your approved prompts and skills in a GitHub repository it manages. Approving something commits and pushes it there; only approved items can be installed. Drafts stay on this machine until you approve them.' : 'Kiln keeps your prompts and skills in a library, and only approved items can be installed. Connected to a GitHub repository Kiln manages, every approval is also committed and pushed there; a local library keeps everything on this machine.'}</p></div></header>
+    {!ready && !local && snapshot.root && (previous?.items || snapshot.repository.standard) ? <div className="notice warning"><b>{why(snapshot.repository)}</b><p>Kiln is currently pointed at <code>{snapshot.root}</code>{previous?.items ? ` with ${previous.items} item${previous.items === 1 ? '' : 's'}` : ''}. {publishable ? 'Publish it to GitHub below, or connect a different repository.' : snapshot.repository.standard && !snapshot.repository.dedicated ? 'Kiln keeps approved skills in a repository of its own. Create one below, then import this repository’s skills as drafts in the last step.' : previous?.items ? 'Connect a Kiln repository below; you can bring these items over at the end.' : 'Connect a Kiln repository below.'}</p>{publishable && signedIn && <button className="button primary" disabled={Boolean(busy)} onClick={publishCurrent}><Github size={15} />Publish this repository to GitHub ({visibility})</button>}{publishable && !signedIn && <p>Sign in with GitHub first (step 1) to publish it.</p>}</div> : null}
     <InlineError error={error} />
+    {/* GitHub is for publishing and backup; drafts, approvals and installs work without it in a folder of Kiln's own. */}
+    {!ready && !local && <section className="notice setup-local" aria-label="Local library"><b>No GitHub account, or not right now?</b>
+      {!localStatus ? <p className="muted">Checking this folder…</p>
+        : localStatus.available ? <><p>Start with a local library in <code>{snapshot.root}</code>. Drafts, approvals and installs work on this machine; nothing is committed or pushed. You can connect GitHub later in Settings.</p><button className="button" disabled={Boolean(busy)} onClick={() => void startLocal()}>{busy === 'local' ? <Loader2 size={15} className="spin" /> : <ArrowRight size={15} />}Start with a local library</button></>
+        : <><p>{localStatus.reason} Start a local library in a new folder instead: drafts, approvals and installs work on this machine, and nothing is committed or pushed.</p>
+          <form onSubmit={e => { e.preventDefault(); void createLocal(); }}><div className="form-grid"><Field label="Local library name"><input required value={localName} onChange={e => setLocalName(e.target.value)} pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,99}" /></Field><Field label="Keep it under" hint="A folder with this name is created inside it."><div className="input-button"><input required aria-label="Keep it under" value={localParent} onChange={e => setLocalParent(e.target.value)} placeholder="Choose a parent folder" /><button type="button" className="button" onClick={() => void chooseLocal()}>Browse</button></div></Field></div>
+            <button className="button" type="submit" disabled={Boolean(busy) || !localParent}>{busy === 'local' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}Create a local library</button></form></>}
+    </section>}
+    {!ready && local && <section className="notice setup-local" aria-label="Local library"><b>You’re using a local library</b><p>Connecting GitHub creates or opens a Kiln repository in a folder of its own and switches Kiln to it. This local library stays in <code>{snapshot.root}</code>; to take its items along, use Export library in Settings first and Restore export afterwards. Or carry on without GitHub.</p><button className="button" disabled={Boolean(busy)} onClick={() => void run('local', () => onDone())}><ArrowRight size={15} />Keep using the local library</button></section>}
 
     <section className="setup-step"><div className="setup-step-head">{step(1, signedIn)}<h2>Connect GitHub</h2>{github && <button className="icon-button" aria-label="Check GitHub again" onClick={() => void check()}><RefreshCw size={15} className={checking ? 'spin' : ''} /></button>}</div>
       {!github ? <p className="muted">{checking ? 'Checking for GitHub CLI…' : 'Checking…'}</p>

@@ -1,0 +1,1449 @@
+/**
+ * Kiln Cloud on the desktop, phase 1 (docs/KILN_CLOUD_PLAN.md): add this machine to the person's account, see their other
+ * machines, and compare what each has in its personal skill locations. Read-only: nothing here installs, removes, commits or
+ * runs anything, and no machine can ask another to.
+ *
+ * Runs in the Electron main process, which alone holds the device keys (vault.ts). The renderer gets `CloudState` (view.ts)
+ * and asks for a few fixed actions (apps/desktop/main.ts `cloud.*`). The backend worker supplies this machine's inventory.
+ *
+ * Network: none in a build without a Cloud configuration, and none while signed out. Adding a machine talks to Convex over
+ * HTTPS; once added, one live connection carries the device's subscriptions, authenticated by short device sessions. Every
+ * session request is signed with the device key and this computer's time; a clock too far off gets a lasting error that says
+ * so (and slow retries), never an unsigned request.
+ *
+ * What leaves the machine: public keys; the machine's label, platform and Kiln version, encrypted with the library key; and,
+ * only once the person turns sharing on for this library, the encrypted inventory of the skills they chose. Turning sharing on
+ * or changing it needs the token of the preview the person saw (`preview`), which names this session and library and lists
+ * the locations and skills a choice may name; stopping needs nothing and works offline.
+ *
+ * Trust (trust.ts): fingerprints are derived here, never taken from the server. Trusting a machine pins exactly its keys; a newly
+ * trusted machine uses the library key only after the person also confirms the fingerprint of the machine that trusted it.
+ *
+ * Every piece of asynchronous work belongs to one session (`generation`, bumped by connecting, signing out and removal) and,
+ * for sharing, to one sharing choice (`shareEpoch`). Work that outlives its session or choice stops before its next step, so a
+ * late answer can never write the previous account's keys, upload a previous library, undo a later opt-out or end a newer
+ * session. Signing out ends the session first and only then tells Kiln Cloud, so its answer can't touch a machine added since.
+ */
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import { z } from 'zod';
+import { CLOUD_LIMITS, CLOUD_PROTOCOL, DEVICE_AUDIENCE, canonical, envelopeDigest, payloadAad, readEnrollmentRequest, sha256Hex, utf8, type CanonicalValue } from '../protocol/cloud';
+import { atomicWrite } from '../storage/files';
+import { buildInventory, compareInventories, itemsByName, sharedUnder, skillKey, type CloudColumn, type CloudComparison, type ItemScope, type SkillLocation } from '../fleet/cloud-compare';
+import { createDeviceSecrets, decryptPayload, encryptPayload, newLibraryKey, signEnvelope, signStatement, unwrapLibraryKey, wrapLibraryKey, type DeviceSecrets } from './crypto';
+import { beginAnswer, challengeAnswer, clockSkewData, fleetAnswer, inventoryAnswer, inventorySchema, localInventorySchema, locationSchema, meAnswer, profileSchema, redeemAnswer, sessionAnswer, skillLocations, startAnswer, type DeviceProfile, type Fleet, type InventoryPayload, type LocalInventory, type Me } from './schemas';
+import { admitterToConfirm, evaluateTrust, fingerprintOf, minimumEncryptGeneration, pinOf, samePin, usableEnvelopes, type Pin, type TrustView } from './trust';
+import { cloudErrorCode, cloudErrorMessage, type CloudTransport } from './transport';
+import { waitsForAccess } from './access';
+import { Vault, deploymentKey, type DeviceRecord, type SecretBox } from './vault';
+import { SignOutCleanup } from './cleanup';
+import { KeyLifecycle, type LibraryAccess, type RecoveryIO } from './lifecycle';
+import type { CloudMachine, CloudPreview, CloudSharing, CloudState } from './view';
+import { requestFacts, type FactSource } from './remote-inventory';
+import type { RequestDevice } from './requests';
+
+import { resolveCloudConfig, type CloudConfig, type CloudOrigins } from './origins.mjs';
+export type { CloudConfig } from './origins.mjs';
+/**
+ * What the person is asked to compare. admit: a machine waiting to be trusted (its own screen shows `keyId`); admitter: the
+ * machine that trusted this one; verify: a trusted machine nothing verified here leads to. `selfKeyId` is this machine's own.
+ */
+export type TrustCheck = { kind: 'admit' | 'admitter' | 'verify'; keyId: string; addedAt: number; selfKeyId: string };
+export type CloudOptions = {
+  config: CloudConfig | null;
+  /** `<private root>/cloud`: the vault and this device's (non-secret) Cloud settings, one pair per deployment. */
+  folder: string;
+  box: SecretBox;
+  transport: (url: string) => CloudTransport;
+  /** Opens a page of the account site in the system browser. */
+  openUrl: (url: string) => Promise<void>;
+  /** This machine's personal-location inventory, from the backend worker. */
+  localInventory: () => Promise<unknown>;
+  /** Asks the person, in a dialog the renderer cannot answer for them, to compare fingerprints. */
+  confirmTrust: (check: TrustCheck) => Promise<boolean>;
+  platform: string;
+  appVersion: string;
+  onChange?: () => void;
+  /** Desktop hint from access:status. The server always checks again. Removal never needs reporting access. */
+  canReport?: (kind: 'presence' | 'inventory') => boolean;
+  log?: (event: string, fields?: Record<string, unknown>) => void;
+  now?: () => number;
+  /** Timers, shortened by tests. */
+  timing?: Partial<Timing>;
+  /**
+   * Remote requests (packages/cloud/remote.ts): while this machine accepts remote installs, what it says about where it wants its
+   * shared skills. Added to the shared inventory only for skills and locations the sharing choice shares; null for nothing.
+   */
+  requestFacts?: () => FactSource[] | null;
+} & RecoveryIO;
+/** What remote requests need of this machine's session (main process only): never sent, logged or shown. */
+export type RemoteAccess = CloudOrigins & {
+  /** The session (`generation`): another one is another connection, account or machine. */
+  session: number; transport: CloudTransport;
+  /** This machine with both private keys. */
+  device: RequestDevice;
+  /** The machines this one verified (trust.ts), read live; empty once the session ends. */
+  pins: () => readonly Pin[];
+  /** Connected and authenticated now. */
+  online: () => boolean;
+  /** Still this session. */
+  alive: () => boolean;
+};
+/** `retryMs` is the first retry of a failed session request, doubling up to `maxRetryMs` (also the pace while the clock is off). */
+type Timing = { pollMs: number; heartbeatMs: number; publishDelayMs: number; retryMs: number; maxRetryMs: number; syncRetryMs: number };
+
+const nameSharing = z.object({
+  enabled: z.boolean(),
+  /** The library (DeploymentService.cloudInventory `scope`) the choice was made for; nothing from another library is shared. */
+  scope: z.string().nullable(),
+  locations: z.array(locationSchema).max(4),
+  skills: z.array(z.string().max(100)).max(5000),
+  excluded: z.array(z.string().max(100)).max(5000),
+  later: z.boolean(),
+  /** When the inventory last reached Kiln Cloud; null while nothing of this machine's is there. */
+  sharedAt: z.number().nullable(),
+});
+const nameSettings = z.object({
+  schemaVersion: z.literal(2),
+  name: z.string().trim().min(1).max(80),
+  sharing: nameSharing,
+  /** Kiln Cloud may hold an inventory that must be deleted (sharing off or paused); retried until it succeeds. */
+  removalPending: z.boolean(),
+  /** Inventory generations only grow, so a delayed upload never replaces a newer one. */
+  inventoryGeneration: z.number().int().nonnegative(),
+  /** What was last shared (without its time), so an unchanged inventory is not uploaded again. */
+  sharedDigest: z.string(),
+  sharedKeyGeneration: z.number().int().nonnegative(),
+  /** The choice (`choiceDigest`) the shared inventory was made under: a changed choice isn't "shared" until its upload is done. */
+  sharedChoice: z.string().default(''),
+});
+const localKey = z.string().regex(/^[a-f0-9]{64}$/);
+const settingsSchema = nameSettings.extend({
+  schemaVersion: z.literal(3),
+  sharing: nameSharing.extend({
+    scope: localKey.nullable(), library: localInventorySchema.shape.library,
+    // Only these scope-bound keys decide consent. The folder names above are display labels, never a fallback.
+    items: z.array(localKey), excludedItems: z.array(localKey),
+  }),
+});
+type Settings = z.infer<typeof settingsSchema>;
+/** Neither generation of name-only consent can establish which item used a name at the time. */
+const legacySettingsSchema = z.object({
+  schemaVersion: z.literal(1), name: z.string().trim().min(1).max(80),
+  sharing: z.object({ enabled: z.boolean(), locations: z.array(locationSchema).max(4), excluded: z.array(z.string().max(100)).max(5000), sharedAt: z.number().nullable() }),
+  inventoryGeneration: z.number().int().nonnegative(),
+});
+function parseSettings(value: unknown): Settings {
+  const old = z.discriminatedUnion('schemaVersion', [legacySettingsSchema, nameSettings]).safeParse(value);
+  if (!old.success) return settingsSchema.parse(value);
+  const { name, sharing, inventoryGeneration } = old.data;
+  const settings = defaultSettings(name);
+  settings.inventoryGeneration = inventoryGeneration;
+  settings.sharing = { ...settings.sharing, enabled: sharing.enabled, locations: sharing.locations, sharedAt: sharing.sharedAt };
+  settings.removalPending = sharing.enabled || sharing.sharedAt !== null || (old.data.schemaVersion === 2 && old.data.removalPending);
+  return settings;
+}
+const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, sharing: { enabled: false, scope: null, library: null, locations: [], skills: [], excluded: [], items: [], excludedItems: [], later: false, sharedAt: null }, removalPending: false, inventoryGeneration: 0, sharedDigest: '', sharedKeyGeneration: 0, sharedChoice: '' });
+const choiceDigest = (s: Settings['sharing']) => sha256Hex(canonical({ scope: s.scope, library: s.library, locations: [...s.locations].sort(), items: [...s.items].sort(), excludedItems: [...s.excludedItems].sort(), later: s.later }));
+const sameLibrary = (s: Settings['sharing'], local: LocalInventory) => s.scope === local.scope && s.library === local.library;
+const itemKey = (scope: string, item: string) => sha256Hex(`kiln-report-item/1\n${scope}\n${item}`);
+
+/** Resolve before the wire format can drop local IDs. A remote grant may also cover an explicitly wanted first
+ * install in a shared location. Under "later" allow those additions, never the whole catalog or an unseen namesake. */
+function reportScope(s: Settings['sharing'], local: LocalInventory, facts?: FactSource[] | null): ItemScope | null {
+  if (!s.enabled || !sameLibrary(s, local)) return null;
+  const chosen = new Set(s.items), excluded = new Set(s.excludedItems), items = new Set<string>();
+  const candidates = new Set(local.copies.filter(c => s.locations.includes(c.location)).map(c => c.item));
+  if (facts && s.later) {
+    const wanted = new Set(facts.filter(f => f.wanted.some(l => s.locations.includes(l))).map(f => f.item));
+    const owners = itemsByName([...local.skills, ...local.copies]);
+    for (const skill of local.skills) if (wanted.has(skill.item) && owners.get(skillKey(skill.name))?.size === 1) candidates.add(skill.item);
+  }
+  for (const item of facts ? new Set([...candidates, ...local.skills.map(skill => skill.item)]) : candidates) {
+    const key = itemKey(local.scope, item);
+    if (!excluded.has(key) && (chosen.has(key) || (s.later && candidates.has(item)))) items.add(item);
+  }
+  return { locations: s.locations, items };
+}
+
+export const nameSchema = z.string().trim().min(1, 'Name this machine.').max(80);
+/** New callers return opaque preview keys. A bare folder name must resolve uniquely in that exact preview. */
+const selection = z.union([z.strictObject({ key: z.string().min(1).max(64) }), z.string().min(1).max(100)]);
+export const sharingSchema = z.object({
+  enabled: z.boolean(),
+  locations: z.array(locationSchema).max(4),
+  /** Skills chosen in the preview; skills unticked there. */
+  skills: z.array(selection).max(5000).default([]),
+  excluded: z.array(selection).max(5000).default([]),
+  /** Share skills that appear in these locations later too (unless unticked here). */
+  later: z.boolean().default(false),
+  /** The `CloudPreview.token` of the preview the choice was made in; needed to turn sharing on or change it, not to stop. */
+  token: z.string().max(64).optional(),
+});
+
+type Phase = 'unconfigured' | 'unavailable' | 'recovery' | 'signedOut' | 'enrolling' | 'connecting' | 'pending' | 'confirm' | 'connected';
+/**
+ * `expiresAt` is on this computer's clock (the request's lifetime from when it started), so a clock that is off neither ends
+ * it early nor shows the wrong time; the server enforces its own. `timer`/`polling`: the one poll loop. `openFailed`: the
+ * browser couldn't be opened, so the page's link is shown to open by hand.
+ */
+type Enrollment = { request: string; code: string; keyId: string; expiresAt: number; secrets: DeviceSecrets; name: string; cancelled: boolean; timer: ReturnType<typeof setTimeout> | null; polling: boolean; openFailed: boolean };
+/**
+ * What the person was shown in the sharing dialog (`preview`): the session and library it was for, and the locations and skills
+ * (by local identity, with the folders each is in) a choice made from it may name. One at a time; spent by `share`, and
+ * dropped when the library changes, sharing stops or the session ends.
+ */
+type OfferedCopy = Pick<LocalInventory['copies'][number], 'item' | 'name' | 'location'>;
+type Offer = { token: string; generation: number; accountId: string; scope: string; library: string | null; libraryEpoch: number; locations: SkillLocation[]; copies: OfferedCopy[]; keys: Map<string, string> };
+/** One connected session: work started under it uses its transport and stops once the session is gone. */
+type Session = { generation: number; transport: CloudTransport; record: DeviceRecord };
+type SyncOutcome = 'shared' | 'unchanged' | 'waiting' | 'paused' | 'off' | 'stopped';
+
+/** A report older than this is shown as stale and never counts towards "matching". */
+const STALE_REPORT_MS = 7 * 24 * 3_600_000;
+
+export class CloudError extends Error { constructor(readonly code: string, message: string) { super(message); } }
+const stalePreview = (why = 'What this machine would share changed since the list was shown.') => new CloudError('PREVIEW_STALE', `${why} Nothing was changed; review the list again.`);
+
+/** Resolve against the offer only. Never look a name up in a newer inventory. */
+function resolveChoice(offer: Offer, value: z.infer<typeof sharingSchema>) {
+  if (value.locations.some(l => !offer.locations.includes(l))) throw stalePreview();
+  const visible = offer.copies.filter(c => value.locations.includes(c.location));
+  const items = new Set(visible.map(c => c.item)), byName = itemsByName(visible);
+  const resolve = (choice: z.infer<typeof selection>) => {
+    const matches = typeof choice === 'string' ? byName.get(skillKey(choice)) : undefined;
+    const item = typeof choice !== 'string' ? offer.keys.get(choice.key) : matches?.size === 1 ? [...matches][0] : undefined;
+    if (!item || !items.has(item)) throw stalePreview('That choice doesn’t identify one skill in the list.');
+    return item;
+  };
+  const chosen = new Set(value.skills.map(resolve));
+  if (value.excluded.map(resolve).some(item => chosen.has(item))) throw stalePreview('The same skill was chosen and left out.');
+  return { visible, chosen };
+}
+
+/** Reordering and changes to the files of the same item are fine. A different item, folder or location needs review,
+ * even with later enabled. Later starts after the choice is saved. */
+const listedCopies = (copies: OfferedCopy[]) => copies.map(c => JSON.stringify([c.item, c.name, c.location])).sort().join('\n');
+
+/** `offsetMs`: this computer's time minus Kiln Cloud's (positive: fast), or null when the server didn't say. */
+function clockMessage(offsetMs: number | null) {
+  const fix = 'Set the date and time automatically in the system settings. Kiln tries again when you come back to it, or choose Check again.';
+  if (offsetMs === null) return `Kiln Cloud didn’t accept this computer’s clock, so it can’t connect. ${fix}`;
+  const minutes = Math.max(1, Math.round(Math.abs(offsetMs) / 60_000)), unit = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const amount = minutes < 90 ? unit(minutes, 'minute') : minutes < 48 * 60 ? unit(Math.round(minutes / 60), 'hour') : unit(Math.round(minutes / 1440), 'day');
+  return `This computer’s clock is about ${amount} ${offsetMs > 0 ? 'fast' : 'slow'}, so Kiln Cloud can’t connect. ${fix}`;
+}
+
+export class CloudService {
+  private phase: Phase;
+  private reason = '';
+  private notice = '';
+  private error = '';
+  /** This deployment's keys exist on disk (shown while protected storage is unavailable). */
+  private stored = false;
+  private vault: Vault | null;
+  private readonly cleanup: SignOutCleanup | null;
+  private leaving = false;
+  private record: DeviceRecord | null = null;
+  private settings: Settings | null = null;
+  private transport: CloudTransport | null = null;
+  private active: Session | null = null;
+  private enrollment: Enrollment | null = null;
+  private stops: (() => void)[] = [];
+  private fleetStop: (() => void) | null = null;
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private token: { token: string; expiresAt: number; generation: number } | null = null;
+  private online = false;
+  private authenticated = false;
+  private me: Me | null = null;
+  private fleet: Fleet | null = null;
+  private trustView: TrustView | null = null;
+  /** Library keys by generation. `encrypt`: opened from a pinned, unremoved device; otherwise only for reading older data. */
+  private keys = new Map<number, { key: string; encrypt: boolean }>();
+  private keysVersion = 0;
+  /** The machine that wrapped this one's current key, waiting for the person to confirm its fingerprint. */
+  private admitter: Pin | null = null;
+  /** Signing keys the person declined to confirm in this session. */
+  private declined = new Set<string>();
+  private inventories = new Map<string, { generation: number; keyGeneration: number; data: string }>();
+  private decrypted = new Map<string, unknown>();
+  private decryptedVersion = -1;
+  private reading = new Set<string>();
+  private vouching = new Set<string>();
+  private local: LocalInventory | null = null;
+  private localSeq = 0;
+  private comparison: CloudComparison | null = null;
+  private busy = { establish: false, rotate: false, profile: false };
+  private again = { rotate: false, profile: false };
+  /** The key being established or renewed right now; trusting a machine waits for it. */
+  private keyWork: Promise<void> | null = null;
+  private generation = 0;
+  private shareEpoch = 0;
+  /** Bumped whenever this machine starts using another library; a read of the local inventory started before is stale. */
+  private libraryEpoch = 0;
+  private previewSeq = 0;
+  private offer: Offer | null = null;
+  /** Why no session could be opened (a clock far off, keys refused), shown until one is; empty while offline or fine. */
+  private authIssue = '';
+  private authFailures = 0;
+  private authTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAuthAt = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+  private queued: Promise<SyncOutcome> | null = null;
+  private queuedForce = false;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly now: () => number;
+  private readonly timing: Timing;
+  /** The recovery key, recovering or starting over, and older keys and signers from key history (lifecycle.ts). */
+  private readonly lifecycle: KeyLifecycle;
+
+  private readonly origins: CloudOrigins | null;
+  constructor(private options: CloudOptions) {
+    // No caller, environment change or later server selection can redirect an existing session.
+    const config = this.origins = options.config ? resolveCloudConfig(options.config) : null;
+    this.now = options.now ?? Date.now;
+    this.timing = { pollMs: 2000, heartbeatMs: CLOUD_LIMITS.heartbeatMs, publishDelayMs: 4000, retryMs: 5000, maxRetryMs: 300_000, syncRetryMs: 30_000, ...options.timing };
+    this.vault = config ? new Vault(options.folder, options.box, config) : null;
+    this.cleanup = this.vault ? new SignOutCleanup(this.vault) : null;
+    this.phase = config ? 'signedOut' : 'unconfigured';
+    this.lifecycle = new KeyLifecycle({
+      server: config?.convexUrl ?? '', accountUrl: config?.accountUrl ?? '', deployment: config ? deploymentKey(config.convexUrl) : '',
+      io: { saveRecoveryFile: options.saveRecoveryFile, chooseRecoveryFile: options.chooseRecoveryFile, confirmFreshStart: options.confirmFreshStart },
+      openUrl: url => options.openUrl(url),
+      session: () => this.session(), alive: s => this.alive(s), phase: () => this.phase, me: () => this.me, fleet: () => this.fleet, view: () => this.trustView,
+      held: generation => this.keys.get(generation), heldGenerations: () => [...this.keys.keys()], encryptionKey: () => this.encryptionKey(),
+      saveRecord: generation => this.saveRecord(generation), changed: () => this.changed(), log: (event, fields) => this.log(event, fields),
+      watchError: (generation, error) => this.onWatchError(generation, error), fail: (code, message) => { throw new CloudError(code, message); },
+    });
+  }
+
+  private get config() { return this.origins!; }
+  private log(event: string, fields?: Record<string, unknown>) { this.options.log?.(`cloud.${event}`, fields); }
+  private changed() { this.comparison = null; this.options.onChange?.(); }
+  /** Timers never keep the process alive on their own (the app, or a test, decides when it ends). */
+  private later(ms: number, run: () => void) { const timer = setTimeout(() => { this.timers.delete(timer); run(); }, ms); timer.unref?.(); this.timers.add(timer); return timer; }
+  private session() { return this.active; }
+  private alive(s: Session) { return s === this.active; }
+  /** Only sign-out keeps the underlying connection for retirement. Existing clients, retries and queued
+   * subscription callbacks lose it immediately, even if the server takes seconds to answer. */
+  private sessionTransport(raw: CloudTransport, generation: number): CloudTransport {
+    const live = () => generation === this.generation && this.transport === raw;
+    const check = () => { if (!live()) throw new CloudError('CLOUD_STATE', 'This Kiln Cloud session has ended.'); };
+    const request = async (run: () => Promise<unknown>) => { check(); const result = await run(); check(); return result; };
+    return {
+      call: (kind, name, args) => request(() => raw.call(kind, name, args)),
+      mutation: (name, args) => request(() => raw.mutation(name, args)),
+      query: (name, args) => request(() => raw.query(name, args)),
+      watch(name, args, value, error) {
+        check();
+        return raw.watch(name, args, v => { if (live()) value(v); }, e => { if (live()) error(e); });
+      },
+      onConnection(callback) { check(); return raw.onConnection(up => { if (live()) callback(up); }); },
+      setAuth(fetch, changed) { check(); raw.setAuth(o => live() ? fetch(o) : Promise.resolve(null), v => { if (live()) changed(v); }); },
+      close: async () => { if (live()) await raw.close(); },
+    };
+  }
+  private stale(): never { throw new CloudError('CLOUD_STATE', 'Kiln Cloud changed meanwhile. Nothing was sent; try again.'); }
+
+  /**
+   * Picks up a stored device. Makes no network call unless this machine was added to an account before. Never deletes anything:
+   * keys that can't be read now are kept for the person to try again or forget (state `unavailable` or `recovery`).
+   */
+  start() {
+    if (!this.vault || this.leaving || ['connecting', 'pending', 'confirm', 'connected', 'enrolling'].includes(this.phase)) return;
+    if (this.cleanup!.blocked()) {
+      this.phase = 'signedOut';
+      this.notice ||= 'Signed out here. If this machine is still listed, remove it on the account site.';
+      this.changed();
+      return;
+    }
+    const loaded = this.vault.load();
+    this.stored = loaded.kind !== 'none';
+    if (loaded.kind === 'none') { this.phase = 'signedOut'; return; }
+    if (loaded.kind === 'locked') { this.phase = 'unavailable'; this.reason = `${loaded.reason} This machine’s Kiln Cloud keys are kept; unlock the keyring and try again.`; this.changed(); return; }
+    if (loaded.kind === 'unreadable') { this.phase = 'recovery'; this.reason = loaded.reason; this.changed(); return; }
+    this.record = loaded.record;
+    // Lost or damaged settings never cost the keys: a default label, and sharing off until the person chooses again.
+    this.settings = this.readSettings() ?? defaultSettings(`${({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[this.options.platform] ?? 'This'} machine`);
+    try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+    this.reason = ''; this.notice = '';
+    this.connect();
+  }
+  /** After a locked keyring or unreadable keys: read them again. */
+  retry() {
+    this.requirePhase(['unavailable', 'recovery']);
+    this.phase = 'signedOut';
+    this.start();
+    return this.state();
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------------
+  // What the renderer sees
+
+  state(): CloudState {
+    switch (this.phase) {
+      case 'unconfigured': return { status: 'unconfigured' };
+      case 'unavailable': return { status: 'unavailable', reason: this.reason, stored: this.stored };
+      case 'recovery': return { status: 'recovery', reason: this.reason };
+      case 'signedOut': {
+        const notice = [this.notice, this.cleanup?.warning].filter(Boolean).join(' ');
+        return { status: 'signedOut', ...(notice ? { notice } : {}), ...(this.cleanup?.token ? { cleanupToken: this.cleanup.token } : {}) };
+      }
+      case 'enrolling': {
+        const e = this.enrollment!, error = this.error || (e.openFailed ? 'Kiln couldn’t open your browser. Open the link below in a browser yourself, or choose Open the page again.' : '');
+        return { status: 'enrolling', code: e.code, keyId: e.keyId, expiresAt: e.expiresAt, name: e.name, ...(e.openFailed ? { link: this.enrollUrl(e.request) } : {}), ...(error ? { error } : {}) };
+      }
+      case 'connecting': return { status: 'connecting', ...this.member() };
+      case 'pending': return { status: 'pending', ...this.member(), ...this.lifecycle.pendingView() };
+      case 'confirm': return { status: 'confirm', ...this.member(), admitter: { id: this.admitter!.deviceId, keyId: fingerprintOf(this.admitter!) } };
+      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), comparison: this.compare(), ...this.lifecycle.connectedView() };
+    }
+  }
+  /** What every state of a machine in the account shows. A session problem (`authIssue`) comes before anything else. */
+  private member() {
+    const error = this.authIssue || this.error;
+    return { account: this.record!.accountHint, keyId: this.selfKeyId(), name: this.settings!.name, online: this.online && this.authenticated, sharing: this.sharing(), ...(error ? { error } : {}) };
+  }
+  private selfPin(): Pin { const r = this.record!; return { deviceId: r.deviceId, signingKey: r.secrets.signing.x, encryptionKey: r.secrets.encryption.x }; }
+  private selfKeyId() { return fingerprintOf(this.selfPin()); }
+  private sharing(): CloudSharing {
+    const settings = this.settings!, s = settings.sharing;
+    // Shared: Kiln Cloud confirmed the upload of what exactly this choice shares, under the account's current key (a renewal
+    // deletes inventories, so it must be redone). A changed choice waits until its own upload is done.
+    const status: CloudSharing['status'] = !s.enabled ? 'off' : s.scope === null || (this.local && !sameLibrary(s, this.local)) ? 'paused'
+      : this.local && s.sharedAt !== null && settings.sharedDigest !== '' && settings.sharedChoice === choiceDigest(s) && settings.sharedKeyGeneration === this.fleet?.keyGeneration && !settings.removalPending ? 'shared' : 'waiting';
+    return { enabled: s.enabled, locations: [...s.locations], skills: [...s.skills], excluded: [...s.excluded], later: s.later, sharedAt: s.sharedAt, status, removalPending: settings.removalPending, ...(s.enabled && s.scope === null ? { needsReview: true } : {}) };
+  }
+  private machines(): CloudMachine[] {
+    const fleet = this.fleet, record = this.record!, now = this.now(), view = this.trustView, sharing = this.sharing();
+    const self: CloudMachine = {
+      id: record.deviceId, self: true, name: this.settings!.name, platform: this.options.platform, appVersion: this.options.appVersion, status: 'trusted', keyId: this.selfKeyId(),
+      online: this.online && this.authenticated, lastSeenAt: this.online && this.authenticated ? now : null, addedAt: fleet?.devices.find(d => d.id === record.deviceId)?.createdAt ?? now, permission: 'view',
+      sharing: sharing.status === 'shared' ? { locations: sharing.locations, reportedAt: sharing.sharedAt!, complete: this.ownExcluded().length === 0 } : null,
+    };
+    if (!fleet || !view) return [self];
+    const others = fleet.devices.filter(d => d.id !== record.deviceId).map((d): CloudMachine => {
+      const trust = view.status.get(d.id) ?? 'unverified';
+      const status = trust === 'pending' ? 'pending' : trust === 'changed' ? 'changed' : trust === 'pinned' || trust === 'vouched' ? 'trusted' : 'unverified';
+      const profile = status === 'trusted' || status === 'unverified' ? this.profileOf(d) : null, inventory = this.inventoryOf(d.id);
+      return {
+        id: d.id, self: false, name: profile?.name ?? (d.status === 'pending' ? 'New machine' : 'Unnamed machine'), platform: profile?.platform ?? '', appVersion: profile?.appVersion ?? '',
+        status, keyId: fingerprintOf(pinOf(d)), online: d.lastSeenAt !== null && now - d.lastSeenAt < CLOUD_LIMITS.offlineAfterMs, lastSeenAt: d.lastSeenAt, addedAt: d.createdAt, permission: 'view',
+        sharing: d.inventory ? inventory ? { locations: inventory.locations, reportedAt: inventory.reportedAt, complete: inventory.complete } : { locations: [], reportedAt: d.inventory.completedAt, complete: false, unreadable: true } : null,
+      };
+    });
+    const order = { trusted: 0, unverified: 1, changed: 2, pending: 3 } as const;
+    return [self, ...others.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name))];
+  }
+  /** The choice this machine shares under, when it applies to the library in use; null when off or made for another library. */
+  private consent() { return this.local && reportScope(this.settings!.sharing, this.local); }
+  /** Skills in this machine's shared locations that the person left out. */
+  private ownExcluded(consent = this.consent()) {
+    if (!consent || !this.local) return [];
+    return this.local.copies.filter(c => consent.locations.includes(c.location) && !sharedUnder(consent, c)).map(({ item, name }) => ({ item, name }));
+  }
+  private compare(): CloudComparison {
+    if (this.comparison) return this.comparison;
+    const local = this.local, consent = this.consent();
+    // This machine's own column is live: what it shares (and what it left out) when sharing, otherwise everything it has.
+    const own: CloudColumn = local
+      ? { id: this.record!.deviceId, inventory: buildInventory(local, consent ?? { locations: [...skillLocations], items: new Set(local.copies.map(c => c.item)) }, this.now()), excluded: this.ownExcluded(consent) }
+      : { id: this.record!.deviceId, inventory: null, stale: true };
+    const columns: CloudColumn[] = [own];
+    for (const d of this.fleet?.devices ?? []) {
+      if (d.id === this.record!.deviceId || d.status !== 'trusted' || ['changed', 'removed'].includes(this.trustView?.status.get(d.id) ?? '')) continue;
+      const inventory = this.inventoryOf(d.id);
+      columns.push({ id: d.id, inventory, unreadable: Boolean(d.inventory) && !inventory, stale: inventory ? this.now() - inventory.reportedAt > STALE_REPORT_MS : false });
+    }
+    const comparison = compareInventories(columns, local ?? { library: null, skills: [] });
+    // The comparison uses library/item IDs to distinguish collisions. The renderer needs only a stable row key.
+    for (const row of comparison.rows) if (row.collision) row.key = `collision:${sha256Hex(row.key)}`;
+    return this.comparison = comparison;
+  }
+  /**
+   * Everything in this machine's personal locations exactly as it would be sent, for the sharing dialog. Nothing is sent. The
+   * answer's `token` is what `share` needs to turn sharing on or change it, with a choice from this list (see `Offer`); opening
+   * the dialog again replaces it.
+   */
+  async preview(): Promise<CloudPreview> {
+    this.requirePhase(['connected']);
+    const s = this.session(); if (!s) this.stale();
+    const libraryEpoch = this.libraryEpoch, epoch = this.shareEpoch, seq = ++this.previewSeq;
+    this.offer = null;
+    const local = await this.readLocal();
+    if (!this.alive(s!) || this.phase !== 'connected' || epoch !== this.shareEpoch || seq !== this.previewSeq) this.stale();
+    const sharing = this.settings!.sharing, consent = reportScope(sharing, local);
+    const groups = new Map<string, LocalInventory['copies']>();
+    for (const copy of local.copies) {
+      const group = groups.get(copy.item) ?? [];
+      group.push(copy);
+      groups.set(copy.item, group);
+    }
+    const token = randomBytes(18).toString('base64url'), keys = new Map<string, string>();
+    const skills: CloudPreview['skills'] = [];
+    for (const [item, copies] of groups) {
+      const key = randomBytes(18).toString('base64url'), { name, title } = copies[0];
+      keys.set(key, item);
+      const locations = [...new Set(copies.map(c => c.location))];
+      const folders = copies.some(c => c.name !== name) ? copies.map(c => ({ name: c.name, location: c.location })) : undefined;
+      const shared = consent ? consent.items.has(item) : !sharing.enabled;
+      skills.push({ key, name, title, locations, shared, ...(folders ? { folders } : {}) });
+    }
+    const copies = local.copies.map(({ item, name, location }) => ({ item, name, location }));
+    this.offer = { token, generation: s!.generation, accountId: s!.record.accountId, scope: local.scope, library: local.library, libraryEpoch, locations: [...local.locations], copies, keys };
+    return { token, locations: [...local.locations], skills: skills.sort((a, b) => (a.title || a.name).localeCompare(b.title || b.name)), otherLibrary: sharing.enabled && sharing.scope !== null && !consent };
+  }
+  private requirePhase(phases: Phase[]) {
+    if (!phases.includes(this.phase)) throw new CloudError('CLOUD_STATE', this.phase === 'unconfigured' ? 'Kiln Cloud isn’t set up in this build.' : 'Kiln Cloud changed. Try again.');
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------------
+  // Adding this machine
+
+  async enroll(input: { name: string }) {
+    this.requirePhase(['signedOut', 'unavailable', 'enrolling']);
+    if (this.leaving || this.cleanup!.blocked()) throw new CloudError('CLOUD_STATE', 'Finish local sign-out cleanup before adding this machine.');
+    // Stored keys that can't be read now are never replaced by a new enrollment; the person forgets them first.
+    if (this.phase === 'unavailable' && this.stored) throw new CloudError('CLOUD_STATE', 'This machine’s Kiln Cloud keys are stored but locked. Unlock the keyring and try again, or sign out here first.');
+    const name = nameSchema.parse(input.name);
+    const reason = this.vault!.unavailable();
+    if (reason) { this.phase = 'unavailable'; this.reason = reason; this.stored = this.vault!.exists(); this.changed(); throw new CloudError('PROTECTED_STORAGE_UNAVAILABLE', reason); }
+    if (this.vault!.exists()) throw new CloudError('CLOUD_STATE', 'This machine already has Kiln Cloud keys. Restart Kiln, or sign out here first.');
+    if (this.enrollment) this.enrollment.cancelled = true;
+    this.notice = ''; this.error = '';
+    const generation = ++this.generation;
+    const secrets = createDeviceSecrets(), transport = this.transport ??= this.options.transport(this.config.convexUrl);
+    // Stores nothing on the server: the request is public data under the deployment's MAC, and the code is told only here.
+    const started = startAnswer.parse(await transport.call('action', 'enrollment:start', { protocol: CLOUD_PROTOCOL, signingKey: secrets.signing.x, encryptionKey: secrets.encryption.x }));
+    if (generation !== this.generation || this.transport !== transport) this.stale();
+    // The request names the keys it is for; one naming other keys would add some other machine, so nothing goes further.
+    const issued = readEnrollmentRequest(started.request);
+    if (!issued || issued.signingKey !== secrets.signing.x || issued.encryptionKey !== secrets.encryption.x) throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud answered with a request for other keys. Nothing was added.');
+    const enrollment: Enrollment = { request: started.request, code: started.code, keyId: fingerprintOf({ signingKey: secrets.signing.x, encryptionKey: secrets.encryption.x }), expiresAt: this.now() + CLOUD_LIMITS.enrollmentTtlMs, secrets, name, cancelled: false, timer: null, polling: false, openFailed: false };
+    this.enrollment = enrollment; this.phase = 'enrolling';
+    this.log('enroll.started');
+    this.changed();
+    // Polling starts before the browser opens: when it can't be opened, the page can be opened another way and Kiln still finishes.
+    this.schedulePoll(enrollment, this.timing.pollMs);
+    await this.openEnrollmentPage(enrollment);
+    return this.state();
+  }
+  /**
+   * The fixed account page for one request. The request is public data, not a credential: approving needs a signed-in person and
+   * the code, which is never in the link; redeeming needs this machine's private key.
+   */
+  private enrollUrl(request: string) { const url = new URL('/enroll', this.config.accountUrl); url.searchParams.set('request', request); return url.href; }
+  /** Opens the request's page in the browser. A failure is shown with the link to open by hand; it never stops the request. */
+  private async openEnrollmentPage(enrollment: Enrollment) {
+    let failed = false;
+    try { await this.options.openUrl(this.enrollUrl(enrollment.request)); }
+    catch { failed = true; this.log('enroll.browserFailed'); }
+    if (this.enrollment === enrollment && enrollment.openFailed !== failed) { enrollment.openFailed = failed; this.changed(); }
+  }
+  async reopenEnrollment() {
+    this.requirePhase(['enrolling']);
+    const enrollment = this.enrollment!;
+    await this.openEnrollmentPage(enrollment);
+    // The poll loop runs for as long as the request does; should it ever have stopped, this starts it again.
+    if (this.enrollment === enrollment && !enrollment.timer && !enrollment.polling) this.schedulePoll(enrollment, 0);
+    return this.state();
+  }
+  async openAccount() { this.requirePhase(['signedOut', 'enrolling', 'pending', 'confirm', 'connecting', 'connected', 'unavailable', 'recovery']); await this.options.openUrl(new URL('/', this.config.accountUrl).href); }
+  cancelEnrollment() {
+    if (this.phase !== 'enrolling' || !this.enrollment) return this.state();
+    this.enrollment.cancelled = true; if (this.enrollment.timer) { clearTimeout(this.enrollment.timer); this.timers.delete(this.enrollment.timer); }
+    this.enrollment = null; this.phase = 'signedOut'; this.error = '';
+    this.generation++;
+    void this.closeTransport();
+    this.changed();
+    return this.state();
+  }
+  private schedulePoll(enrollment: Enrollment, ms: number) {
+    if (enrollment.timer) { clearTimeout(enrollment.timer); this.timers.delete(enrollment.timer); }
+    enrollment.timer = this.later(ms, () => { enrollment.timer = null; void this.poll(enrollment); });
+  }
+  private async poll(enrollment: Enrollment) {
+    if (enrollment.cancelled || this.enrollment !== enrollment || enrollment.polling) return;
+    const stop = (message: string) => { if (this.enrollment !== enrollment) return; this.enrollment = null; this.phase = 'signedOut'; this.notice = message; void this.closeTransport(); this.changed(); };
+    if (this.now() > enrollment.expiresAt) return stop('Adding this machine timed out. Start again when you’re ready.');
+    enrollment.polling = true;
+    try {
+      // Proof that this desktop holds the private key the request was made for; the request alone redeems nothing.
+      const signature = signStatement(enrollment.secrets.signing, 'enroll.redeem', { request: enrollment.request });
+      const answer = redeemAnswer.parse(await this.transport!.call('mutation', 'enrollment:redeem', { request: enrollment.request, signature }));
+      enrollment.polling = false;
+      if (enrollment.cancelled || this.enrollment !== enrollment) return;
+      if (answer.state !== 'enrolled') {
+        // Nobody can decline a request (convex/enrollment.ts): it waits until approved here, used or expired.
+        if (answer.state === 'expired') return stop('Adding this machine timed out. Start again when you’re ready.');
+        if (answer.state === 'used') return stop('That request was already used. If this machine is listed on the account site, remove it there, then start again.');
+        if (this.error) { this.error = ''; this.changed(); }
+        this.schedulePoll(enrollment, this.timing.pollMs);
+        return;
+      }
+      const self: Pin = { deviceId: answer.deviceId, signingKey: enrollment.secrets.signing.x, encryptionKey: enrollment.secrets.encryption.x };
+      const record: DeviceRecord = { schemaVersion: 2, server: this.config.convexUrl, httpUrl: this.config.httpUrl, accountUrl: this.config.accountUrl, accountId: answer.accountId, accountHint: answer.accountHint, deviceId: answer.deviceId, secrets: enrollment.secrets, pins: [self], removed: [], keyGeneration: 0 };
+      // Storing can fail for a while (a locked or busy keyring). The next poll reads the same answer again until this machine's
+      // first session or the request's end (convex/enrollment.ts `redeem`), so this is retried rather than the keys discarded.
+      try { this.vault!.save(record); }
+      catch { throw new CloudError('PROTECTED_STORAGE_UNAVAILABLE', 'Kiln couldn’t store this machine’s keys in protected storage. Unlock the keyring if it’s locked; Kiln keeps trying while the request lasts.'); }
+      this.record = record; this.enrollment = null; this.stored = true;
+      this.settings = defaultSettings(enrollment.name);
+      // The keys are stored, so the machine is added whatever happens next; settings that can't be written are only defaults.
+      try { this.writeSettings(); } catch { this.log('enroll.settingsFailed'); }
+      this.log('enroll.finished', { status: answer.status });
+      this.connect();
+    } catch (error) {
+      enrollment.polling = false;
+      if (enrollment.cancelled || this.enrollment !== enrollment) return;
+      this.error = error instanceof CloudError ? error.message : cloudErrorMessage(error); this.changed();
+      this.schedulePoll(enrollment, this.timing.retryMs);
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------------
+  // The live connection
+
+  private connect() {
+    const generation = ++this.generation;
+    const transport = this.transport ??= this.options.transport(this.config.convexUrl);
+    this.active = { generation, record: this.record!, transport: this.sessionTransport(transport, generation) };
+    this.phase = 'connecting'; this.changed();
+    if (generation !== this.generation) return;
+    this.stops.push(transport.onConnection(connected => { if (generation !== this.generation) return; this.online = connected; this.changed(); }));
+    this.authorize(generation);
+    this.stops.push(transport.watch('devices:me', {}, value => this.onMe(generation, value), error => this.onWatchError(generation, error)));
+    this.stops.push(this.lifecycle.watch(generation, transport));
+    this.heartbeatTimer = setInterval(() => void this.heartbeat(generation), this.timing.heartbeatMs); this.heartbeatTimer.unref?.();
+    void this.readLocal().catch(() => {});
+  }
+  /** One handler for every (re)authentication, so a reconnect always resumes the same work: presence, removals and sharing. */
+  private authorize(generation: number) {
+    if (this.authTimer) { clearTimeout(this.authTimer); this.timers.delete(this.authTimer); this.authTimer = null; }
+    this.transport?.setAuth(options => this.fetchToken(generation, options.forceRefreshToken), authenticated => {
+      if (generation !== this.generation) return;
+      this.authenticated = authenticated; this.changed();
+      if (authenticated) { void this.heartbeat(generation); this.syncSoon(0); }
+    });
+  }
+  /**
+   * A device session for Convex: a challenge asked for with a fresh proof of the device key, then signed. There is no other way
+   * to ask. Every answer belongs to the session that asked (`generation`): a late one, refusal or not, never touches a newer session.
+   */
+  private async fetchToken(generation: number, force: boolean): Promise<string | null> {
+    const record = this.record, transport = this.transport;
+    if (!record || !transport || generation !== this.generation) return null;
+    if (!force && this.token?.generation === generation && this.token.expiresAt - 60_000 > this.now()) return this.token.token;
+    const issuedAt = this.now();
+    this.lastAuthAt = issuedAt;
+    try {
+      const proof = signStatement(record.secrets.signing, 'session.request', { deviceId: record.deviceId, issuedAt, audience: DEVICE_AUDIENCE });
+      const challenge = challengeAnswer.parse(await transport.call('mutation', 'sessions:challenge', { deviceId: record.deviceId, issuedAt, proof }));
+      if (generation !== this.generation) return null;
+      const signature = signStatement(record.secrets.signing, 'session.open', { challengeId: challenge.challengeId, nonce: challenge.nonce, deviceId: record.deviceId, audience: DEVICE_AUDIENCE });
+      const session = sessionAnswer.parse(await transport.call('action', 'sessions:open', { challengeId: challenge.challengeId, signature }));
+      if (generation !== this.generation) return null;
+      // Kept until a lifetime after it was asked for, on this computer's clock (the server's `expiresAt` is on its own).
+      const token = { token: session.token, expiresAt: issuedAt + CLOUD_LIMITS.sessionTtlSeconds * 1000, generation };
+      // A slow, older answer never replaces a fresher session.
+      if (this.token?.generation !== generation || token.expiresAt >= this.token.expiresAt) this.token = token;
+      this.authFailures = 0;
+      if (this.authIssue) { this.authIssue = ''; this.changed(); }
+      return session.token;
+    } catch (error) {
+      if (generation !== this.generation) return null;
+      const code = cloudErrorCode(error);
+      // Only a request signed with this device's key hears this (convex/sessions.ts), so it is about this device.
+      if (code === 'DEVICE_REVOKED') { void this.revoked(generation); return null; }
+      this.authFailures++;
+      this.authIssue = this.sessionProblem(error, code);
+      this.log('session.failed', { code: code ?? 'NETWORK' });
+      this.changed();
+      // Convex gives up on this token fetch; ask again later with a fresh setAuth (the same handler as always). A clock far off
+      // is retried slowly: the person was told, and "Check again" or coming back to Kiln retries at once (`reauthorize`).
+      const delay = code === 'CLOCK_SKEW' ? this.timing.maxRetryMs : Math.min(this.timing.maxRetryMs, this.timing.retryMs * 2 ** Math.min(this.authFailures - 1, 16));
+      if (this.authTimer) { clearTimeout(this.authTimer); this.timers.delete(this.authTimer); }
+      this.authTimer = this.later(delay, () => { this.authTimer = null; if (generation === this.generation && !this.authenticated) this.authorize(generation); });
+      return null;
+    }
+  }
+  /** What to tell the person when no session could be opened; nothing for a plain network failure while offline. */
+  private sessionProblem(error: unknown, code: string | null) {
+    if (code === 'CLOCK_SKEW') {
+      const data = clockSkewData.safeParse((error as { data?: unknown } | null)?.data);
+      return data.success ? clockMessage(this.now() - data.data.serverTime) : clockMessage(null);
+    }
+    if (code === 'INVALID_SIGNATURE') return 'Kiln Cloud didn’t accept this machine’s keys. If it was removed on the account site, sign out here and add it again.';
+    if (code === null && !this.online) return '';
+    return cloudErrorMessage(error);
+  }
+  /** Asks for a session again now, when the last attempt failed: "Check again", or (no more than every few seconds) coming back to Kiln. */
+  private reauthorize(force: boolean) {
+    if (!this.record || !this.transport || this.authenticated || !this.authFailures) return;
+    if (!force && this.now() - this.lastAuthAt < this.timing.retryMs) return;
+    this.authorize(this.generation);
+  }
+  private onWatchError(generation: number, error: Error) {
+    if (generation !== this.generation) return;
+    const code = cloudErrorCode(error);
+    if (code === 'DEVICE_REVOKED') { void this.revoked(generation); return; }
+    if (code === 'DEVICE_NOT_TRUSTED') { this.stopFleet(); return; }
+    if (code === 'UNAUTHENTICATED') return; // A session is on its way (fetchToken retries).
+    this.error = cloudErrorMessage(error); this.changed();
+  }
+  private async heartbeat(generation: number) {
+    const s = this.session();
+    if (!s || s.generation !== generation || !this.authenticated || !this.online || this.options.canReport?.('presence') === false) return;
+    try { await s.transport.mutation('devices:heartbeat', {}); } catch (error) { if (cloudErrorCode(error) === 'DEVICE_REVOKED') void this.revoked(generation); }
+  }
+
+  private onMe(generation: number, value: unknown) {
+    if (generation !== this.generation) return;
+    const parsed = meAnswer.safeParse(value), record = this.record!;
+    if (!parsed.success || parsed.data.deviceId !== record.deviceId || parsed.data.accountId !== record.accountId) { this.error = 'Kiln Cloud sent something this version of Kiln doesn’t understand.'; this.changed(); return; }
+    const me = this.me = parsed.data;
+    if (me.accountHint !== record.accountHint) { record.accountHint = me.accountHint; this.saveRecord(generation); }
+    if (me.status === 'pending') {
+      this.stopFleet(); this.keys.clear(); this.keysVersion++; this.admitter = null;
+      this.phase = 'pending'; this.error = ''; this.changed();
+      return;
+    }
+    void this.openKeys(generation, me).then(() => this.afterKeys(generation, me));
+  }
+  /** Opens every envelope a pinned device signed for this one (trust.ts `usableEnvelopes`), and refreshes what each key may do. */
+  private async openKeys(generation: number, me: Me) {
+    const record = this.record!;
+    const usable = usableEnvelopes(me, record.secrets.encryption.x, record);
+    // A key may encrypt when a pinned, unremoved device handed it over; one that only a removed device signed is for reading.
+    const encrypt = new Map<number, boolean>();
+    for (const e of usable) encrypt.set(e.keyGeneration, (encrypt.get(e.keyGeneration) ?? false) || e.encrypt);
+    for (const [keyGeneration, held] of this.keys) if (held.encrypt !== (encrypt.get(keyGeneration) ?? held.encrypt)) { held.encrypt = encrypt.get(keyGeneration)!; this.keysVersion++; }
+    for (const envelope of usable) {
+      const held = this.keys.get(envelope.keyGeneration);
+      if (held) continue;
+      try {
+        const key = await unwrapLibraryKey(envelope, record.secrets.encryption, { accountId: me.accountId, deviceId: me.deviceId, keyGeneration: envelope.keyGeneration });
+        if (generation !== this.generation) return;
+        this.keys.set(envelope.keyGeneration, { key, encrypt: encrypt.get(envelope.keyGeneration)! }); this.keysVersion++;
+        if (envelope.encrypt && envelope.keyGeneration > record.keyGeneration) { record.keyGeneration = envelope.keyGeneration; this.saveRecord(generation); }
+      } catch { this.log('envelope.unreadable', { keyGeneration: envelope.keyGeneration }); }
+    }
+  }
+  private afterKeys(generation: number, me: Me) {
+    if (generation !== this.generation || this.me !== me) return;
+    const record = this.record!, current = this.keys.get(me.keyGeneration);
+    // Only an account without a library gets one here. Once it has one, a library nobody holds the key to is locked: a new
+    // machine recovers it or starts a new one only when the person says so (lifecycle.ts), never by itself.
+    const founder = !me.rotationNeeded && me.keyGeneration === 0 && me.envelopes.length === 0;
+    if (founder) this.establish(generation, me);
+    else if (!current?.encrypt) {
+      // Trusted by a machine this one hasn't verified: the person confirms its fingerprint before this machine uses the key.
+      const candidate = admitterToConfirm(me, record.secrets.encryption.x, record, this.declined);
+      if (candidate) {
+        this.admitter = candidate; this.stopFleet();
+        if (this.phase !== 'confirm') { this.phase = 'confirm'; this.error = ''; }
+        this.changed();
+        return;
+      }
+    }
+    this.admitter = null;
+    if (this.phase !== 'connected') { this.phase = 'connected'; this.error = ''; }
+    if (!this.fleetStop) this.fleetStop = this.transport!.watch('devices:fleet', {}, v => this.onFleet(generation, v), e => this.onWatchError(generation, e));
+    if (me.rotationNeeded) this.rotate(generation);
+    this.syncSoon(0);
+    this.lifecycle.keysOpened();
+    this.changed();
+  }
+  private establish(generation: number, me: Me) { if (!this.busy.establish) this.track(this.establishKey(generation, me)); }
+  private rotate(generation: number) {
+    if (this.busy.rotate) { this.again.rotate = true; return; }
+    if (this.fleet && this.trustView) this.track(this.rotateKey(generation));
+  }
+  private track(work: Promise<void>) { const done = this.keyWork = work.finally(() => { if (this.keyWork === done) this.keyWork = null; }); }
+  /**
+   * The key this machine encrypts with, or null: the account's current generation, opened from a pinned device, never older than
+   * a generation this machine already saw (rollback), and newer than any generation a removed device may hold.
+   */
+  private encryptionKey() {
+    const fleet = this.fleet, record = this.record;
+    if (!fleet || !record || fleet.rotationNeeded || this.phase !== 'connected') return null;
+    const generation = fleet.keyGeneration;
+    if (generation < record.keyGeneration || generation < minimumEncryptGeneration(record)) return null;
+    if (this.me && this.me.keyGeneration !== generation) return null;
+    const held = this.keys.get(generation);
+    return held?.encrypt ? { generation, key: held.key } : null;
+  }
+  private async establishKey(generation: number, me: Me) {
+    const s = this.session(); if (!s) return;
+    this.busy.establish = true;
+    try {
+      const key = newLibraryKey(), keyGeneration = me.keyGeneration + 1, context = { accountId: me.accountId, deviceId: me.deviceId, encryptionKey: s.record.secrets.encryption.x, keyGeneration };
+      const envelope = await wrapLibraryKey(key, context), history = this.lifecycle.forEstablish(s, keyGeneration, key);
+      if (!this.alive(s)) return;
+      await s.transport.mutation('devices:establish', { keyGeneration, ...envelope, signature: signEnvelope(s.record.secrets.signing, envelope, { ...context, by: me.deviceId }), ...history.args });
+      if (!this.alive(s)) return;
+      this.keys.set(keyGeneration, { key, encrypt: true }); this.keysVersion++; history.commit();
+      if (keyGeneration > s.record.keyGeneration) { s.record.keyGeneration = keyGeneration; this.saveRecord(generation); }
+      this.log('library.established', { keyGeneration });
+    } catch (error) {
+      // Another trusted device holds the key: this one waits for an envelope instead.
+      if (this.alive(s) && cloudErrorCode(error) !== 'CONFLICT') { this.error = cloudErrorMessage(error); this.changed(); }
+    } finally { if (this.alive(s)) this.busy.establish = false; }
+  }
+  /** After a machine that held the key was removed: a new key for exactly the trusted machines this one accepts, by their pinned keys. */
+  private async rotateKey(generation: number) {
+    const s = this.session(), fleet = this.fleet!, view = this.trustView!;
+    if (!s) return;
+    this.busy.rotate = true;
+    try {
+      const trusted = fleet.devices.filter(d => d.status === 'trusted'), unverified = trusted.filter(d => !view.accepted.has(d.id));
+      if (unverified.length) { this.error = `${unverified.length === 1 ? 'A trusted machine' : `${unverified.length} trusted machines`} can’t be verified from here, so the library key wasn’t renewed. Verify ${unverified.length === 1 ? 'it' : 'them'} by fingerprint, or remove ${unverified.length === 1 ? 'it' : 'them'} on the account site.`; this.changed(); return; }
+      const key = newLibraryKey(), keyGeneration = fleet.keyGeneration + 1, envelopes = [];
+      for (const device of trusted) {
+        const pin = view.accepted.get(device.id)!, context = { accountId: s.record.accountId, deviceId: pin.deviceId, encryptionKey: pin.encryptionKey, keyGeneration };
+        const envelope = await wrapLibraryKey(key, context);
+        envelopes.push({ deviceId: device.id, ...envelope, signature: signEnvelope(s.record.secrets.signing, envelope, { ...context, by: s.record.deviceId }) });
+      }
+      const continuity = await this.lifecycle.forRotation(s, keyGeneration, key, [...view.accepted.values()].filter(p => trusted.some(d => d.id === p.deviceId) || p.deviceId === s.record.deviceId));
+      if (!this.alive(s)) return;
+      const result = z.object({ rotated: z.boolean(), keyGeneration: z.number() }).parse(await s.transport.mutation('devices:rotate', { keyGeneration, envelopes, ...continuity.args }));
+      if (result.rotated && this.alive(s)) {
+        this.keys.set(keyGeneration, { key, encrypt: true }); this.keysVersion++; continuity.commit();
+        if (keyGeneration > s.record.keyGeneration) { s.record.keyGeneration = keyGeneration; this.saveRecord(generation); }
+        if (this.error.includes('library key wasn’t renewed')) this.error = '';
+        this.log('library.rotated', { keyGeneration });
+      }
+    } catch (error) {
+      // CONFLICT: the trusted machines or the key changed meanwhile; the next fleet update says how, and the renewal runs again.
+      if (this.alive(s) && cloudErrorCode(error) !== 'CONFLICT') { this.error = cloudErrorMessage(error); this.changed(); }
+    } finally {
+      if (this.alive(s)) this.busy.rotate = false;
+      if (this.again.rotate && generation === this.generation) { this.again.rotate = false; if (this.needsRotation()) this.rotate(generation); }
+    }
+  }
+  /** The server asks for a renewal, or this machine saw a device it verified leave while the key it may know is still current. */
+  private needsRotation() {
+    const fleet = this.fleet, record = this.record;
+    return Boolean(fleet && record && fleet.keyGeneration > 0 && (fleet.rotationNeeded || minimumEncryptGeneration(record) > fleet.keyGeneration));
+  }
+
+  private onFleet(generation: number, value: unknown) {
+    if (generation !== this.generation) return;
+    const parsed = fleetAnswer.safeParse(value), record = this.record!;
+    if (!parsed.success || parsed.data.self !== record.deviceId) { this.error = 'Kiln Cloud sent something this version of Kiln doesn’t understand.'; this.changed(); return; }
+    const fleet = this.fleet = parsed.data;
+    // Rollback: a generation older than one this machine already opened.
+    if (fleet.keyGeneration < record.keyGeneration) { this.error = 'Kiln Cloud offered an older library key than this machine already has, so nothing is shared until that is resolved.'; this.changed(); return; }
+    const view = this.trustView = evaluateTrust(fleet, record);
+    let dirty = false;
+    for (const pin of view.newPins) if (!record.pins.some(p => samePin(p, pin))) { record.pins = [...record.pins.filter(p => p.deviceId !== pin.deviceId), pin].slice(-200); dirty = true; }
+    for (const gone of view.newlyRemoved) {
+      record.pins = record.pins.filter(p => p.signingKey !== gone.signingKey);
+      if (!record.removed.some(r => r.signingKey === gone.signingKey)) record.removed = [...record.removed, gone].slice(-200);
+      dirty = true;
+    }
+    if (dirty) {
+      this.saveRecord(generation);
+      // Keys from a device found removed may still be read, but never encrypted with again.
+      if (this.me) void this.openKeys(generation, this.me).then(() => { if (generation === this.generation) this.changed(); });
+    }
+    if ([...view.status.values()].includes('changed')) this.error = 'Kiln Cloud listed a machine with keys other than the ones verified here. It is not trusted; remove it on the account site if you don’t recognise it.';
+    else if (this.error.startsWith('Kiln Cloud listed a machine')) this.error = '';
+    for (const id of [...this.inventories.keys()]) if (!fleet.devices.some(d => d.id === id && d.inventory)) this.inventories.delete(id);
+    for (const device of fleet.devices) {
+      const held = this.inventories.get(device.id);
+      // Only newer generations are read: an older one offered later is a rollback and is ignored.
+      if (device.id !== record.deviceId && device.inventory && (!held || device.inventory.generation > held.generation)) void this.readInventory(generation, device.id);
+    }
+    for (const pin of view.needsVouch) void this.vouch(generation, pin);
+    void this.ensureProfile();
+    if (this.needsRotation()) this.rotate(generation);
+    this.lifecycle.fleetChanged();
+    const mine = fleet.devices.find(d => d.id === record.deviceId), settings = this.settings!;
+    if ((settings.sharing.enabled && (!mine?.inventory || settings.sharedKeyGeneration !== fleet.keyGeneration)) || settings.removalPending) this.syncSoon(0);
+    this.changed();
+  }
+  /** States, signed, that an accepted device is the person's, so devices admitted elsewhere can accept it too. */
+  private async vouch(generation: number, pin: Pin) {
+    const s = this.session(), id = `${pin.deviceId}.${pin.signingKey}`;
+    if (!s || s.generation !== generation || this.vouching.has(id) || this.phase !== 'connected') return;
+    this.vouching.add(id);
+    try {
+      const signature = signStatement(s.record.secrets.signing, 'device.vouch', { accountId: s.record.accountId, deviceId: pin.deviceId, signingKey: pin.signingKey, encryptionKey: pin.encryptionKey, by: s.record.deviceId });
+      await s.transport.mutation('devices:vouch', { deviceId: pin.deviceId, signature });
+    } catch (error) { this.log('vouch.failed', { code: cloudErrorCode(error) ?? 'NETWORK' }); }
+    finally { if (this.alive(s)) this.vouching.delete(id); }
+  }
+  /** Decrypts with the matching key, cached until the keys change. Null when there is no key or the payload doesn't check out. */
+  private decrypt<T>(cacheKey: string, schema: z.ZodType<T>, ciphertext: string, keyGeneration: number, aad: Uint8Array): T | null {
+    if (this.decryptedVersion !== this.keysVersion) { this.decrypted.clear(); this.decryptedVersion = this.keysVersion; }
+    if (this.decrypted.has(cacheKey)) return this.decrypted.get(cacheKey) as T | null;
+    const held = this.keys.get(keyGeneration);
+    let value: T | null = null;
+    if (held) try { value = schema.parse(JSON.parse(new TextDecoder().decode(decryptPayload(held.key, ciphertext, aad)))); } catch { value = null; }
+    this.decrypted.set(cacheKey, value);
+    return value;
+  }
+  private profileOf(device: Fleet['devices'][number]): DeviceProfile | null {
+    const p = device.profile; if (!p) return null;
+    return this.decrypt(`profile:${device.id}:${p.updatedAt}:${p.keyGeneration}:${p.ciphertext.slice(-24)}`, profileSchema, p.ciphertext, p.keyGeneration, payloadAad('profile', { accountId: this.record!.accountId, deviceId: device.id, keyGeneration: p.keyGeneration }));
+  }
+  private inventoryOf(deviceId: string): InventoryPayload | null {
+    const held = this.inventories.get(deviceId); if (!held) return null;
+    return this.decrypt(`inventory:${deviceId}:${held.generation}`, inventorySchema, held.data, held.keyGeneration, payloadAad('inventory', { accountId: this.record!.accountId, deviceId, keyGeneration: held.keyGeneration, generation: held.generation }));
+  }
+  private async readInventory(generation: number, deviceId: string) {
+    const s = this.session();
+    if (!s || s.generation !== generation || this.reading.has(deviceId)) return;
+    this.reading.add(deviceId);
+    const previous = this.inventories.get(deviceId)?.generation;
+    try {
+      const answer = inventoryAnswer.parse(await s.transport.query('inventories:read', { deviceId }));
+      if (!this.alive(s)) return;
+      if (!answer) { this.inventories.delete(deviceId); return; }
+      if (answer.deviceId !== deviceId) return;
+      const held = this.inventories.get(deviceId);
+      if (!held || answer.generation > held.generation) this.inventories.set(deviceId, { generation: answer.generation, keyGeneration: answer.keyGeneration, data: answer.data });
+    } catch (error) { this.log('inventory.unreadable', { code: cloudErrorCode(error) ?? 'INVALID' }); }
+    finally {
+      if (this.alive(s)) {
+        this.reading.delete(deviceId);
+        this.changed();
+        // A newer generation may have arrived while this one was being read.
+        const meta = this.fleet?.devices.find(d => d.id === deviceId)?.inventory, held = this.inventories.get(deviceId);
+        if (meta && held && held.generation !== previous && meta.generation > held.generation) void this.readInventory(generation, deviceId);
+      }
+    }
+  }
+  /** Keeps this machine's encrypted label, platform and version current under the current key. Never before that key is verified. */
+  private async ensureProfile() {
+    const s = this.session(), fleet = this.fleet, key = this.encryptionKey();
+    if (!s || !fleet || !key || this.options.canReport?.('presence') === false) return;
+    if (this.busy.profile) { this.again.profile = true; return; }
+    const settings = this.settings!, mine = fleet.devices.find(d => d.id === s.record.deviceId);
+    const current = mine?.profile?.keyGeneration === key.generation ? this.profileOf(mine) : null;
+    if (current?.name === settings.name && current.appVersion === this.options.appVersion && current.platform === this.options.platform) return;
+    this.busy.profile = true;
+    try {
+      const profile: DeviceProfile = { schemaVersion: 1, name: settings.name, platform: this.options.platform, appVersion: this.options.appVersion };
+      const ciphertext = encryptPayload(key.key, utf8(JSON.stringify(profile)), payloadAad('profile', { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation }));
+      await s.transport.mutation('devices:setProfile', { ciphertext, keyGeneration: key.generation });
+    } catch (error) { if (cloudErrorCode(error) !== 'CONFLICT') this.log('profile.failed', { code: cloudErrorCode(error) ?? 'NETWORK' }); }
+    finally {
+      if (this.alive(s)) this.busy.profile = false;
+      if (this.again.profile && this.alive(s)) { this.again.profile = false; void this.ensureProfile(); }
+    }
+  }
+  private stopFleet() { if (this.fleetStop) this.unsubscribe(this.fleetStop); this.fleetStop = null; this.fleet = null; this.trustView = null; this.inventories.clear(); this.decrypted.clear(); }
+
+  // -------------------------------------------------------------------------------------------------------------------------
+  // Actions from the Machines view
+
+  /** Trusts a machine that waits, after the person compared its fingerprint (derived here from its keys) on both screens. */
+  async trust(input: { deviceId: string }) {
+    this.requirePhase(['connected']);
+    const { deviceId } = z.object({ deviceId: z.string().min(1).max(64) }).parse(input);
+    const s = this.session();
+    await this.keyWork;
+    if (!s || !this.alive(s)) this.stale();
+    const listed = this.fleet?.devices.find(d => d.id === deviceId);
+    if (!listed || listed.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to be trusted any more.');
+    const target = pinOf(listed), keyId = fingerprintOf(target);
+    // The server's own fingerprint must agree with its keys; otherwise the account site would show a different machine.
+    if (listed.keyId !== keyId || this.trustView?.status.get(deviceId) !== 'pending') throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Nothing was trusted; remove it on the account site.');
+    if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key is being renewed. Try again in a moment.');
+    if (!await this.options.confirmTrust({ kind: 'admit', keyId, addedAt: listed.createdAt, selfKeyId: this.selfKeyId() })) return this.state();
+    // While the person was looking: the session, the machine and the key must all be as they were.
+    const now = this.fleet?.devices.find(d => d.id === deviceId), key = this.encryptionKey();
+    if (!this.alive(s) || !now || now.status !== 'pending' || !samePin(pinOf(now), target)) throw new CloudError('CLOUD_STATE', 'Kiln Cloud changed while you were checking. Nothing was trusted; try again.');
+    if (!key) throw new CloudError('CLOUD_STATE', 'The library key was renewed while you were checking. Try again.');
+    const context = { accountId: s.record.accountId, deviceId: target.deviceId, encryptionKey: target.encryptionKey, keyGeneration: key.generation };
+    const envelope = await wrapLibraryKey(key.key, context);
+    const signature = signEnvelope(s.record.secrets.signing, envelope, { ...context, by: s.record.deviceId });
+    const admission = signStatement(s.record.secrets.signing, 'device.admit', { accountId: s.record.accountId, deviceId: target.deviceId, signingKey: target.signingKey, encryptionKey: target.encryptionKey, keyGeneration: key.generation, envelope: envelopeDigest(envelope), by: s.record.deviceId });
+    if (!this.alive(s)) this.stale();
+    try { await s.transport.mutation('devices:admit', { deviceId: target.deviceId, keyGeneration: key.generation, ...envelope, signature, admission }); }
+    catch (error) { throw new CloudError(cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', cloudErrorMessage(error)); }
+    if (!this.alive(s)) return this.state();
+    this.pin(s, target);
+    this.log('device.trusted');
+    return this.state();
+  }
+  /**
+   * Confirms a machine by fingerprint: the one that trusted this machine (state `confirm`), or a trusted machine nothing verified
+   * here leads to (`unverified`). Only then does this machine use a key from it, or include it when renewing the key.
+   */
+  async verify(input: { deviceId: string }) {
+    this.requirePhase(['confirm', 'connected']);
+    const { deviceId } = z.object({ deviceId: z.string().min(1).max(64) }).parse(input);
+    const s = this.session(); if (!s) this.stale();
+    let candidate: Pin, kind: TrustCheck['kind'], addedAt = 0;
+    if (this.phase === 'confirm') {
+      if (!this.admitter || this.admitter.deviceId !== deviceId) throw new CloudError('CLOUD_STATE', 'That machine no longer needs confirming.');
+      candidate = this.admitter; kind = 'admitter';
+    } else {
+      const listed = this.fleet?.devices.find(d => d.id === deviceId);
+      if (!listed || listed.status !== 'trusted' || this.trustView?.status.get(deviceId) !== 'unverified') throw new CloudError('CLOUD_STATE', 'That machine doesn’t need verifying.');
+      if (listed.keyId !== fingerprintOf(pinOf(listed))) throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Remove it on the account site.');
+      candidate = pinOf(listed); kind = 'verify'; addedAt = listed.createdAt;
+    }
+    const confirmed = await this.options.confirmTrust({ kind, keyId: fingerprintOf(candidate), addedAt, selfKeyId: this.selfKeyId() });
+    if (!this.alive(s!)) this.stale();
+    if (!confirmed) {
+      if (kind === 'admitter') { this.declined.add(candidate.signingKey); this.error = 'Not confirmed, so this machine doesn’t use the library key from it. If you don’t recognise that machine, remove it on the account site.'; this.changed(); }
+      return this.state();
+    }
+    if (kind === 'admitter' && (this.phase !== 'confirm' || !this.admitter || !samePin(this.admitter, candidate))) this.stale();
+    this.pin(s!, candidate);
+    this.error = '';
+    this.log(kind === 'admitter' ? 'admitter.confirmed' : 'device.verified');
+    if (this.me) { const me = this.me, generation = s!.generation; await this.openKeys(generation, me); this.afterKeys(generation, me); }
+    if (this.fleet) this.onFleet(s!.generation, this.fleet);
+    return this.state();
+  }
+  // -------------------------------------------------------------------------------------------------------------------------
+  // Recovery (lifecycle.ts, docs/KILN_CLOUD_RECOVERY.md)
+
+  /** Makes a new recovery key: the person saves its file (native dialog), then Kiln Cloud gets its public half. Trusted machines only. */
+  async makeRecoveryKey() { await this.lifecycle.makeRecoveryKey(); return this.state(); }
+  /** A waiting machine in a locked account: opens the account site, where the person allows it to recover or start over. */
+  async allowRecovery(input: { purpose: 'recover' | 'reset' }) {
+    const { purpose } = z.object({ purpose: z.enum(['recover', 'reset']) }).parse(input);
+    await this.lifecycle.allow(purpose); return this.state();
+  }
+  /** Recovers the locked library with a recovery file the person picks (native dialog), under the permission they gave. */
+  async recover() { await this.lifecycle.recover(); return this.state(); }
+  /** Starts a new library in a locked account, after the permission and a last native warning. */
+  async startFresh() { await this.lifecycle.startFresh(); return this.state(); }
+  /** The current and older library keys and who may have signed under them, for main-process code only (lifecycle.ts `LibraryAccess`). */
+  libraryAccess(): LibraryAccess | null { return this.lifecycle.libraryAccess(); }
+
+  private pin(s: Session, pin: Pin) {
+    const record = s.record;
+    record.pins = [...record.pins.filter(p => p.deviceId !== pin.deviceId), pin].slice(-200);
+    record.removed = record.removed.filter(r => r.signingKey !== pin.signingKey);
+    this.saveRecord(s.generation);
+  }
+  async rename(input: { name: string }) {
+    this.requirePhase(['connected', 'pending', 'confirm', 'connecting']);
+    this.settings!.name = nameSchema.parse(input.name); this.writeSettings();
+    await this.ensureProfile(); this.changed();
+    return this.state();
+  }
+  /**
+   * Turns sharing on, or changes what is shared, for the library in use: the chosen locations and skills, from the preview the
+   * person saw (`token`, see `Offer`). The choice is bound to that library, so choosing another library later pauses sharing
+   * instead of sending it. Refused (PREVIEW_STALE, nothing changed) when the preview is unknown, spent or replaced, was for
+   * another session or library, or doesn't list a location or skill the choice names; and (CLOUD_STATE) when sharing was
+   * stopped or the session ended while this machine's library was read. Off: see `stopSharing`.
+   */
+  async share(input: unknown) {
+    const value = sharingSchema.parse(input);
+    if (!value.enabled) return this.stopSharing();
+    this.requirePhase(['connected']);
+    const s = this.session(); if (!s) this.stale();
+    if (!value.locations.length) throw new CloudError('INVALID_INPUT', 'Choose at least one location to share.');
+    if (!value.skills.length && !value.later) throw new CloudError('INVALID_INPUT', 'Choose at least one skill to share.');
+    const offer = this.offer;
+    if (!offer || !value.token || value.token !== offer.token) throw stalePreview('This list isn’t the latest one shown.');
+    if (offer.generation !== s!.generation || offer.accountId !== s!.record.accountId || offer.libraryEpoch !== this.libraryEpoch) { this.offer = null; throw stalePreview(); }
+    const { visible, chosen } = resolveChoice(offer, value);
+    const epoch = this.shareEpoch;
+    // The library this machine uses now, read fresh: the choice applies only if it is still the one the preview showed.
+    const local = await this.readLocal();
+    if (!this.alive(s!) || this.phase !== 'connected') this.stale();
+    if (offer.libraryEpoch !== this.libraryEpoch || local.scope !== offer.scope || local.library !== offer.library) { if (this.offer === offer) this.offer = null; throw stalePreview('This machine now uses another library.'); }
+    if (epoch !== this.shareEpoch) throw new CloudError('CLOUD_STATE', 'Sharing changed while this machine’s skills were read, so this choice wasn’t saved. Open Share again to choose.');
+    if (this.offer !== offer) throw stalePreview('This list isn’t the latest one shown.');
+    this.offer = null;
+    if (value.locations.some(l => !local.locations.includes(l)) || listedCopies(visible) !== listedCopies(local.copies.filter(c => value.locations.includes(c.location)))) throw stalePreview();
+    const settings = this.settings!, previous = settings.sharing;
+    // Every unselected visible item is excluded, even if an older caller omitted it. Keep exclusions for absent items
+    // across edits so that reinstalling or renaming one never turns "later" into permission to share it.
+    const excludedItems = new Set(sameLibrary(previous, local) ? previous.excludedItems : []);
+    const labels = new Map(visible.map(c => [c.item, c.name]));
+    for (const { item } of offer.copies) if (!labels.has(item)) excludedItems.add(itemKey(offer.scope, item));
+    const skills: string[] = [], excluded: string[] = [], items: string[] = [];
+    for (const [item, name] of labels) {
+      const key = itemKey(offer.scope, item);
+      if (chosen.has(item)) { items.push(key); skills.push(name); excludedItems.delete(key); }
+      else { excludedItems.add(key); excluded.push(name); }
+    }
+    settings.sharing = { enabled: true, scope: offer.scope, library: offer.library, locations: [...new Set(value.locations)], skills, excluded, items, excludedItems: [...excludedItems], later: value.later, sharedAt: previous.sharedAt };
+    // Anything already on its way under the previous choice stops before its next step.
+    this.shareEpoch++;
+    this.writeSettings(); this.changed();
+    let outcome: SyncOutcome;
+    try { outcome = await this.sync(true); }
+    catch (error) {
+      // The choice is saved; its upload is tried again, and the status says "waiting" until it is done.
+      if (this.alive(s!) && !waitsForAccess(error)) this.syncSoon(this.timing.syncRetryMs);
+      const message = error instanceof CloudError ? error.message : cloudErrorMessage(error);
+      throw new CloudError(error instanceof CloudError ? error.code : cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', `Sharing is on, but this machine’s skills couldn’t be shared yet: ${message}`);
+    }
+    this.log('sharing.changed', { enabled: true, outcome });
+    return this.state();
+  }
+  /**
+   * Stops sharing: needs no preview, works offline and before a session opens. Whatever Kiln Cloud may hold of this machine is
+   * deleted, an upload still on its way included (removal is idempotent), now or, when Kiln Cloud can't be reached, as soon as
+   * it can (`removalPending`); the answer says which. A choice still being saved when this happens is refused.
+   */
+  private async stopSharing() {
+    this.requirePhase(['connected', 'connecting', 'pending', 'confirm']);
+    const settings = this.settings!;
+    settings.sharing = { ...settings.sharing, enabled: false };
+    settings.removalPending = true; settings.sharedDigest = ''; settings.sharedKeyGeneration = 0; settings.sharedChoice = '';
+    this.shareEpoch++; this.offer = null;
+    this.writeSettings(); this.changed();
+    let outcome: SyncOutcome;
+    try { outcome = await this.sync(false); }
+    catch { if (this.settings === settings) this.syncSoon(this.timing.syncRetryMs); return this.state(); }
+    this.log('sharing.changed', { enabled: false, outcome });
+    return this.state();
+  }
+  /** A new access decision permits reporting again. No polling or repeated attempts on a billing refusal. */
+  reportingResumed() {
+    if (this.phase !== 'connected') return;
+    void this.heartbeat(this.generation);
+    void this.ensureProfile();
+    this.syncSoon(0);
+  }
+  /** Something on this machine may have changed (an install, a focus after editing files): re-read, and share again if sharing. */
+  localChanged() {
+    if (!['connected', 'connecting', 'pending', 'confirm'].includes(this.phase)) return;
+    // Coming back to Kiln after fixing the clock: ask for a session at once instead of at the next slow retry.
+    this.reauthorize(false);
+    this.syncSoon(this.timing.publishDelayMs);
+  }
+  /**
+   * This machine now uses another library. Whatever was being shared from the previous one stops, an open preview no longer
+   * counts, and if the sharing choice was made for another library, sharing pauses and what Kiln Cloud holds from the previous
+   * library is deleted.
+   */
+  libraryChanged() {
+    this.shareEpoch++; this.libraryEpoch++; this.offer = null;
+    this.local = null; this.localSeq++;
+    if (!['connected', 'connecting', 'pending', 'confirm'].includes(this.phase)) return;
+    this.changed();
+    this.syncSoon(0);
+  }
+  /**
+   * For guest share links (packages/cloud/sharing.ts, apps/desktop/sharing.ts): this machine's live connection and a way to get its
+   * current device session, while it is connected as a member of its account. Nothing else: no keys, no library, no records. Kiln
+   * Cloud decides per call whether this device may make, list or revoke links. Null when not connected.
+   */
+  ownerSession(): CloudOrigins & { transport: CloudTransport; token: () => Promise<string | null>; accountId: string; deviceId: string; accountHint: string; session: number } | null {
+    if (this.phase !== 'connected' || !this.active || !this.record) return null;
+    const generation = this.generation;
+    // Who and which session this is, so a caller can bind what it keeps (sharing consent, links) to exactly this connection.
+    return {
+      transport: this.active.transport, ...this.config,
+      token: async () => {
+        const token = await this.fetchToken(generation, false);
+        return generation === this.generation && this.phase === 'connected' ? token : null;
+      },
+      accountId: this.record.accountId, deviceId: this.record.deviceId, accountHint: this.record.accountHint, session: generation,
+    };
+  }
+  /**
+   * For remote requests (packages/cloud/remote.ts), main process only: this machine's identity with its private keys, the machines
+   * it verified and its connection, while it is a member of its account (connected, or connecting again: switching remote requests
+   * off and revoking permissions work offline). Null otherwise.
+   */
+  remoteAccess(): RemoteAccess | null {
+    const s = this.session();
+    if ((this.phase !== 'connected' && this.phase !== 'connecting') || !s) return null;
+    const record = s.record, live = () => this.alive(s) && (this.phase === 'connected' || this.phase === 'connecting');
+    return {
+      session: s.generation, ...this.config, transport: s.transport,
+      device: {
+        accountId: record.accountId, deviceId: record.deviceId, keyId: this.selfKeyId(),
+        get signing() { if (!live()) throw new CloudError('CLOUD_STATE', 'This Kiln Cloud session has ended.'); return record.secrets.signing; },
+        get encryption() { if (!live()) throw new CloudError('CLOUD_STATE', 'This Kiln Cloud session has ended.'); return record.secrets.encryption; },
+      },
+      pins: () => live() ? record.pins : [],
+      online: () => live() && this.phase === 'connected' && this.online && this.authenticated,
+      alive: live,
+    };
+  }
+  /** Another machine's shared inventory as this one last read it, with its generation; `stale` while a newer one is listed. */
+  machineInventory(deviceId: string): { generation: number; inventory: InventoryPayload; stale: boolean } | null {
+    if (this.phase !== 'connected' || !this.record || deviceId === this.record.deviceId) return null;
+    const held = this.inventories.get(deviceId), inventory = held ? this.inventoryOf(deviceId) : null;
+    if (!held || !inventory) return null;
+    const meta = this.fleet?.devices.find(d => d.id === deviceId)?.inventory;
+    return { generation: held.generation, inventory, stale: !meta || meta.generation > held.generation };
+  }
+  /** The receiving desktop binds its foreground confirmation to the sharing choice that was visible then. */
+  remoteSharingEpoch() { return this.shareEpoch; }
+  /**
+   * Shares this machine's inventory again now, under the person's own sharing choice (a remote refresh request the person
+   * confirmed). The new generation, or null when nothing was shared (sharing off or paused, offline, another session).
+   */
+  async shareNow(request?: { valid(): boolean; authorize(): Promise<void> }): Promise<number | null> {
+    if (this.phase !== 'connected') return null;
+    const generation = this.generation, epoch = this.shareEpoch;
+    const valid = () => generation === this.generation && epoch === this.shareEpoch && this.phase === 'connected'
+      && this.online && this.authenticated && !!this.settings?.sharing.enabled && !this.settings.removalPending && (!request || request.valid());
+    // A confirmed refresh must never force an unrelated queued sync, clear an inventory or follow a change of sharing scope.
+    const run = this.chain.catch(() => {}).then(async () => {
+      if (!valid()) return null;
+      const outcome = await this.syncOnce(true, { valid, authorize: request?.authorize });
+      return outcome === 'shared' && valid() ? this.settings?.inventoryGeneration ?? null : null;
+    });
+    this.chain = run;
+    return run;
+  }
+  async refresh() {
+    this.requirePhase(['connected', 'pending', 'confirm', 'connecting']);
+    this.reauthorize(true);
+    const generation = this.generation;
+    await this.readLocal();
+    if (generation !== this.generation) return this.state();
+    await this.sync(false).catch(() => {});
+    if (generation !== this.generation || !this.record) return this.state();
+    for (const device of this.fleet?.devices ?? []) if (device.id !== this.record.deviceId && device.inventory) void this.readInventory(generation, device.id);
+    return this.state();
+  }
+  private syncSoon(ms: number) {
+    if (this.syncTimer) { clearTimeout(this.syncTimer); this.timers.delete(this.syncTimer); }
+    const generation = this.generation;
+    this.syncTimer = this.later(ms, () => {
+      this.syncTimer = null;
+      if (generation !== this.generation) return;
+      void this.readLocal().catch(() => {}).then(() => generation === this.generation ? this.sync(false) : undefined).catch(error => {
+        if (generation !== this.generation) return;
+        this.error = error instanceof CloudError ? error.message : cloudErrorMessage(error); this.changed();
+        if (!waitsForAccess(error)) this.syncSoon(this.timing.syncRetryMs);
+      });
+    });
+  }
+  /** Reads this machine's inventory from the worker. Only the newest read becomes what the Machines view shows. */
+  private async readLocal() {
+    const seq = ++this.localSeq, generation = this.generation;
+    const local = localInventorySchema.parse(await this.options.localInventory());
+    if (seq === this.localSeq && generation === this.generation) { this.local = local; this.changed(); }
+    return local;
+  }
+  /** Runs one sharing step at a time: a step asked for while one waits joins it. */
+  private sync(force: boolean): Promise<SyncOutcome> {
+    if (this.queued) { this.queuedForce ||= force; return this.queued; }
+    const generation = this.generation;
+    const run: Promise<SyncOutcome> = this.chain.catch(() => {}).then(() => {
+      if (generation !== this.generation) return 'stopped';
+      if (this.queued === run) this.queued = null;
+      const f = this.queuedForce || force; this.queuedForce = false;
+      return this.syncOnce(f);
+    });
+    this.queued = run; this.chain = run;
+    return run;
+  }
+  /**
+   * Brings Kiln Cloud in line with the sharing choice: deletes what must go (sharing off, or the choice was made for another
+   * library), then encrypts and uploads what this machine shares, unless it is unchanged since it was last shared under the same
+   * key. Every step checks that its session and sharing choice are still current; a step that isn't stops without sending.
+   */
+  private async syncOnce(force: boolean, remote?: { valid(): boolean; authorize?: () => Promise<void> }): Promise<SyncOutcome> {
+    const s = this.session(), settings = this.settings;
+    if (!s || !settings) return 'off';
+    const epoch = this.shareEpoch, live = () => this.alive(s) && epoch === this.shareEpoch && (!remote || remote.valid());
+    try {
+      let local: LocalInventory | null = null;
+      const sharing = settings.sharing;
+      if (sharing.enabled && sharing.scope !== null) {
+        local = await this.readLocal();
+        if (!live()) return 'stopped';
+        if (remote && !sameLibrary(sharing, local)) return 'stopped';
+        // Joining the account library on an empty machine assigns its first identity. There are no item choices
+        // to transfer. Pin that identity before reporting additions under the explicit future-skills opt-in.
+        if (sharing.scope === local.scope && !sharing.library && local.library && sharing.later && !sharing.items.length
+          && !sharing.excludedItems.length && !local.copies.length && !local.skills.length) {
+          sharing.library = local.library;
+          this.writeSettings(); this.changed();
+        }
+        // Chosen for another library: nothing from this one is sent, and what the previous one shared is deleted.
+        if (!sameLibrary(sharing, local) && (sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === s.record.deviceId)?.inventory)) { settings.removalPending = true; settings.sharedDigest = ''; settings.sharedChoice = ''; this.writeSettings(); this.changed(); }
+      }
+      if (settings.removalPending) {
+        if (!this.authenticated || !this.online) return 'waiting';
+        await s.transport.mutation('inventories:remove', {});
+        if (!this.alive(s)) return 'stopped';
+        settings.removalPending = false; settings.sharing.sharedAt = null; settings.sharedDigest = ''; settings.sharedKeyGeneration = 0; settings.sharedChoice = '';
+        this.writeSettings(); this.changed();
+        this.log('inventory.removed');
+        if (!live()) return 'stopped';
+      }
+      if (!settings.sharing.enabled) return 'off';
+      if (!local || !sameLibrary(settings.sharing, local)) return 'paused';
+      if (this.options.canReport?.('inventory') === false) return 'waiting';
+      const facts = local.library ? this.options.requestFacts?.() : null;
+      const scope = reportScope(settings.sharing, local, facts);
+      if (!scope) return 'paused';
+      const fleet = this.fleet, key = this.encryptionKey();
+      if (!fleet || !key || !this.authenticated || !this.online) return 'waiting';
+      const payload = buildInventory(local, scope, this.now());
+      // Restrict the remote report by item before handing the name-based facts helper any library rows. A namesake
+      // that isn't installed, or that was left out, can never contribute a revision, an ID or an install preference.
+      if (facts && payload.library) {
+        const skills = local.skills.filter(skill => sharedUnder(scope, skill));
+        const requests = requestFacts(payload, { skills }, { locations: scope.locations, skills: skills.map(s => s.name), excluded: [], later: false }, facts);
+        if (requests) payload.requests = requests;
+      }
+      const digest = sha256Hex(canonical({ ...payload, reportedAt: 0 } as unknown as CanonicalValue)), choice = choiceDigest(settings.sharing);
+      const mine = fleet.devices.find(d => d.id === s.record.deviceId);
+      if (!force && digest === settings.sharedDigest && settings.sharedKeyGeneration === key.generation && mine?.inventory) {
+        // What Kiln Cloud has is exactly what this choice shares, so it counts as shared under it.
+        if (settings.sharedChoice !== choice) { settings.sharedChoice = choice; this.writeSettings(); this.changed(); }
+        return 'unchanged';
+      }
+      if (remote?.authorize) await remote.authorize();
+      if (!live()) return 'stopped';
+      const inventoryGeneration = Math.max(this.now(), settings.inventoryGeneration + 1, (mine?.inventory?.generation ?? 0) + 1);
+      settings.inventoryGeneration = inventoryGeneration; this.writeSettings();
+      const data = encryptPayload(key.key, utf8(JSON.stringify(payload)), payloadAad('inventory', { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation, generation: inventoryGeneration }));
+      if (data.length > CLOUD_LIMITS.inventoryChars) throw new CloudError('INVENTORY_TOO_LARGE', 'There are too many skills in these locations to share. Leave some out.');
+      const chunks: string[] = [];
+      for (let i = 0; i < data.length; i += CLOUD_LIMITS.chunkChars) chunks.push(data.slice(i, i + CLOUD_LIMITS.chunkChars));
+      if (!live()) return 'stopped';
+      const { inventoryId } = beginAnswer.parse(await s.transport.mutation('inventories:begin', { generation: inventoryGeneration, keyGeneration: key.generation, chunks: chunks.length, size: data.length, digest: sha256Hex(data) }));
+      for (const [index, chunk] of chunks.entries()) {
+        if (!live()) return 'stopped';
+        await s.transport.mutation('inventories:put', { inventoryId, index, data: chunk });
+      }
+      if (!live()) return 'stopped';
+      if (remote?.authorize) await remote.authorize();
+      if (!live()) return 'stopped';
+      await s.transport.mutation('inventories:complete', { inventoryId });
+      if (!this.alive(s)) return 'stopped';
+      settings.sharedKeyGeneration = key.generation; settings.sharing.sharedAt = this.now();
+      // The choice changed (or sharing stopped) while this was completing: Kiln Cloud has an inventory, but not the current
+      // choice's, so it isn't "shared" and the next step uploads (or deletes) again.
+      const current = epoch === this.shareEpoch;
+      settings.sharedDigest = current ? digest : ''; settings.sharedChoice = current ? choice : '';
+      this.writeSettings();
+      if (this.error && !this.error.startsWith('Kiln Cloud listed a machine')) this.error = '';
+      this.changed();
+      this.log('inventory.shared', { skills: payload.skills.length, chunks: chunks.length });
+      return current ? 'shared' : 'stopped';
+    } catch (error) {
+      if (!this.alive(s)) return 'stopped';
+      const code = error instanceof CloudError ? error.code : cloudErrorCode(error);
+      if (code === 'DEVICE_REVOKED') { void this.revoked(s.generation); return 'stopped'; }
+      // The key changed under the upload: the next fleet update shares again under the new one.
+      if (code === 'CONFLICT') return 'waiting';
+      throw error;
+    }
+  }
+
+  /** Local authority ends synchronously. Only the detached, already authenticated connection may retire
+   * the old device. Its answer never removes anything locally or acts on a newer enrollment. */
+  async signOut() {
+    this.requirePhase(['connected', 'pending', 'confirm', 'connecting', 'enrolling', 'unavailable', 'recovery']);
+    if (this.phase === 'enrolling') return this.cancelEnrollment();
+    const retire = this.authenticated && !!this.active;
+    const fingerprint = this.record ? ` (${this.selfKeyId()})` : '';
+    const unconfirmed = `Signed out here. Removal wasn’t confirmed. If this machine${fingerprint} is still listed, remove it on the account site.`;
+    const transport = this.end(retire ? 'Signed out here. Asking Kiln Cloud to remove this machine…' : unconfirmed);
+    const generation = this.generation;
+    if (transport && retire) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let removed = false;
+      try {
+        const answer = await Promise.race([transport.mutation('devices:retire', {}), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 10_000); timer.unref?.(); })]);
+        removed = z.object({ ok: z.literal(true) }).safeParse(answer).success;
+      } catch (error) { removed = cloudErrorCode(error) === 'DEVICE_REVOKED'; }
+      finally { clearTimeout(timer); }
+      if (generation === this.generation && this.phase === 'signedOut') {
+        this.notice = removed ? 'Signed out here and removed from your Kiln Cloud account.' : unconfirmed;
+        this.notifyExit();
+      }
+    }
+    await this.closeDetached(transport);
+    this.log('signed.out');
+    return this.state();
+  }
+  private async revoked(generation: number) {
+    if (generation !== this.generation || !this.active) return;
+    const transport = this.end('This machine was removed from your Kiln Cloud account. Your local library and installed skills are unchanged.');
+    await this.closeDetached(transport);
+    this.log('device.revoked');
+  }
+  /** End before doing any I/O. Notify the desktop immediately so that queued worker writes, preference
+   * applies, sharing and remote permissions are invalidated even when both file removals fail. */
+  private end(notice: string) {
+    this.leaving = true;
+    try {
+      const transport = this.detach();
+      this.notice = notice;
+      this.notifyExit();
+      this.cleanup!.begin();
+      if (this.cleanup!.token) this.notifyExit();
+      return transport;
+    } finally { this.leaving = false; }
+  }
+  private notifyExit() {
+    try { this.changed(); } catch { this.log('exit.notifyFailed'); }
+  }
+  retryCleanup(token: string) {
+    this.requirePhase(['signedOut']);
+    if (this.leaving || !token || this.cleanup?.token !== token) this.stale();
+    this.cleanup!.retry();
+    this.notifyExit();
+    return this.state();
+  }
+  /** Used also on quit, which must not forget stored choices or retire the device. */
+  private detach() {
+    this.generation++; this.shareEpoch++;
+    const transport = this.transport; this.transport = null; this.active = null;
+    this.phase = this.vault ? 'signedOut' : 'unconfigured'; this.error = ''; this.reason = '';
+    this.record = null; this.settings = null; this.me = null; this.token = null; this.enrollment = null; this.admitter = null; this.stored = false; this.offer = null;
+    this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
+    this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
+    this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };
+    this.keyWork = null; this.reading.clear(); this.vouching.clear();
+    this.chain = Promise.resolve(); this.queued = null; this.queuedForce = false;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear(); this.syncTimer = null;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    this.stopFleet();
+    for (const stop of this.stops.splice(0)) this.unsubscribe(stop);
+    return transport;
+  }
+  private unsubscribe(stop: () => void) {
+    try { stop(); } catch { this.log('unsubscribe.failed'); }
+  }
+  private async closeDetached(transport: CloudTransport | null) {
+    try { await transport?.close(); } catch { this.log('close.failed'); }
+  }
+  private async closeTransport() { const transport = this.transport; this.transport = null; await this.closeDetached(transport); }
+  dismissNotice() { if (!this.cleanup?.token) this.notice = ''; this.changed(); return this.state(); }
+  async close() { await this.closeDetached(this.detach()); }
+
+  // -------------------------------------------------------------------------------------------------------------------------
+  // Stored state
+
+  /** Writes the device record, only for the session it belongs to: a late answer never resurrects a signed-out device's keys. */
+  private saveRecord(generation: number) {
+    if (generation !== this.generation || !this.record) return;
+    try { this.vault!.save(this.record); } catch (error) { this.log('vault.saveFailed', { message: error instanceof Error ? error.name : 'error' }); }
+  }
+  /** A leftover settings file must never grant a later enrollment permission to report. */
+  private settingsOwner() { return sha256Hex(`kiln-settings/1\n${this.record!.deviceId}\n${this.record!.secrets.signing.x}`); }
+  private readSettings(): Settings | null {
+    try {
+      const value = JSON.parse(fs.readFileSync(this.vault!.settingsFile, 'utf8'));
+      if (value.enrollment !== undefined && value.enrollment !== this.settingsOwner()) return null;
+      return parseSettings(value);
+    } catch { return null; }
+  }
+  private writeSettings() {
+    if (!this.settings || !this.record) return;
+    try {
+      fs.mkdirSync(this.options.folder, { recursive: true, mode: 0o700 });
+      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, enrollment: this.settingsOwner() }, null, 2));
+    } catch { throw new CloudError('CLOUD_SETTINGS', 'Kiln couldn’t save this machine’s Cloud settings. Check file permissions and try again.'); }
+  }
+}

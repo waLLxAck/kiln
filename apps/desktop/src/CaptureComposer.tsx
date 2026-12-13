@@ -12,6 +12,7 @@ import { ContextMenu, KindIcon, Lightbox, providerName } from './components';
 import type { Item, Provider, RunProviderId } from '../../../packages/protocol/schema';
 import { elapsed } from './StatusBar';
 import './capture.css';
+import { findShareLink } from '../../../packages/protocol/share-link';
 
 /** Something to put in the composer from outside it: a paste or drop on the window, or the Capture button (nothing to add, just open). */
 export type CaptureSeed = { text?: string; files?: File[] };
@@ -38,7 +39,7 @@ const detect = (text: string, files: File[]): Detected => files.length ? 'files'
 const detectedLabel: Record<Detected, string> = { empty: '', video: 'YouTube video', repo: 'GitHub repository', link: 'Web page', text: 'Text', files: 'Files' };
 const detectedIcon: Record<Detected, ReactNode> = { empty: <Plus size={16} />, video: <Clapperboard size={16} />, repo: <Github size={16} />, link: <Globe size={16} />, text: <Type size={16} />, files: <Paperclip size={16} /> };
 
-type Props = { request?: CaptureRequest; provider: RunProviderId; /** Entry types Settings asks distillation for, named in the analyze buttons' tooltips. */ entryTypes: EntryType[]; providers: Provider[]; jobs: AgentJobSummary[]; items: Item[]; onSaved: (id: string, analyzing: boolean) => void; onOpenItem: (id: string) => void; onOpenCollection: (name: string) => void; /** Opens the repository review for a GitHub repository link; without it such a link is only saved. */ onRepository?: (url: string) => void };
+type Props = { request?: CaptureRequest; provider: RunProviderId; /** Entry types Settings asks distillation for, named in the analyze buttons' tooltips. */ entryTypes: EntryType[]; providers: Provider[]; jobs: AgentJobSummary[]; items: Item[]; onSaved: (id: string, analyzing: boolean) => void; onOpenItem: (id: string) => void; onOpenCollection: (name: string) => void; /** Opens the repository review for a GitHub repository link; without it such a link is only saved. */ onRepository?: (url: string) => void; /** Opens a Kiln share link instead of saving it (its key never goes into the library). */ onShareLink?: (link: string) => void };
 
 /**
  * Capture as a dialog over whatever is on screen. It opens from the Capture button, Ctrl+N, the palette, or a paste or drop on
@@ -46,7 +47,7 @@ type Props = { request?: CaptureRequest; provider: RunProviderId; /** Entry type
  * action; Save only keeps the material without running an agent. Recent and running analyses show under the input.
  * The dialog stays mounted while closed, so a half-written capture or a save in flight survives closing it.
  */
-export function CaptureDialog({ request, provider, entryTypes, providers, jobs, items, onSaved, onOpenItem, onOpenCollection, onRepository }: Props) {
+export function CaptureDialog({ request, provider, entryTypes, providers, jobs, items, onSaved, onOpenItem, onOpenCollection, onRepository, onShareLink }: Props) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(''), [attachments, setAttachments] = useState<File[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState(''), [preview, setPreview] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false), [agent, setAgent] = useState<RunProviderId>(provider), [saveOnly, setSaveOnly] = useState(false);
@@ -86,6 +87,9 @@ export function CaptureDialog({ request, provider, entryTypes, providers, jobs, 
   const done = (id: string, analyzing: boolean) => { reset(); close(); onSaved(id, analyzing); };
   const submit = async (analyze: boolean) => {
     if (saving.current || (!text.trim() && !attachments.length)) return;
+    // A Kiln share link is opened, never saved: its key would end up in the library, and in Git.
+    const shared = findShareLink(text);
+    if (shared && onShareLink && !savedItem.current) { reset(); close(); onShareLink(shared); return; }
     // A repository is reviewed, not saved: its skills and agents are listed for import.
     if (analyze && onRepository && !savedItem.current && detect(text, attachments) === 'repo') { const url = text.trim(); reset(); close(); onRepository(url); return; }
     if (savedItem.current) {

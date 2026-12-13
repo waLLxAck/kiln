@@ -7,7 +7,6 @@ import { defaultLibrary, privateRoot } from '../../packages/storage/config';
 import { parseArguments } from './arguments';
 import type { SyncEntry } from '../../packages/fleet/service';
 
-const args = process.argv.slice(2);
 const help = `Kiln workbench · schema version 1
 
 kiln <resource> <action> [ids...] [options]  (also: workbench)
@@ -146,11 +145,14 @@ function syncSummary(wb: Workbench, synced: { fetchError: string; warning?: stri
   }
   return { pull: pulled, ...(synced.fetchError ? { fetchError: synced.fetchError } : {}), ...(synced.warning ? { warning: synced.warning } : {}), ...(pull.pushError ? { pushError: pull.pushError } : {}), installed: groups.installed, replaced: groups.replaced, skipped: groups.skipped, failed: groups.failed, alreadyCurrent: current, ...(trashed ? { inTrash: trashed } : {}), ...(forceable ? { hint: `kiln sync --force sets the ${forceable} edited, deleted, linked or differing folder${forceable === 1 ? '' : 's'} above aside (kept under the private replaced folder) and installs the approved revisions.` } : {}), ...(groups.installed.length || groups.replaced.length ? { note: 'Start a new agent session to load the new skills.' } : {}) };
 }
-if (args.includes('--help') || args.length === 0) { process.stdout.write(help); process.exit(0); }
-async function main() {
+export async function runCli(args: string[], mode: 'node' | 'signed') {
+if (args.includes('--help') || args.length === 0) { process.stdout.write(help); return; }
 let wb: Workbench | undefined;
 try {
   const { resource, action, ids, option } = parseArguments(args);
+  // Kiln Cloud's local routes (packages/domain/cloud-local.ts) belong to the desktop's Cloud service, like the desktop's own
+  // windows never reach them: a script or agent can't receive, approve or install a Cloud revision through the CLI.
+  if (/^cloud/i.test(resource)) throw new WorkbenchError('UNKNOWN_METHOD', 'Kiln Cloud actions run in the Kiln desktop app.');
   const [id] = ids;
   const root = path.resolve(option('library', defaultLibrary()));
   wb = new Workbench(root, option('local', privateRoot()));
@@ -247,11 +249,24 @@ try {
   else if (resource === 'home' && ['backup', 'restore'].includes(action)) result = await router.call(`home.${action}`, { key: id, name: option('name'), ...(action === 'restore' ? { expect: option('expect', 'null') === 'null' ? null : option('expect') } : {}) });
   else if (resource === 'home' && action === 'add') result = router.home.add({ path: path.resolve(option('path')) });
   else if (resource === 'home' && action === 'remove') result = await router.home.remove({ key: id });
-  else result = await router.call(`${resource}.${action}`, input);
+  else {
+    const method = `${resource}.${action}`;
+    // The signed executable exposes only CLI operations. Do not automatically expose new desktop routes
+    // (including client installers) through its generic JSON-input commands.
+    if (mode === 'signed' && ![
+      'items.duplicates', 'items.consolidate', 'items.unconsolidate', 'items.distinct', 'items.purge',
+      'trials.create', 'trials.finish', 'skills.draft', 'skills.install', 'skills.remove', 'skills.sync', 'skills.scan',
+      'targets.enroll', 'targets.remove', 'deploy.plan', 'deploy.apply', 'deploy.rollback', 'deploy.drift', 'deploy.recover',
+      'deploy.installations', 'mcp.scan', 'usage.prices', 'home.list', 'git.inventory', 'git.checkpoint', 'git.sync',
+      'github.status', 'repository.localStatus', 'repository.useLocally', 'providers.detect', 'observations.list',
+    ].includes(method)) throw new WorkbenchError('CAPABILITY_UNSUPPORTED', `Unsupported operation: ${method}`);
+    result = await router.call(method, input);
+  }
   process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, data: result }, null, 2) + '\n');
 } catch (error) {
   process.stderr.write(JSON.stringify({ schemaVersion: 1, ok: false, error: { code: error instanceof WorkbenchError ? error.code : 'INVALID_INPUT', message: error instanceof Error ? error.message : String(error) } }) + '\n');
   process.exitCode = 1;
 } finally { wb?.close(); }
 }
-void main();
+// tsx runs this source as ESM. The bundled CommonJS file is either a Node command or imported by the signed entry.
+if (typeof module === 'undefined' || require.main === module) void runCli(process.argv.slice(2), 'node');

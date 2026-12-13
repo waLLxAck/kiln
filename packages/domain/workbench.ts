@@ -21,6 +21,30 @@ import { defaultTags, distinctKeys, duplicateGroups, signature, type Signature }
 import { flagOnlyChange, listingChars, readInvocation } from './invocation';
 import { entryTypes } from '../agent/distill';
 
+const themeSetting = z.enum(['light', 'dark', 'system']);
+const localExclusions = z.array(z.string()).catch([]).default([]);
+const knownExclusions = (off: readonly string[]) => entryTypes.filter(type => off.includes(type));
+function activeExclusions(off: readonly string[]) {
+  const known = knownExclusions(off);
+  return known.length < entryTypes.length ? known : [];
+}
+function mergeExclusions(previous: unknown, off: readonly string[]) {
+  const stored = localExclusions.parse(previous);
+  return [...knownExclusions(off), ...stored.filter(type => !(entryTypes as readonly string[]).includes(type))];
+}
+const settingsSchema = z.object({
+  ...youtubeAuthSchema.shape,
+  shortcut: z.string().min(1).default('CommandOrControl+Shift+Space'), launchAtLogin: z.boolean().default(false),
+  theme: themeSetting.default('dark'), agentProvider: z.enum(['codex', 'claude']).default('codex'),
+  codexModel: z.string().max(80).default('gpt-6.1-sol'), codexEffort: z.string().max(20).default('xhigh'),
+  commitModel: z.string().max(80).default('gpt-6-luna'), commitEffort: z.string().max(20).default('low'),
+  updateSource: z.string().max(1000).default(''), distillOff: localExclusions,
+});
+const savedSettingsSchema = settingsSchema.extend({
+  shortcut: z.string().min(1).max(100),
+  distillOff: z.array(z.enum(entryTypes)).refine(off => new Set(off).size < entryTypes.length, 'Keep at least one entry type for distillation.'),
+});
+
 /**
  * Cheap identity of an item's working files: the current revision plus size, mtime and ctime (which a tool that restores an mtime
  * still changes) of its revision file, content.md and everything under files/. Stats only, no reads. `newest` is the latest of those times: a match recorded moments after it could
@@ -63,8 +87,50 @@ const machineCacheSchema = z.object({
   signatures: z.record(z.string(), z.object({ text: z.string(), files: z.string(), names: z.array(z.string()), sketch: z.array(z.number()), length: z.number() })),
   invocations: z.record(z.string(), z.object({ claude: z.boolean(), codex: z.boolean(), chars: z.number() })),
 });
+/** What a local library's folder may hold: the Kiln layout, and the files an operating system leaves in any folder. */
+const LOCAL_LIBRARY_ENTRIES = new Set(['kiln.json', 'KILN.md', 'README.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', '.gitignore', '.gitattributes', 'workbench', '.kiln', '.github', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
+const samePath = (a: string, b: string) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+/**
+ * Why a folder can't be a library used without GitHub (Setup's "Start with a local library"), or '' when it can. Only a folder of
+ * Kiln's own qualifies. Kiln works in a Git repository only as a library connected to GitHub, and never takes over someone else's
+ * repository; a skills repository that adopted the Kiln layout in place is a source to import from; a folder of other files isn't
+ * Kiln's to fill. `git` is the folder's Git state (a folder inside a repository is attached too); `dedicated` as `isDedicated`.
+ */
+export function localLibraryProblem(root: string, git: Pick<GitState, 'attached'>, dedicated: boolean) {
+  if (git.attached || inGitFolder(root)) return `${root} is in a Git repository. Kiln uses a Git repository only as a library connected to GitHub, so a local library needs a folder of its own.`;
+  if (!fs.existsSync(root)) return '';
+  if (!fs.statSync(root).isDirectory()) return `${root} is a file, not a folder.`;
+  if (fs.existsSync(path.join(root, 'kiln.json')) && !dedicated) return `${root} is a skills repository, not a Kiln library. Import its skills into a library of its own instead.`;
+  const other = fs.readdirSync(root).filter(name => !LOCAL_LIBRARY_ENTRIES.has(name));
+  if (other.length) return `${root} holds other files (${other.slice(0, 3).join(', ')}${other.length > 3 ? ', …' : ''}). A local library needs a folder of its own.`;
+  return '';
+}
+/** A `.git` in the folder or above it, for when Git is missing or can't read the repository (another owner, say): still not Kiln's. */
+function inGitFolder(root: string) {
+  for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    if (path.dirname(dir) === dir) return false;
+  }
+}
+/**
+ * The folder for a local library in a new place, `<parent>/<name>`: created empty, or a local library made there before. Refused
+ * inside a Git repository or over other files (`localLibraryProblem`), before anything is created. The desktop then attaches it
+ * and calls `useLocally` on it.
+ */
+export function prepareLocalLibrary(input: unknown) {
+  const data = z.object({ parent: z.string().min(1).max(1000), name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, 'Use letters, numbers, dots, dashes and underscores for the folder name.') }).parse(input);
+  invariant(path.isAbsolute(data.parent), 'INVALID_PATH', 'Choose a parent folder.');
+  const root = path.join(data.parent, data.name); noLinks(root);
+  // Git answers for the nearest folder that exists: a new folder inside a repository would belong to it.
+  let probe = root; while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  invariant(fs.statSync(probe).isDirectory(), 'INVALID_PATH', `${probe} is a file, not a folder.`);
+  const problem = localLibraryProblem(root, gitStatusSync(probe), isDedicated(root));
+  invariant(!problem, 'LOCAL_LIBRARY_UNAVAILABLE', problem);
+  fs.mkdirSync(root, { recursive: true });
+  return { root };
+}
 /** Library list order: favourites, then the saved order, then the most recently changed. */
-const itemOrder = (a: Item, b: Item) => Number(b.favourite) - Number(a.favourite) || a.order - b.order || b.updatedAt.localeCompare(a.updatedAt);
+const itemOrder =(a: Item, b: Item) => Number(b.favourite) - Number(a.favourite) || a.order - b.order || b.updatedAt.localeCompare(a.updatedAt);
 /** Authored values equal field by field, so their revision identities are equal without hashing. False only means "hash to be sure". */
 function sameAuthoring(a: Authoring, b: Authoring) {
   const names = Object.keys(a.files), tags = [...a.tags].sort(), other = [...b.tags].sort();
@@ -1139,15 +1205,14 @@ export class Workbench {
   settings(): Settings {
     const file = path.join(this.local, 'settings.json');
     const exists = fs.existsSync(file), previous = z.record(z.string(), z.unknown()).parse(exists ? readJson(file) : {});
-    const stored = z.object({ ...youtubeAuthSchema.shape, shortcut: z.string().min(1).default('CommandOrControl+Shift+Space'), launchAtLogin: z.boolean().default(false), theme: z.enum(['light', 'dark', 'system']).default('dark'), agentProvider: z.enum(['codex', 'claude']).default('codex'), codexModel: z.string().max(80).default('gpt-6.1-sol'), codexEffort: z.string().max(20).default('xhigh'), commitModel: z.string().max(80).default('gpt-6-luna'), commitEffort: z.string().max(20).default('low'), updateSource: z.string().max(1000).default(''), distillOff: z.array(z.string()).catch([]).default([]) }).parse(previous);
+    const stored = settingsSchema.parse(previous);
     if (previous.defaultsVersion !== 1) {
       if (!previous.codexModel && !previous.codexEffort) { stored.codexModel = 'gpt-6.1-sol'; stored.codexEffort = 'xhigh'; }
       if ((!previous.commitModel || previous.commitModel === 'gpt-5.6-luna') && (!previous.commitEffort || previous.commitEffort === 'medium')) { stored.commitModel = 'gpt-6-luna'; stored.commitEffort = 'low'; }
       if (exists) writeJson(file, { ...previous, ...stored, defaultsVersion: 1 });
     }
     // Unknown types (from a newer or older build) are ignored; turning every type off is read as the default, all on.
-    const off = entryTypes.filter(type => stored.distillOff.includes(type));
-    stored.distillOff = off.length < entryTypes.length ? off : [];
+    stored.distillOff = activeExclusions(stored.distillOff);
     // Settings files from 0.22.0 may still hold an `experiments` map; those features are permanent now, so the key is ignored and dropped on the next save.
     return stored;
   }
@@ -1302,20 +1367,66 @@ export class Workbench {
       items.forEach((item, order) => writeJson(this.itemFile(item.id), { ...item, order })); return { reordered: items.length };
     });
   }
-  saveSettings(input: unknown) {
-    const value = z.object({ ...youtubeAuthSchema.shape, shortcut: z.string().min(1).max(100), launchAtLogin: z.boolean(), theme: z.enum(['light', 'dark', 'system']), agentProvider: z.enum(['codex', 'claude']).default('codex'), codexModel: z.string().max(80).default('gpt-6.1-sol'), codexEffort: z.string().max(20).default('xhigh'), commitModel: z.string().max(80).default('gpt-6-luna'), commitEffort: z.string().max(20).default('low'), updateSource: z.string().max(1000).default(''), distillOff: z.array(z.enum(entryTypes)).default([]).refine(off => new Set(off).size < entryTypes.length, 'Keep at least one entry type for distillation.') }).parse(input);
-    writeJson(path.join(this.local, 'settings.json'), { ...value, defaultsVersion: 1 }); return this.settings();
+  /** Merge a validated patch in the worker, in the same synchronous step as the write. */
+  saveSettings(input: unknown, library = this.canonical) {
+    invariant(library === this.canonical, 'LIBRARY_CHANGED', 'The library changed meanwhile.');
+    const current = this.settings();
+    const value = savedSettingsSchema.parse({ ...current, ...z.record(z.string(), z.unknown()).parse(input) });
+    // Keep keys and entry types from newer builds. Only the obsolete 0.22.0 experiments map is dropped.
+    const { experiments: _dropped, ...kept } = this.settingsFile();
+    const distillOff = Array.isArray(kept.distillOff) && JSON.stringify(value.distillOff) === JSON.stringify(current.distillOff)
+      ? kept.distillOff : mergeExclusions(kept.distillOff, value.distillOff);
+    writeJson(path.join(this.local, 'settings.json'), { ...kept, ...value, distillOff, defaultsVersion: 1 });
+    return this.settings();
+  }
+  private settingsFile(): Record<string, unknown> {
+    const file = path.join(this.local, 'settings.json');
+    return fs.existsSync(file) ? z.record(z.string(), z.unknown()).parse(readJson(file)) : {};
+  }
+  /** Cloud reads never migrate or validate unrelated settings. */
+  syncedPreferences() {
+    return this.preferenceValues(this.settingsFile());
+  }
+  private preferenceValues(stored: Record<string, unknown>) {
+    return { library: this.canonical, theme: themeSetting.default('dark').parse(stored.theme), distillOff: activeExclusions(localExclusions.parse(stored.distillOff)) };
+  }
+  /**
+   * Writes preferences that came from Kiln Cloud: only `theme` and `distillOff`, and only those named in `values`, each only while
+   * it is still what the caller last read here (`expect`), so a change made on this machine meanwhile is never overwritten.
+   * Every other key in settings.json, known to this build or not, stays exactly as it is.
+   */
+  applySyncedPreferences(input: unknown) {
+    const distillOff = z.array(z.enum(entryTypes)).max(entryTypes.length - 1)
+      .refine(off => JSON.stringify(off) === JSON.stringify(knownExclusions(off)), 'List each entry type once, in order.');
+    const fields = z.strictObject({ theme: themeSetting.optional(), distillOff: distillOff.optional() });
+    const { library, values, expect, cancelled } = z.strictObject({
+      library: z.string().min(1).max(4096), values: fields, expect: fields,
+      cancelled: z.instanceof(SharedArrayBuffer).refine(buffer => buffer.byteLength === Int32Array.BYTES_PER_ELEMENT).optional(),
+    }).parse(input);
+    // Written for exactly the library the caller synced for: a switch meanwhile never lands another library's value here.
+    invariant(library === this.canonical, 'LIBRARY_CHANGED', 'The library changed meanwhile.');
+    const next = this.settingsFile(), current = this.preferenceValues(next);
+    invariant(values.theme !== undefined || values.distillOff !== undefined, 'INVALID_SETTINGS', 'Nothing to apply.');
+    if (values.theme !== undefined) invariant(expect.theme !== undefined && expect.theme === current.theme, 'PREFERENCE_CHANGED', 'The theme changed on this machine meanwhile.');
+    if (values.distillOff !== undefined) invariant(JSON.stringify(expect.distillOff) === JSON.stringify(current.distillOff), 'PREFERENCE_CHANGED', 'The distillation types changed on this machine meanwhile.');
+    if (values.theme !== undefined) next.theme = values.theme;
+    // Entry types this build doesn't know (kept by a newer one) stay as they were; only the known ones follow Kiln Cloud.
+    if (values.distillOff !== undefined) next.distillOff = mergeExclusions(next.distillOff, values.distillOff);
+    // The main process can revoke the queued apply until this point. Claim it once, just before the synchronous write.
+    if (cancelled) invariant(Atomics.exchange(new Int32Array(cancelled), 0, 1) === 0, 'PREVIEW_STALE', 'This choice is out of date. Open it again.');
+    writeJson(path.join(this.local, 'settings.json'), next);
+    return this.preferenceValues(next);
   }
   /** Browser choice and profile stay in machine-private settings; cookies are read by yt-dlp only. */
   saveYouTubeAuth(input: unknown) {
-    return this.saveSettings({ ...this.settings(), ...youtubeAuthSchema.parse(input) });
+    return this.saveSettings(youtubeAuthSchema.parse(input));
   }
   /** Which entry types distillation produces, from the Settings checkboxes. Stored as the types turned off; at least one stays on. */
   saveDistillTypes(input: unknown) {
     const { types } = z.object({ types: z.array(z.string()).max(50) }).parse(input);
     const on = entryTypes.filter(type => types.includes(type));
     invariant(on.length > 0, 'INVALID_SETTINGS', 'Keep at least one entry type for distillation.');
-    return this.saveSettings({ ...this.settings(), distillOff: entryTypes.filter(type => !on.includes(type)) });
+    return this.saveSettings({ distillOff: entryTypes.filter(type => !on.includes(type)) });
   }
   /** Forget the Git state; the next read gets it again before answering. */
   invalidateGit() { this.gitCache = undefined; this.gitGeneration++; }
@@ -1329,12 +1440,41 @@ export class Workbench {
       if (generation === this.gitGeneration) this.gitCache = { at: Date.now(), value, dedicated };
     }, () => { /* Unreadable for now: the next read tries again. */ });
   }
-  /** A library can publish approvals only when it has the standard layout, is a Git repository, and has a GitHub remote. */
+  /**
+   * A library can publish approvals only when it has the standard layout, is a Git repository, and has a GitHub remote. `local`:
+   * the person chose to use it on this machine without GitHub, and it is still a folder of Kiln's own (`localLibraryProblem`). One
+   * that became a Git repository since, or took in other files, goes back to setup rather than being treated as local.
+   */
   repositoryState(): RepositoryState {
     const git = this.cachedGitStatus();
     const standard = fs.existsSync(path.join(this.root, 'kiln.json'));
     const dedicated = standard && Boolean(this.gitCache?.dedicated);
-    return { standard, dedicated, git: git.attached, remote: Boolean(git.remote), ready: dedicated && git.attached && Boolean(git.remote) };
+    const ready = dedicated && git.attached && Boolean(git.remote);
+    const local = !ready && this.usedLocally() && !localLibraryProblem(this.root, git, Boolean(this.gitCache?.dedicated));
+    return { standard, dedicated, git: git.attached, remote: Boolean(git.remote), ready, ...(local ? { local: true as const } : {}) };
+  }
+  /** Machine-private: this library is used here without GitHub (Setup's "Start with a local library"). */
+  private get libraryModeFile() { return path.join(this.local, 'library-mode.json'); }
+  private usedLocally() {
+    try { const value = readJson(this.libraryModeFile) as { mode?: unknown; root?: unknown }; return value.mode === 'local' && (value.root === undefined || (typeof value.root === 'string' && samePath(value.root, this.root))); }
+    catch { return false; }
+  }
+  /** Whether this library can be used here without GitHub, from the Git state read afresh; `reason` says why not. */
+  localStatus(): { available: boolean; reason: string } {
+    this.invalidateGit();
+    const reason = this.repositoryState().ready ? 'This library is already connected to GitHub.' : localLibraryProblem(this.root, this.cachedGitStatus(), Boolean(this.gitCache?.dedicated));
+    return { available: !reason, reason };
+  }
+  /**
+   * Starts using this library on this machine without GitHub. Drafts, approvals (approved locally) and installs work; nothing is
+   * committed or pushed, and GitHub is never contacted for it. Refused for anything but a folder of Kiln's own (`localStatus`),
+   * so no caller, the CLI included, can make an unrelated Git repository or skills repository a local library.
+   */
+  useLocally() {
+    const { available, reason } = this.localStatus();
+    invariant(available, 'LOCAL_LIBRARY_UNAVAILABLE', reason);
+    writeJson(this.libraryModeFile, { mode: 'local', root: path.resolve(this.root), chosenAt: now() });
+    return this.repositoryState();
   }
   /**
    * The Git state as last read. Only the first read (and the first after `invalidateGit`) waits for Git; after that a state older
@@ -1449,6 +1589,53 @@ export class Workbench {
     });
     this.cleanPrivateContent();
     return result;
+  }
+  /**
+   * Receives an exact skill revision made on another machine (Kiln Cloud, packages/domain/cloud-local.ts) as this item's current,
+   * unapproved revision, under its own hash and hash version: nothing is scrubbed or re-hashed here, so values that do not hash to
+   * `hash`, or that are not portable as they are, are refused. Only where no work is lost: a new item, or an item whose current
+   * revision is approved on this machine (that approval and its installed copies stay as they are), or already this revision.
+   * Working files edited outside Kiln are saved as a draft first, and then block it like any draft. `expect` is the current
+   * revision the caller previewed (null for an item it found absent). `guard` runs under the library lock before anything is
+   * written (Git checks). Never approves and never installs.
+   */
+  adoptRevision(input: unknown, guard?: () => void): { item: Item; created: boolean; changed: boolean } {
+    const data = z.strictObject({ itemId: idSchema, expect: hashSchema.nullable(), hash: hashSchema, hashVersion: z.union([z.literal(1), z.literal(2)]), value: authoringSchema, summary: z.string().trim().min(1).max(500), author: z.string().trim().min(1).max(100) }).parse(input);
+    const value = data.value;
+    invariant(value.kind === 'skill', 'NOT_A_SKILL', 'Only skills can be received.');
+    bundleFiles(value.files);
+    invariant(JSON.stringify(shareableAuthoring(value)) === JSON.stringify(value), 'NOT_PORTABLE', 'These values hold private material and cannot be received as they are.');
+    invariant(revisionHash(value, data.hashVersion) === data.hash, 'BUNDLE_TAMPERED', 'These values do not match their revision.');
+    const record = (parent: string | null): Revision => ({ schemaVersion: 1, ...(data.hashVersion === 2 ? { hashVersion: 2 as const } : {}), itemId: data.itemId, hash: data.hash, parent, createdAt: now(), author: data.author, summary: data.summary, ...value });
+    return this.mutate(() => {
+      guard?.();
+      const save = (item: Item, revision: Revision) => {
+        this.cleanSaved.add(`${item.id}:${revision.hash}`); this.persistSoon();
+        const journal = path.join(this.canonical, '.transactions', `${item.id}.json`);
+        writeJson(journal, { item, revision });
+        this.completeSave(journal, item, revision);
+        this.record('cloud_received', `${data.summary}; not approved on this machine`, item.id, revision.hash);
+      };
+      if (!fs.existsSync(this.itemFile(data.itemId))) {
+        invariant(data.expect === null, 'REVISION_CONFLICT', 'This item is no longer in the library. Preview it again.');
+        const timestamp = now(), { content: _content, files: _files, ...metadata } = value;
+        const item: Item = { schemaVersion: 1, id: data.itemId, ...metadata, collection: this.filedName(value.collection), status: 'captured', revision: data.hash, favourite: false, order: Date.now(), createdAt: timestamp, updatedAt: timestamp, deletedAt: null, origin: null };
+        save(item, record(null));
+        return { item, created: true, changed: true };
+      }
+      const item = this.reconcileItem(data.itemId);
+      invariant(item.revision === data.expect, 'REVISION_CONFLICT', 'This skill changed here since the preview (an edit was saved as a draft). Preview it again; nothing was replaced.');
+      invariant(!item.deletedAt, 'ITEM_DELETED', 'This skill is in the trash here. Restore it first.');
+      invariant(item.kind === 'skill', 'NOT_A_SKILL', 'This item is not a skill here.');
+      invariant(!item.conflictHeads?.length, 'GIT_CONFLICT', 'This skill has an unresolved conflict from GitHub. Resolve it first.');
+      if (item.revision === data.hash) return { item, created: false, changed: false };
+      invariant(this.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local'), 'LOCAL_DRAFT_CONFLICT', 'This skill has a draft here that is not approved. Approve or restore it first; your draft was not replaced.');
+      const { content: _content, files: _files, ...metadata } = value;
+      // The item stays filed where it is here: collections are organisation, and moving never makes a revision.
+      const updated: Item = { ...item, ...metadata, collection: item.collection, revision: data.hash, status: 'captured', updatedAt: now() };
+      save(updated, record(item.revision));
+      return { item: updated, created: false, changed: true };
+    });
   }
   importFile(file: string, kind: 'file' | 'image' | 'reference') {
     noLinks(file); invariant(fs.statSync(file).isFile(), 'INVALID_FILE', 'Select a regular file.');

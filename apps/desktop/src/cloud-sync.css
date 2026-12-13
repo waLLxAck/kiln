@@ -1,0 +1,120 @@
+/* Skills in Kiln Cloud (CloudSync.tsx): the account library beside this one, in Machines. Dialogs reuse sharing.css. */
+.csync { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+/* The table scrolls inside its card in a narrow window instead of widening the page. */
+.csync-card { overflow-x: auto; }
+.csync-loading { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.csync-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.csync-summary { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; flex-wrap: wrap; }
+.csync-summary b { font-variant-numeric: tabular-nums; color: var(--text); }
+.csync-banner { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: var(--r-md); border: 1px solid var(--accent-tint-2); background: var(--accent-tint); flex-wrap: wrap; }
+.csync-banner > div { flex: 1; min-width: 240px; }
+.csync-banner p { margin: 2px 0 0; color: var(--text-2); }
+.csync-libraries { list-style: none; margin: 8px 0 0; padding: 0; max-height: 36vh; overflow: auto; }
+.csync-libraries li { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 4px 8px 0; border-top: 1px solid var(--accent-tint-2); }
+.csync-library-details { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.csync-library-details p { margin: 2px 0 0; color: var(--text-2); }
+.csync-library-details strong { margin-right: 6px; }
+.csync-library-select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.csync-queue { padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--subtle); font-size: 13px; }
+.csync-queue ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.csync-queue li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.csync-queue li > span { flex: 1; min-width: 200px; }
+.csync-queue code, .csync-grid code, .csync-results code, .csync-options code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+
+.csync-grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.csync-grid th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.csync-grid td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.csync-grid tr:last-child td { border-bottom: 0; }
+.csync-left-out td { opacity: .65; }
+/* A table cell, not a flex box: a flex td leaves its row and its divider drifts from the other columns. */
+.csync-skill b { margin-right: 8px; }
+.csync-skill code { white-space: nowrap; display: inline-block; margin-right: 8px; }
+.csync-grid { min-width: 680px; }
+.csync-here, .csync-cloud { line-height: 1.5; }
+.csync-here svg { vertical-align: -1px; color: var(--ok); }
+.csync-state { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
+.csync-state.ok { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+.csync-state.accent { color: var(--accent-text); border-color: var(--accent-tint-2); background: var(--accent-tint); }
+.csync-state.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+.csync-state.info { color: var(--text-2); background: var(--subtle); }
+.csync-state.muted { color: var(--muted); }
+.csync-flag { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.csync-flag.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+.csync-flag.bad { color: var(--bad); border-color: var(--bad-line); background: var(--bad-bg); }
+.csync-where { display: flex; gap: 4px; flex-wrap: wrap; }
+td.csync-where { display: table-cell; }
+.csync-loc { display: inline-flex; align-items: center; gap: 3px; height: 22px; margin: 1px 2px 1px 0; padding: 0 8px; border-radius: 999px; border: 1px dashed var(--line-strong); background: none; color: var(--faint); font: inherit; font-size: 11.5px; cursor: pointer; }
+.csync-loc.wanted { border-style: solid; color: var(--text-2); background: var(--panel); }
+.csync-loc.installed { color: var(--ok); }
+.csync-loc.installed.wanted { border-color: var(--ok-line); background: var(--ok-bg); }
+.csync-loc.outdated { color: var(--accent-text); }
+.csync-loc.drifted, .csync-loc.external, .csync-loc.gone { color: var(--warn); }
+.csync-loc:hover { border-color: var(--accent); }
+.csync-loc:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.csync-actions { white-space: nowrap; text-align: right; }
+.csync-actions .button { margin-right: 4px; }
+
+.csync-review-state { margin: 0; font-weight: 500; }
+.csync-review-state.draft-conflict, .csync-review-state.blocked { color: var(--warn); }
+.csync-meta { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.csync-before { color: var(--bad); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.csync-after { color: var(--ok); }
+.csync-diff { display: grid; grid-template-columns: minmax(160px, 220px) 1fr; gap: 10px; min-height: 160px; }
+.csync-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; align-content: start; max-height: 360px; overflow: auto; }
+.csync-files button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.csync-files button.same { color: var(--faint); }
+.csync-files button.on { background: var(--accent-tint); color: var(--text); }
+.csync-files button:focus-visible { outline: 2px solid var(--ring); }
+.csync-files code { font-family: var(--mono); overflow-wrap: anywhere; flex: 1; }
+.csync-fstate { width: 12px; font-family: var(--mono); font-weight: 600; }
+.csync-fstate.added { color: var(--ok); }
+.csync-fstate.removed { color: var(--bad); }
+.csync-fstate.changed { color: var(--accent-text); }
+/* The pane fills the grid's reserved height, so a short diff shows as a short pane rather than a blank band. */
+.csync-filediff { min-width: 0; display: flex; flex-direction: column; }
+.csync-filediff > .csync-lines { flex: 1; }
+.csync-lines, .csync-sides pre { margin: 0; max-height: 360px; overflow: auto; padding: 8px 0; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--subtle); font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.csync-lines span { display: block; padding: 0 10px; }
+.csync-lines .add { background: var(--ok-bg); color: var(--ok); }
+.csync-lines .del { background: var(--bad-bg); color: var(--bad); }
+.csync-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.csync-sides pre { padding: 8px 10px; }
+.csync-approve { border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; margin: 0; display: grid; gap: 8px; }
+.csync-approve legend { padding: 0 4px; font-weight: 600; font-size: 13px; }
+.csync-approve label { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-2); }
+.csync-approve label.share-check { display: flex; }
+.csync-approve textarea { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); resize: vertical; }
+.csync-approve textarea:focus-visible { outline: 2px solid var(--ring); border-color: var(--accent); }
+.csync-approve p { margin: 0; }
+.csync-evidence { display: grid; gap: 2px; }
+.csync-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.csync-results li { padding: 4px 8px; border-radius: var(--r-sm); background: var(--subtle); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.csync-results li.installed svg { color: var(--ok); }
+.csync-results li.failed { color: var(--bad); }
+.csync-results.skipped li { color: var(--text-2); }
+.csync-choose { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.csync-choose .csync-loc { border-style: solid; color: var(--accent-text); }
+.csync-options { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.csync-options li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.csync-options li > label:first-child, .csync-options li > span { flex: 1; min-width: 240px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.csync-options li.on { border-color: var(--accent); background: var(--accent-tint); }
+.share-check.warn { color: var(--warn); }
+.share-info.warn { border-color: var(--warn-line); background: var(--warn-bg); }
+@media (max-width: 860px) { .csync-diff { grid-template-columns: 1fr; } .csync-grid th:nth-child(4), .csync-grid td:nth-child(4) { display: none; } }
+
+/* Export in several files */
+.csync-export-progress { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); }
+.csync-export-progress progress { flex: 0 1 220px; height: 8px; accent-color: var(--accent); }
+.csync-export-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 420px; overflow: auto; font-size: 13px; }
+.csync-export-files > li { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.csync-export-files > li.saved { border-color: var(--ok-line); }
+.csync-export-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
+.csync-export-head > span { min-width: 0; overflow-wrap: anywhere; }
+.csync-export-files details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.csync-export-files details ul { margin: 4px 0 0; padding-left: 18px; columns: 2 220px; font-size: 12px; color: var(--text-2); }
+.csync-export-state { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.csync-export-state code { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.csync-export-state.ok svg { color: var(--ok); }
+.csync-export-state.bad { color: var(--bad); }
+.csync-export-state.warn { display: grid; color: var(--warn); }
+.csync-export-state.warn ul { margin: 0; padding-left: 18px; }

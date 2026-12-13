@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { ArrowUp, Check, Circle, Download, FolderPlus, Minus, Undo2 } from 'lucide-react';
 import type { Item } from '../../../packages/protocol/schema';
 import type { McpCopy, McpReceipt, McpScan, McpScanEntry, McpStatus } from '../../../packages/deployment/mcp';
 import { mcpClientLabel, mcpClients, mcpCommandLine, nativeText, parseMcp, serialiseMcp, type McpClient, type McpServer } from '../../../packages/domain/mcp-format';
 import { api } from './api';
-import { InlineError, Modal } from './components';
+import { InlineError, Modal, PublishesToGitHub } from './components';
 import { LoadError, useLoad, Waiting } from './Loading';
 import './mcp.css';
 
@@ -88,6 +88,7 @@ type Preview = { file: string; name: string; exists: boolean; hash: string | nul
 /** What a cell does, shown before it does it: the entry in the file beside the entry Kiln writes, then one action per outcome. */
 export function McpInstallDialog({ item, copy, approved, onClose, onDone }: { item: Item; copy: McpCopy; approved: boolean; onClose: () => void; onDone: (message: string) => void }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const github = useContext(PublishesToGitHub);
   const args = { itemId: item.id, client: copy.client, ...(copy.project ? { project: copy.project } : {}), ...(copy.renamed ? { name: copy.name } : {}) };
   const reading = useLoad(() => api<Preview>('mcp.preview', args), [item.id, copy.client, copy.project, copy.name]), preview = reading.data;
   const cell = cellOf(copy), label = where(copy);
@@ -104,7 +105,7 @@ export function McpInstallDialog({ item, copy, approved, onClose, onDone }: { it
   return <Modal title={copy.renamed ? `Earlier name in ${label}` : titles[cell]} subtitle={item.title} onClose={onClose} wide={Boolean(preview?.current && preview.proposed)}>
     <code className="path-text">{copy.file}</code>
     {copy.renamed ? <p>Kiln installed this server under its earlier name “{copy.name}”. Remove that entry; install the current name from its own switch.</p>
-      : cell === 'off' ? <p>Kiln adds this one entry to the file{preview && !preview.exists ? ', creating it' : ''}. Nothing else in the file changes, and the previous file is kept in Config files versions.{!approved && ' Installing approves exactly this revision and pushes it to your Kiln repo on GitHub.'}</p>
+      : cell === 'off' ? <p>Kiln adds this one entry to the file{preview && !preview.exists ? ', creating it' : ''}. Nothing else in the file changes, and the previous file is kept in Config files versions.{!approved && (github ? ' Installing approves exactly this revision and pushes it to your Kiln repo on GitHub.' : ' Installing approves exactly this revision on this machine.')}</p>
       : cell === 'on' ? <p>Only the “{copy.name}” entry is removed. The library keeps the item, and you can install it again.</p>
       : cell === 'outdated' ? <p>Kiln wrote this entry and it is unchanged, but a newer revision is approved. Updating rewrites only this entry.</p>
       : cell === 'found' ? <p>This entry describes the same server, but Kiln did not write it. Letting Kiln manage it records ownership without rewriting the file.</p>

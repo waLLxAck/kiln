@@ -1,0 +1,46 @@
+/* Machines, remote permissions and per-location requests. Keep long fingerprints and paths inside their panels. */
+.remote-sender, .remote-inbox, .remote-batches, .remote-grants {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0;
+}
+.remote-toolbar, .remote-request, .remote-batch header, .remote-grant {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+}
+.remote-toolbar, .remote-batch, .remote-request {
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.remote-toolbar, .remote-request, .remote-batch header { padding: 10px 14px; }
+.remote-request { background: var(--accent-tint); }
+.remote-request > svg, .remote-direction svg { color: var(--accent); }
+.remote-direction, .remote-request-text, .remote-grant > span { flex: 1 1 240px; min-width: 0; }
+.remote-direction, .remote-switch span { display: grid; gap: 4px; }
+.remote-direction b { display: flex; align-items: center; gap: 6px; }
+.remote-direction span, .remote-grant { color: var(--text-2); }
+.remote-sender small, .remote-switch small, .remote-request small { font-size: 12px; color: var(--muted); }
+.remote-grants, .remote-batch ul { list-style: none; padding: 0; margin: 0; }
+.remote-grants { margin-bottom: 10px; }
+.remote-grant, .remote-switch { padding: 10px; background: var(--subtle); border-radius: var(--r-md); font-size: 13px; overflow-wrap: anywhere; }
+.remote-grant code, .remote-proof code { font: 11.5px var(--mono); }
+.remote-batch header { background: var(--subtle); border-radius: var(--r-md) var(--r-md) 0 0; }
+.remote-batch ul { max-height: 280px; overflow: auto; }
+.remote-entry {
+  display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: baseline; gap: 6px 12px; padding: 8px 14px; border-top: 1px solid var(--line);
+}
+.remote-entry .csync-state { white-space: normal; }
+.remote-proof { font-size: 12px; color: var(--text-2); line-height: 1.6; }
+.remote-proof summary { cursor: pointer; color: var(--accent); }
+.remote-review, .share-form:has(.remote-plan), .share-form:has(.remote-switch) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.remote-review .csync-filediff { min-width: 0; }
+.remote-plan .remote-cell { min-width: 110px; max-width: 180px; }
+.remote-cell .share-check { margin: 0; }
+.remote-cell.eligible { background: var(--accent-tint); }
+.remote-cell small { display: block; margin-top: 4px; font-size: 11.5px; }
+.remote-plan th { overflow-wrap: anywhere; min-width: 110px; }
+.share-form:has(.remote-plan) .modal-actions, .remote-review .modal-actions { flex-wrap: wrap; }
+@media (max-width: 860px) {
+  /* The sync library hides secondary information at this width. Every location here is actionable. */
+  .csync-grid.remote-plan th:nth-child(4), .csync-grid.remote-plan td:nth-child(4) { display: table-cell; }
+  .remote-entry { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .remote-entry > div { grid-column: 1 / -1; grid-row: 2; }
+}

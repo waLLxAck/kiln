@@ -37,12 +37,25 @@ function screenshotsMarkup() {
   </section>`;
 }
 
+/** Whether the newest release (`major.minor.patch`, read at build time) is later than `than`. Unknown counts as no. */
+function releasedAfter(release: string, than: string) {
+  const parse = (text: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(text)?.slice(1).map(Number) ?? null;
+  const a = parse(release), b = parse(than);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return false;
+}
+
+/** Local libraries (no GitHub) arrived after 0.25.9. The FAQ mentions them only once the download offered here has them. */
+const LOCAL_LIBRARY_AFTER = '0.25.9';
+
 function closing() {
+  const local = releasedAfter(version, LOCAL_LIBRARY_AFTER) ? ' No GitHub? Keep a local library on one machine and connect GitHub later.' : '';
   const faq = [
     ['Do I need an API key?', 'No. Kiln drives the Codex or Claude Code you’re already signed into, on your ChatGPT or Claude plan. Its usage limits still apply. Editing, approving and installing never call a model.'],
     ['Will a test change my code?', 'No. Experiments are read-only, and the output is saved with the exact revision you ran.'],
-    ['Where does an approved skill live?', 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.'],
-    ['Is Kiln free?', `Yes, and MIT licensed. I build it on my own; if it saves you time, you can <a href="${kofi}">support it on Ko-fi</a>. <a href="${support}">Other ways to help</a>.`],
+    ['Where does an approved skill live?', `In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.${local}`],
+    ['Is Kiln free?', `Yes, and MIT licensed: the app, the CLI and syncing through your own GitHub repository. I’m also building Kiln Cloud, an optional paid service for keeping machines in step without GitHub; it isn’t in any download yet and there’s nothing to buy. I build Kiln on my own; if it saves you time, you can <a href="${kofi}">support it on Ko-fi</a>. <a href="${support}">Other ways to help</a>.`],
   ];
   return `<section class="closing" id="download" aria-labelledby="download-title">
     <div class="get-kiln">

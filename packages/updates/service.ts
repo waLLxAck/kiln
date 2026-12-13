@@ -24,14 +24,19 @@ async function checksum(file: string) {
   return hash.digest('hex');
 }
 
-/** Staging never starts an installer. Only restart() may launch one, after a fresh integrity check. */
+/**
+ * Staging never starts an installer. Only restart() may launch one, after a fresh integrity check. A signed build passes `verify`
+ * (apps/desktop/release-trust.ts `folderInstallerVerifier`): Windows must say the installer is validly signed by the pinned
+ * publisher, once it is copied and again right before it runs.
+ */
+export type InstallerVerify = (installer: string, version: string) => Promise<void>;
 export class InstallerUpdates {
   private stage: UpdateStage = { state: 'idle' };
   private prepared?: Prepared;
   private pending?: Promise<void>;
   private restarting = false;
   private readonly manifest: string;
-  constructor(private root: string, private current: string, private log: (event: string, fields?: Record<string, unknown>) => void = () => {}) {
+  constructor(private root: string, private current: string, private log: (event: string, fields?: Record<string, unknown>) => void = () => {}, private verify?: InstallerVerify) {
     this.manifest = path.join(root, 'ready.json');
     try {
       noLinks(this.manifest);
@@ -73,6 +78,7 @@ export class InstallerUpdates {
       const after = await fs.promises.stat(candidate.path), sha256 = hash.digest('hex');
       invariant(copied === before.size && before.size === after.size && before.mtimeMs === after.mtimeMs, 'UPDATE_CHANGED', 'The installer changed while preparing. Try again once the build finishes.');
       invariant(await checksum(destination) === sha256, 'UPDATE_CHANGED', 'The prepared installer did not verify. Try again.');
+      if (this.verify) await this.verify(destination, candidate.version);
       const record = { version: candidate.version, folder, size: copied, sha256 };
       const previous = this.prepared;
       writeJson(this.manifest, record);
@@ -94,6 +100,7 @@ export class InstallerUpdates {
     try {
       const installer = this.installer(this.prepared); noLinks(installer);
       invariant(await checksum(installer) === this.prepared.sha256, 'UPDATE_CHANGED', 'The prepared installer changed. Prepare the update again.');
+      if (this.verify) await this.verify(installer, this.prepared.version);
       await launch(installer);
       this.log('update.restart', { from: this.current, to: this.prepared.version });
       quit();

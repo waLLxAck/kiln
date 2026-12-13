@@ -3,16 +3,18 @@ import { targetSkillsFolder, skillLocation, skillLocationLabel, locationFolder, 
 import { readInstalledCopy } from './keep';
 import { CopyStates, FolderIndex, RACY_MS } from './copies';
 import { factsCache, type RevisionFacts, type RevisionFactsCache } from '../domain/revision-facts';
+import { libraryIdentity } from '../domain/library-identity';
 import { scanAgents } from '../domain/agents-import';
 import { agentFolder } from '../domain/agent-format';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Workbench } from '../domain/workbench';
 import { invariant } from '../domain/errors';
 import { isTextFile, skillName, validateContent } from '../domain/content';
+import type { LocalInventory } from '../cloud/schemas';
 import { hashSchema, idSchema, type Approval, type Installation, type Item, type Plan, type ProviderId, type Receipt, type Revision, type Snapshot, type Target } from '../protocol/schema';
 import { contained, digest, noLinks, now, readJson, readRecords, safeRelative, withLock, writeJson } from '../storage/files';
 
@@ -45,7 +47,32 @@ export type Comparison = { destination: string; revision: string; exists: boolea
 export type RemovalEntry = { itemId: string; title: string; destination: string; fingerprint: string; method: 'delete' | 'unlink' | 'backup' | 'blocked'; reason: string; result?: string; error?: string };
 export type RemovalPlan = { id: string; itemIds: string[]; entries: RemovalEntry[]; createdAt: string; complete?: boolean };
 
-type Journal = { id: string; destination: string; stage: string; backup: string; expected: string | null; proposed: string | null; receipt: Receipt; phase: 'prepared' | 'switched' | 'complete' };
+type Journal = {
+  id: string; destination: string; stage: string; backup: string; expected: string | null; proposed: string | null; receipt: Receipt; phase: 'prepared' | 'switched' | 'complete';
+  /**
+   * False until just before the attempt first moves anything at the destination. A journal still `false` proves the destination was
+   * never touched by it. Journals written before this field existed lack it and are treated as possibly touched.
+   */
+  touched?: boolean;
+  /** Why an attempt that never touched the destination failed. Such an attempt writes no receipt: the copy there, its owner and its rollback stay as they were. */
+  failed?: string;
+};
+/**
+ * A caller's own last check of a plan, which `apply` runs under the library lock after its own checks and immediately before it
+ * stages or switches anything: throwing refuses the apply with nothing written. Passed in code by callers in the worker (Kiln
+ * Cloud binds a plan to what the person reviewed: domain/cloud-local.ts, domain/cloud-operations.ts), never from router input.
+ */
+export type ApplyCheck = (context: { plan: Plan; target: Target; current: string | null; owner: Receipt | undefined }) => void;
+/** Whether a rendered bundle is one file (an agent or instruction resource) rather than a folder. A skill is always a folder, even one that bundles a file named `.instruction`. */
+const singleFile = (files: Record<string, string>) => Object.keys(files).length === 1 && Object.hasOwn(files, '.instruction');
+/**
+ * An installed skill folder holds at most 25 MiB, SKILL.md included (`readDestination` reads no more), while a library skill may
+ * bundle 25 MiB of files besides SKILL.md, and Kiln Cloud bundles carry it whole. Such a skill is refused when the install is
+ * planned, before anything is staged or recorded, never part-way through.
+ */
+export const TOO_LARGE_TO_INSTALL = 'TARGET_TOO_LARGE: An installed skill folder holds at most 25 MiB, SKILL.md included. Keep this skill in the library, or make its files smaller.';
+const TOO_LARGE_SKIPPED = 'skipped: larger than an installed skill folder can be (25 MiB, SKILL.md included)';
+const tooLargeToInstall = (files: Record<string, string>) => !singleFile(files) && Object.values(files).reduce((n, b64) => n + Buffer.byteLength(b64, 'base64'), 0) > MAX_ATTACHMENT_BYTES;
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SKILL_LOCATIONS: SkillLocation[] = ['agents', 'claude', 'codex', 'copilot'];
@@ -129,13 +156,14 @@ export class DeploymentService {
       const rendered = this.render(data.itemId, data.revision, this.target(data.targetId));
       const current = readDestination(rendered.destination), expectedState = stateHash(current), owner = this.latest(rendered.destination);
       let blocked: string | null = null;
-      if (current && !this.owns(owner, data.itemId)) blocked = 'TARGET_UNMANAGED: This destination is not owned by this item. Existing files will not be replaced.';
+      if (tooLargeToInstall(rendered.files)) blocked = TOO_LARGE_TO_INSTALL;
+      else if (current && !this.owns(owner, data.itemId)) blocked = 'TARGET_UNMANAGED: This destination is not owned by this item. Existing files will not be replaced.';
       else if (owner && owner.hash !== expectedState) blocked = 'TARGET_DRIFTED: Destination changed outside Kiln. Restore or inspect it before applying.';
       const plan: Plan = { id: randomUUID(), ...data, ...rendered, expectedState, operation: current ? 'replace' : 'create', createdAt: now(), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(), blocked };
       writeJson(path.join(this.wb.local, 'plans', `${plan.id}.json`), plan); return plan;
     });
   }
-  apply(input: unknown): Receipt {
+  apply(input: unknown, options: { check?: ApplyCheck } = {}): Receipt {
     const data = z.object({ planId: idSchema, expectState: hashSchema.nullable(), confirm: z.literal(true) }).parse(input);
     return withLock(this.wb.canonical, () => {
       const existing = this.receipts().find(r => r.planId === data.planId);
@@ -148,6 +176,7 @@ export class DeploymentService {
       const previousFiles = readDestination(plan.destination), current = stateHash(previousFiles), owner = this.latest(plan.destination);
       invariant(current === data.expectState && current === plan.expectedState, 'TARGET_DRIFTED', 'Destination changed after preview. No files were written.');
       invariant(current === null || (this.owns(owner, plan.itemId) && owner.hash === current), 'TARGET_UNMANAGED', 'Destination ownership changed.');
+      options.check?.({ plan, target, current, owner });
       const receipt: Receipt = { id: randomUUID(), planId: plan.id, itemId: plan.itemId, revision: plan.revision, targetId: plan.targetId, destination: plan.destination, hash: plan.proposedHash, previousHash: current, previousFiles, previousRevision: owner?.itemId === plan.itemId ? owner.revision : null, status: 'applied', createdAt: now(), newSessionRequired: true };
       this.switchBundle(target, receipt, rendered.files, current);
       this.wb.record('deployed', `Deployed approved snapshot to ${target.name}; start a new agent session`, plan.itemId, plan.revision);
@@ -159,29 +188,50 @@ export class DeploymentService {
     invariant(destination.startsWith(root + path.sep), 'INVALID_PATH', 'Destination escapes the enrolled root.'); noLinks(destination);
     const stage = `${destination}.kiln-stage-${receipt.id}`, backup = `${destination}.kiln-backup-${receipt.id}`;
     invariant(!fs.existsSync(stage) && !fs.existsSync(backup), 'RECOVERY_REQUIRED', 'An unfinished deployment needs recovery first.');
-    const journal: Journal = { id: receipt.id, destination, stage, backup, expected, proposed: stateHash(files), receipt, phase: 'prepared' };
+    // Before the journal and the stage: a folder `readDestination` would refuse to read back is never written, even in part.
+    invariant(!files || !tooLargeToInstall(files), 'TARGET_TOO_LARGE', TOO_LARGE_TO_INSTALL.slice('TARGET_TOO_LARGE: '.length));
+    const journal: Journal = { id: receipt.id, destination, stage, backup, expected, proposed: stateHash(files), receipt, phase: 'prepared', touched: false };
     const journalFile = path.join(this.wb.local, 'journals', `${receipt.id}.json`);
     writeJson(journalFile, journal);
+    // `staged`: this attempt created the stage, so it may remove it. `touched`: a rename at the destination succeeded. A rename
+    // that fails moves nothing, so until then the destination is as this attempt found it.
+    let staged = false, touched = false;
     try {
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       if (files) {
-        if (Object.hasOwn(files, '.instruction')) fs.writeFileSync(stage, Buffer.from(files['.instruction'], 'base64'), { flag: 'wx' });
-        else {
-          fs.mkdirSync(stage);
+        if (singleFile(files)) {
+          const fd = fs.openSync(stage, 'wx'); staged = true;
+          try { fs.writeFileSync(fd, Buffer.from(files['.instruction'], 'base64')); } finally { fs.closeSync(fd); }
+        } else {
+          fs.mkdirSync(stage); staged = true;
           for (const [name, content] of Object.entries(files)) { const file = contained(stage, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.from(content, 'base64'), { flag: 'wx' }); }
         }
         invariant(stateHash(readDestination(stage)) === journal.proposed, 'STAGING_FAILED', 'Staged snapshot failed integrity verification.');
       }
       invariant(stateHash(readDestination(destination)) === expected, 'TARGET_DRIFTED', 'Destination changed while staging.');
-      if (fs.existsSync(destination)) fs.renameSync(destination, backup);
-      if (files) fs.renameSync(stage, destination);
+      // On disk before the first move, so that recover() after a crash knows whether the destination may have been touched.
+      journal.touched = true; writeJson(journalFile, journal);
+      if (fs.existsSync(destination)) { fs.renameSync(destination, backup); touched = true; }
+      if (files) { fs.renameSync(stage, destination); touched = true; }
       invariant(stateHash(readDestination(destination)) === journal.proposed, 'APPLY_FAILED', 'Installed snapshot failed verification.');
       journal.phase = 'switched'; writeJson(journalFile, journal);
       this.writeReceipt(receipt);
       journal.phase = 'complete'; writeJson(journalFile, journal);
       this.removeOwnedSibling(backup, root, expected);
     } catch (error) {
-      receipt.status = 'partial'; receipt.error = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
+      if (!touched && !fs.existsSync(backup)) {
+        // Never touched: no receipt, so the copy there keeps its owner, its receipt history and its rollback (a `partial` receipt
+        // would become the folder's latest and disown it). Remove only what this attempt staged, then close the journal with the
+        // failure as the evidence. If that fails, the journal stays open and recover() finishes it the same way.
+        try {
+          if (staged) fs.rmSync(stage, { recursive: true, force: true });
+          writeJson(journalFile, { ...journal, phase: 'complete', touched: false, failed: message } satisfies Journal);
+        } catch { /* Left for recover(). */ }
+        throw error;
+      }
+      // Something moved: recover() decides from the journal, and this receipt says the attempt didn't finish.
+      receipt.status = 'partial'; receipt.error = message;
       this.writeReceipt(receipt);
       throw error;
     }
@@ -321,6 +371,56 @@ export class DeploymentService {
     const result = this.scanned(itemId).flatMap(item => (this.present(item, targets, folders)?.copies ?? []).map(copy => ({ itemId: item.id, destination: copy.destination })));
     this.facts.save();
     return result;
+  }
+  /**
+   * Kiln Cloud's view of this machine (packages/cloud/service.ts): copies of library skills in personal skill locations, by the
+   * folder name on disk, with each copy's state, the digest of its files now and of the approved revision; and every library skill
+   * with its approved digest. `scope` names this library on this machine (sharing consent is given per library) and `library`
+   * the identity its clones share (`kiln.json`), as digests. No paths, no contents, and a title only when the approved revision
+   * is the current one, so a draft's title never leaves. The main process filters this to what the person chose to share.
+   *
+   * Each folder (location and name) is one copy of one item, though several items can find it: a draft reusing an installed
+   * skill's name, or two items under one folder name. The item whose receipt wrote it owns it. A folder Kiln didn't write goes to
+   * the item whose approved revision it holds, then whose current revision it holds, then to an approved item over one never
+   * approved, and finally to the lowest item ID: never to whichever item the library happens to list first.
+   */
+  cloudInventory(): LocalInventory {
+    const approvals = this.wb.approvals(), items = new Map<string, { item: Item; name: string; title: string; approved: string | null }>();
+    for (const item of this.wb.listItems().filter(i => i.kind === 'skill')) {
+      let facts: RevisionFacts; try { facts = this.facts.get(item); } catch { continue; }
+      const name = this.nameOf(item, facts); if (!name || name.length > 100) continue;
+      const approved = this.approvedFacts(item, approvals);
+      items.set(item.id, { item, name, title: approved?.hash === item.revision ? item.title.slice(0, 200) : '', approved: approved?.facts.rendered ?? null });
+    }
+    const locations = new Set<SkillLocation>(this.wb.targets().filter(t => t.scope === 'personal').map(t => skillLocation(t)));
+    const folders = new Map<string, { copy: Installation & { location: SkillLocation }; name: string; digest: string | null; score: number }[]>();
+    for (const copy of this.installations()) {
+      const entry = items.get(copy.itemId), location = copy.location;
+      if (!entry || copy.scope !== 'personal' || !location) continue;
+      const name = path.basename(copy.destination);
+      if (!NAME.test(name) || name.length > 100) continue;
+      const digest = this.states.hash(copy.destination, copy.linked);
+      const score = (copy.receiptId !== null ? 8 : 0) + (digest !== null && digest === entry.approved ? 4 : 0) + (copy.matches ? 2 : 0) + (entry.approved !== null ? 1 : 0);
+      const key = `${location}/${name}`;
+      folders.set(key, [...(folders.get(key) ?? []), { copy: { ...copy, location }, name, digest, score }]);
+    }
+    const copies: LocalInventory['copies'] = [];
+    for (const candidates of folders.values()) {
+      const { copy, name, digest } = candidates.sort((a, b) => b.score - a.score || (a.copy.itemId < b.copy.itemId ? -1 : a.copy.itemId > b.copy.itemId ? 1 : 0))[0];
+      const entry = items.get(copy.itemId)!;
+      locations.add(copy.location);
+      const state = copy.state === 'drifted' ? 'changed' : copy.state === 'external' ? 'external' : copy.outdated ? 'outdated' : 'installed';
+      copies.push({ item: copy.itemId, name, title: entry.title, location: copy.location, state, digest, approved: entry.approved });
+    }
+    let repositoryId: string | null = null;
+    try { repositoryId = z.object({ repositoryId: z.string().uuid() }).parse(readJson(path.join(this.wb.root, 'kiln.json'))).repositoryId; } catch { /* A library without kiln.json has no shared identity. */ }
+    return {
+      scope: createHash('sha256').update(`kiln-cloud-scope/1\n${path.resolve(this.wb.root)}\n${repositoryId ?? ''}`).digest('hex'),
+      // The identity bundles carry too (domain/library-identity.ts): a library without kiln.json may have one of its own.
+      library: libraryIdentity(this.wb.root).library,
+      locations: SKILL_LOCATIONS.filter(l => locations.has(l)), copies,
+      skills: [...items.values()].map(e => ({ item: e.item.id, name: e.name, title: e.item.title.slice(0, 200), approved: e.approved })),
+    };
   }
   installations(itemId?: string | string[]): Installation[] {
     const result: Installation[] = [];
@@ -518,6 +618,8 @@ export class DeploymentService {
     const errors = validateContent(revision); invariant(!errors.length, 'VALIDATION_FAILED', errors.join('\n'));
     const name = this.folderName(item, revision); invariant(name, 'INVALID_SKILL_NAME', 'Give the skill a lowercase hyphenated name in its frontmatter first.');
     const destination = this.skillDestination(target, name, revision);
+    // Refused before anything changes: no approval made, no link removed and no folder set aside for an install that can't happen.
+    invariant(item.kind !== 'skill' || !tooLargeToInstall({ 'SKILL.md': Buffer.from(revision.content).toString('base64'), ...revision.files }), 'TARGET_TOO_LARGE', TOO_LARGE_TO_INSTALL.slice('TARGET_TOO_LARGE: '.length));
     if (!this.approvals().some(a => a.itemId === item.id && a.revision === revision.hash && a.trust === 'local')) {
       this.approve({ id: item.id, revision: revision.hash, reviewer: os.userInfo().username, scope: 'Installed from Kiln', note: 'Approved by choosing Install in Kiln.', waivedChecks: 'Installed directly; no trial evidence linked.' });
       item = this.wb.getItem(item.id);
@@ -642,6 +744,8 @@ export class DeploymentService {
       invariant(approval, 'APPROVAL_REQUIRED', 'No approved revision is available. Review and approve this item before syncing.');
       const revision = this.wb.getRevision(itemId, approval.revision);
       const rendered = this.render(itemId, revision.hash, target, revision, true), destination = rendered.destination;
+      // Before any link is removed or copy set aside, force or not: it could never be installed.
+      if (tooLargeToInstall(rendered.files)) return TOO_LARGE_SKIPPED;
       // A link (symlink or junction) is never followed: skipped, or with force unlinked so a real copy goes in its place.
       if (fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
         if (!options.force) return 'skipped: a link to another folder is there';
@@ -680,10 +784,29 @@ export class DeploymentService {
       catch (error) { return [{ ...receipt, actualHash: null, drifted: true, checkedAt: now(), error: error instanceof Error ? error.message : String(error) }]; }
     });
   }
-  recover() {
-    return withLock(this.wb.canonical, () => readRecords(path.join(this.wb.local, 'journals'), v => v as Journal).filter(j => j.phase !== 'complete').map(journal => {
+  /**
+   * What the journals say about the attempts to carry out `planId`: one still open (`recover()` decides), whether such an open
+   * one may have moved something at the destination, and whether one ended before touching it (no receipt, nothing replaced).
+   */
+  attempts(planId: string) {
+    const journals = readRecords(path.join(this.wb.local, 'journals'), v => v as Journal).filter(j => j.receipt?.planId === planId), open = journals.filter(j => j.phase !== 'complete');
+    return { open: open.length > 0, touched: open.some(j => j.touched !== false), failedUntouched: journals.some(j => j.phase === 'complete' && j.touched === false && typeof j.failed === 'string') };
+  }
+  /** Finishes or undoes interrupted deployments from their journals: all of them, or only the one carrying out `planId`. */
+  recover(options: { planId?: string } = {}) {
+    return withLock(this.wb.canonical, () => readRecords(path.join(this.wb.local, 'journals'), v => v as Journal).filter(j => j.phase !== 'complete' && (options.planId === undefined || j.receipt?.planId === options.planId)).map(journal => {
       const target = this.target(journal.receipt.targetId);
       invariant(path.resolve(journal.destination).startsWith(path.resolve(target.root) + path.sep), 'INVALID_PATH', 'Recovery path escapes target.');
+      if (journal.touched === false) {
+        // Stopped before its first move (the journal says so, written before it): the destination, whatever is there now, was not
+        // touched by it, so no receipt is written and its owner and rollback stay. The stage is this attempt's: named for its
+        // receipt, absent when the journal was written, and anything there is library bytes it was writing.
+        const stage = path.resolve(journal.stage);
+        invariant(stage.startsWith(path.resolve(target.root) + path.sep) && /\.kiln-stage-[a-f0-9-]+$/.test(stage), 'INVALID_PATH', 'Cleanup path is not a managed staging path.');
+        noLinks(stage); fs.rmSync(stage, { recursive: true, force: true });
+        writeJson(path.join(this.wb.local, 'journals', `${journal.id}.json`), { ...journal, phase: 'complete', failed: journal.failed ?? 'Interrupted before the destination was touched.' } satisfies Journal);
+        return { id: journal.id, status: 'not started: nothing was replaced' };
+      }
       const current = stateHash(readDestination(journal.destination));
       if (current === journal.proposed) {
         journal.receipt.status = journal.proposed === null ? (journal.receipt.planId.startsWith('uninstall-') ? 'uninstalled' : 'rolled_back') : 'applied';

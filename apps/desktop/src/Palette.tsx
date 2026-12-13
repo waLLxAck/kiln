@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, typ
 import { Activity, Archive, ArrowLeft, BarChart3, Check, ChevronRight, Copy, CornerDownLeft, Download, ExternalLink, FileCog, FlaskConical, FolderPlus, Gauge, Layers3, MessageSquare, Monitor, Moon, Plus, RefreshCw, Search, Settings, Trash2, WandSparkles, X } from 'lucide-react';
 import type { Item, ItemDetail, Snapshot } from '../../../packages/protocol/schema';
 import { resolveVariables, scoreable } from '../../../packages/domain/text';
+import { useLibraryTheme } from './library-theme';
 import { api, variablesIn } from './api';
 import { Badge, KindIcon } from './components';
 import type { KilnCommand } from './command-names';
@@ -37,8 +38,6 @@ const defaultAction = (item: Item) => item.kind === 'source' ? 'kiln' : item.kin
 const defaultVerb = (item: Item) => ({ kiln: 'Open in Kiln', link: 'Open link', copy: 'Copy' })[defaultAction(item)];
 const kindLabel = (kind: Item['kind']) => kind === 'mcp' ? 'MCP server' : kind[0].toUpperCase() + kind.slice(1);
 const openLabel = (item: Item) => item.kind === 'source' ? 'Open original' : item.kind === 'link' ? 'Open link in browser' : ['file', 'image', 'reference'].includes(item.kind) ? 'Reveal stored file' : 'Open stored file';
-/** The main window's rule: a saved choice, else the library setting, with "system" following the OS. */
-const applyTheme = (setting?: string) => { const chosen = localStorage.getItem('kiln-theme') ?? setting; document.documentElement.dataset.theme = chosen === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : chosen ?? 'dark'; };
 /** Skills keep a YAML header; the preview shows it as a compact key list above the body instead of as a rule and a paragraph. */
 const frontMatter = (content: string) => { const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/); return match ? { header: match[1].split(/\r?\n/).filter(line => line.trim()), body: content.slice(match[0].length) } : { header: [], body: content }; };
 
@@ -77,18 +76,32 @@ export default function Palette() {
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), preview_ = useRef<HTMLElement>(null), hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   // Only those four parts are kept: showing quick search should not hold or re-read the whole library each time.
-  const snapshotAt = useRef(0), settingsRef = useRef<Snapshot['settings'] | null>(null); settingsRef.current = snapshot?.settings ?? null;
-  const loadSnapshot = () => {
-    if (Date.now() - snapshotAt.current < SNAPSHOT_MS) return;
-    snapshotAt.current = Date.now();
-    void api<Snapshot>('snapshot').then(({ usage, installs, items, settings }) => { setSnapshot({ usage, installs, items, settings }); applyTheme(settings.theme); }).catch(e => { snapshotAt.current = 0; setError(String(e)); });
-  };
+  useLibraryTheme(snapshot?.settings.theme);
   useEffect(() => {
-    applyTheme();
+    let snapshotAt = 0, sequence = 0;
+    const loadSnapshot = (fresh = false) => {
+      if (!fresh && Date.now() - snapshotAt < SNAPSHOT_MS) return;
+      snapshotAt = Date.now();
+      const id = ++sequence;
+      void api<Snapshot>('snapshot', {}, { fresh }).then(({ usage, installs, items, settings }) => {
+        if (id === sequence) setSnapshot({ usage, installs, items, settings });
+      }).catch(e => { if (id === sequence) { snapshotAt = 0; setError(String(e)); } });
+    };
     // The last search stays, selected, so typing replaces it and Enter does the same thing again.
-    const shown = () => { applyTheme(settingsRef.current?.theme); clearTimeout(hideTimer.current); setCopied(null); setPending(null); input.current?.focus(); input.current?.select(); setMode('list'); setValues({}); setError(''); setGeneration(g => g + 1); loadSnapshot(); };
-    window.addEventListener('focus', shown); input.current?.focus(); loadSnapshot();
-    return () => { window.removeEventListener('focus', shown); clearTimeout(hideTimer.current); };
+    const shown = () => { clearTimeout(hideTimer.current); setCopied(null); setPending(null); input.current?.focus(); input.current?.select(); setMode('list'); setValues({}); setError(''); setGeneration(g => g + 1); loadSnapshot(); };
+    const changed = () => loadSnapshot(true);
+    const libraryChanged = () => { setGeneration(g => g + 1); changed(); };
+    window.addEventListener('focus', shown);
+    window.addEventListener('kiln:library-changed', libraryChanged);
+    window.addEventListener('kiln:preferences-applied', changed);
+    input.current?.focus(); loadSnapshot();
+    return () => {
+      sequence++;
+      window.removeEventListener('focus', shown);
+      window.removeEventListener('kiln:library-changed', libraryChanged);
+      window.removeEventListener('kiln:preferences-applied', changed);
+      clearTimeout(hideTimer.current);
+    };
   }, []);
   const { actionsOnly, text: q } = parsePaletteQuery(query);
   useEffect(() => {

@@ -29,7 +29,7 @@ Screenshots of Kiln on Windows with a made-up library; the agent's replies in th
 - **An install switch per location** (personal folders and any project folder) for each skill, with every copy shown, including ones edited outside Kiln, and a line-by-line comparison against the approved version.
 - **Capture** text, links, images and files, and **distill a YouTube video** into prompts, techniques, insights and tools, each linked to its minute.
 - **Experiments**: run an exact revision read-only on your own project with Codex or Claude Code, and keep the output and the agent's pass/fail/uncertain verdict with that revision. Add your own verdict beside it, re-test after an edit, or ask the agent to improve the item from a result.
-- **Approval** pins an exact revision and publishes it to your own Kiln repository on GitHub. Only approved revisions are installed; new edits become drafts.
+- **Approval** pins an exact revision. Kiln publishes your approvals to your Kiln repository on GitHub. In a local library (source builds), approvals stay on this machine. New edits become drafts.
 - **Config files**: agent instructions, permissions, MCP settings, hooks and shell profiles in one editor, with syntax checks and previous versions.
 - **A CLI** (`kiln`, from a source build) with JSON results, using the same library and approval rules as the desktop app.
 - **New in 0.25.9**: `kiln sync` catches a machine up in one command: pull the library from GitHub and install every newly approved and listed skill, leaving copies edited on this machine alone unless you pass `--force`.
@@ -54,7 +54,20 @@ The macOS builds have only been started on CI runners; the Linux build has been 
 - **macOS:** drag Kiln to Applications. It is not notarized, so Gatekeeper blocks the first launch: right-click it and choose **Open** (on macOS 15 and later, **Open Anyway** in System Settings → Privacy & Security), or run `xattr -dr com.apple.quarantine /Applications/Kiln.app`.
 - **Linux:** `chmod +x Kiln-0.25.9-x86_64.AppImage` and run it. It needs FUSE 2: `sudo pacman -S fuse2` (Arch), `sudo apt install libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with `--appimage-extract-and-run`. The tar.gz needs no FUSE: unpack it and run `kiln-workbench`. Or install the package with `sudo apt install ./kiln_0.25.9_amd64.deb`. If it exits with a sandbox error, start it with `--no-sandbox`.
 
-You also need Git and the [GitHub CLI](https://cli.github.com/) (`gh`), signed in; first launch creates or opens your Kiln repository on GitHub. Agent runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH. [Install notes in full](docs/GUIDE.md#installing).
+Kiln 0.25.9 needs Git and the [GitHub CLI](https://cli.github.com/) (`gh`), signed in; first launch creates or opens your Kiln repository on GitHub. Source builds also offer **Start with a local library** without GitHub. That library has no automatic backup. You can export it or connect GitHub later. Agent runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH. [Install notes in full](docs/GUIDE.md#installing).
+
+## Free, and Kiln Cloud
+
+The desktop app, CLI, local libraries, GitHub publishing, Git-based machine reports and `kiln sync` are free. None needs a Kiln Cloud account.
+
+**Kiln Cloud is an optional preview for configured source builds.** The 0.25.9 downloads have no Cloud connection.
+
+- **Self-managed.** The [deployment template](docs/KILN_SELF_HOST.md), server, account and guest sites, and clients are MIT-licensed. You can run them without a Kiln subscription. You provide Clerk, Convex and web hosting, manage the access list and cover any provider costs.
+- **Managed.** The hosted pilot is invitation-only. Service operations, deployment tooling and payment processing are private. The public clients can connect to a configured service without any private build dependency.
+
+In a [configured evaluation build](docs/KILN_CLOUD_SETUP.md), publish one approved skill to your encrypted account library. On a second trusted machine, review the files, approve that version locally and preview **Sync here**. The first machine can be off. GitHub is optional.
+
+[The guide](docs/GUIDE.md#kiln-cloud) covers opt-in reports, preferences, expiring guest links and one-way requests. Where the operator enables requests, another machine can refresh its report after confirmation. The pilot disables requests and email delivery. Remote installs require verified signed builds on both machines and remain blocked without release signing identities. See [access, recovery and export help](docs/KILN_CLOUD_SUPPORT.md).
 
 ## Build from source
 

@@ -13,6 +13,10 @@ import type { UpdateResult } from '../../../packages/deployment/service';
 import { applicable, attention, cellStates, counts, isFiltered, noFilter, preset, rowMatches, showsColumn, toggleState } from './machines-filter';
 import { useMachinesFilter } from './view-memory';
 import { InvocationToggle, invocationOf } from './Invocation';
+import { CloudCompare, CloudSwitcher, comparable, useCloud } from './Cloud';
+import { RemoteInbox, RemoteMachineBar, RemoteProvider } from './Remote';
+import { CloudLibrary } from './CloudSync';
+import { ServerSetup } from './CloudServer';
 import './machines.css';
 
 type Props = {
@@ -72,10 +76,12 @@ export function updatedMessage(results: UpdateResult[]) {
  * Machines: every machine that shares this library, as an items × locations matrix per machine and an items × machines
  * overview. This machine is computed live from the snapshot; other machines are their last report on GitHub. Nothing here
  * reaches another machine directly: marks for another machine are committed to its report and take effect when it next syncs.
- * While `multiMachine` is off it is this machine's matrix alone: no reports are read or shared, and adding a machine is coming soon.
+ * While `multiMachine` is off no Git reports are read or shared. Optional Kiln Cloud uses a separate connection.
  */
 export function MachinesView({ snapshot, installations, providers, perform, refresh, onMessage, onSettings, onAddProject, onCompare, onUninstall, onInstall, onOpenItem, onKeep, onInvocation }: Props) {
   const [view, setView] = useState<FleetView | null>(null);
+  // Kiln Cloud (Cloud.tsx), when this build has a deployment: other machines come from there, read-only, instead of Git reports.
+  const { state: cloud } = useCloud();
   // Only the name while multi-machine is off: fleet.view reads other machines' reports and may publish this one.
   const [identity, setIdentity] = useState<MachineIdentity | null>(null);
   const [selected, setSelected] = useState<Selection>('self');
@@ -122,7 +128,12 @@ export function MachinesView({ snapshot, installations, providers, perform, refr
     });
     return [here, ...others];
   }, [view, identity, snapshot, installations, home]);
-  const machine = selected === 'all' ? null : machines.find(m => (selected === 'self' ? m.self : m.id === selected)) ?? machines[0];
+  const cloudOn = !multiMachine && Boolean(cloud) && cloud!.status !== 'unconfigured';
+  const cloudView = cloudOn && cloud!.status === 'connected' && selected !== 'self' && (selected === 'all' || cloud!.machines.some(m => m.id === selected && comparable(m)));
+  // Skills in Kiln Cloud (CloudSync.tsx): the account library, to publish, review and install from.
+  const libraryView = cloudOn && cloud!.status === 'connected' && selected === 'library';
+  const localSelection = multiMachine ? selected : 'self';
+  const machine = localSelection === 'all' ? null : machines.find(m => (localSelection === 'self' ? m.self : m.id === localSelection)) ?? machines[0];
   const explicit = (m: Machine, itemId: string, key: string) => Boolean((m.self ? view?.wanted : view?.machines.find(x => x.id === m.id)?.wanted)?.[itemId]?.includes(key)) || view?.pending.some(e => e.machineId === m.id && e.itemId === itemId && e.location === key && e.wanted);
   // Kind and column choices only when there is something to choose between; a stored choice that no longer applies is ignored.
   const shownMachines = machine ? [machine] : machines;
@@ -157,10 +168,13 @@ export function MachinesView({ snapshot, installations, providers, perform, refr
     : publish?.state === 'failed' ? `Not shared: ${publish.error ?? 'the push failed'}`
     : publish?.sharedAt ? `Shared ${ago(publish.sharedAt)}` : 'Not shared yet';
 
-  return <div className="fleet">
-    {!multiMachine ? <div className="fleet-switcher">
+  const remote = cloudOn && (cloud?.status === 'connected' || cloud?.status === 'connecting') ? cloud : null;
+  const peer = cloudView && cloud?.status === 'connected' ? cloud.machines.find(m => m.id === selected && !m.self && m.status === 'trusted') : null;
+  return <RemoteProvider identity={remote?.keyId}><div className="fleet">
+    {cloudOn ? <CloudSwitcher state={cloud!} selected={cloudView || libraryView ? selected : 'self'} onSelect={id => { setSelected(id); setOpen(null); }} selfName={self.name} selfPlatform={self.platform} perform={perform} onMessage={onMessage} />
+    : !multiMachine ? <div className="fleet-switcher">
       <div className="fleet-machine fleet-here"><span className="fleet-machine-icon"><Monitor size={16} /></span><span className="fleet-machine-text"><b>This machine <span className="fleet-here-meta">· {self.name} · {platformName(self.platform)}</span></b></span></div>
-      <div className="fleet-machine fleet-soon" role="note" aria-label="Add a machine: coming soon"><span className="fleet-machine-icon"><Plus size={16} /></span><span className="fleet-machine-text"><b>Add a machine <span className="fleet-soon-tag">Coming soon</span></b><small>Soon: see and install to your other computers from here.</small></span></div>
+      {cloud && !cloud.server?.restart && <ServerSetup server={cloud.server} />}
     </div>
     : <div className="fleet-switcher" role="tablist" aria-label="Machines">
       {machines.map(m => {
@@ -183,7 +197,12 @@ export function MachinesView({ snapshot, installations, providers, perform, refr
         <button className="button" disabled={!view?.ready || publish?.state === 'queued'} title="Share this machine’s installs with your other machines now" onClick={() => void perform(async () => { await api('fleet.report'); await load(); })}><RefreshCw size={14} />Report now</button>
       </div>
     </div>}
+    {cloud?.server?.restart && <p className="fleet-note" role="status"><b>Server choice saved.</b> Quit Kiln completely and reopen it to apply the change. Your current connection stays the same until then.</p>}
     {view?.fetchError && <p className="fleet-note warn">Couldn’t reach GitHub ({view.fetchError}). Other machines are shown as last fetched.</p>}
+    {remote?.status === 'connected' && <RemoteInbox onReview={() => setSelected('library')} onMessage={onMessage} />}
+    {peer && <RemoteMachineBar key={peer.id} machine={peer} perform={perform} onMessage={onMessage} />}
+    {libraryView ? <CloudLibrary perform={perform} onMessage={onMessage} onOpenItem={itemId => onOpenItem?.(itemId)} onLibraryChanged={refresh} />
+    : cloudView ? <CloudCompare state={cloud as Extract<typeof cloud, { status: 'connected' }>} selected={selected} /> : <>
 
     <div className="fleet-filters">
       <div className="fleet-seg" role="group" aria-label="Show">
@@ -219,7 +238,8 @@ export function MachinesView({ snapshot, installations, providers, perform, refr
       : Overview()}
     {machine && !machine.self && (() => { const unknown = Object.keys(machine.report.copies).filter(id => !snapshot.items.some(i => i.id === id)).length; return unknown ? <p className="fleet-note">{unknown} item{unknown === 1 ? '' : 's'} installed on {machine.name} {unknown === 1 ? 'isn’t' : 'aren’t'} in this library yet. Pull from GitHub to see {unknown === 1 ? 'it' : 'them'}.</p> : null; })()}
     {machine?.self && ThisMachine()}
-  </div>;
+    </>}
+  </div></RemoteProvider>;
 
   function Matrix() {
     const m = machine!, personal = columnsOf(m).filter(l => !isProject(l.key)), projects = columnsOf(m).filter(l => isProject(l.key)), columns = [...personal, ...projects];

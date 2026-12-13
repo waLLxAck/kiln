@@ -3,6 +3,7 @@ import { AgentService } from '../../packages/agent/service';
 import { runFinished } from '../../packages/agent/run-notice';
 import { Workbench } from '../../packages/domain/workbench';
 import { Router } from '../../packages/domain/router';
+import { sharedGate } from '../../packages/domain/cloud-gate';
 import { WorkbenchError } from '../../packages/domain/errors';
 import { pureReads, requestName } from './backend-routes';
 import { LocalDiscovery } from './local-discovery';
@@ -14,8 +15,9 @@ process.on('unhandledRejection', reason => log('worker.unhandledRejection', { me
 process.on('uncaughtException', error => { log('worker.uncaughtException', { message: error.message }); process.exit(1); });
 // The main process watches for silence: a worker stuck in synchronous work stops sending these (Backend's `worker.stall`).
 setInterval(() => parentPort!.postMessage({ heartbeat: true }), 1000).unref();
-// Ordinary desktop actions are programmatic. Only explicit agent actions invoke a provider.
-const routerOptions = { log, composer: null };
+// Ordinary desktop actions are programmatic. Only explicit agent actions invoke a provider. The main process's remote-write gate
+// (cloud-gate.ts) is closed unless main handed this worker its buffer.
+const routerOptions = { log, composer: null, remoteWrites: sharedGate(workerData.remoteWrites) };
 const open = (root: string) => {
   const started = Date.now(), workbench = new Workbench(root, workerData.local);
   workbench.diagnostics = log;
@@ -48,6 +50,9 @@ parentPort!.on('message', request => {
     for (const id of ids) parentPort!.postMessage({ started: id });
     try {
       let data;
+      if (request.method === 'rpc' && ['settings.distill', 'settings.youtube'].includes(request.args[0]) && request.args[2] !== wb.canonical) {
+        throw new WorkbenchError('LIBRARY_CHANGED', 'The library changed meanwhile.');
+      }
       if (request.method === 'rpc' && ['agent.start', 'agent.capture', 'agent.chat'].includes(request.args[0]) && router.clients.installing) throw new Error('Wait for the CLI installation or update to finish before starting an agent.');
       if (request.method === 'attach') {
         if (agent.running || agent.queued) throw new Error('Wait for or cancel active Codex runs before changing libraries.');

@@ -1,0 +1,234 @@
+name: Signed release (dry run)
+
+# Builds Kiln as a signed release for Windows, macOS and Linux, verifies every signature and the release manifest, and uploads
+# the result as workflow artifacts. It never publishes: release.yml (tag pushes) is unchanged and still publishes unsigned builds.
+# Run it by hand once the signing identities exist and the release key is pinned (docs/KILN_CLOUD_RELEASE_TRUST.md, "Setup").
+#
+# Secrets (repository → Settings → Secrets and variables → Actions). Missing signing material fails the relevant platform job.
+#   Linux and manifest jobs: KILN_RELEASE_SIGNING_KEY       Ed25519 seed, base64 (scripts/release-manifest.ts keygen)
+#   Windows:  KILN_WINDOWS_SIGNING = azure:  AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+#             KILN_WINDOWS_SIGNING = pfx:    WIN_CSC_LINK (base64 .pfx), WIN_CSC_KEY_PASSWORD
+#   macOS:    CSC_LINK (base64 Developer ID Application .p12), CSC_KEY_PASSWORD, APPLE_API_KEY_P8 (App Store Connect API key),
+#             APPLE_API_KEY_ID, APPLE_API_ISSUER
+# Variables (not secret): KILN_WINDOWS_SIGNING, KILN_WINDOWS_PUBLISHER_NAME, KILN_AZURE_ENDPOINT, KILN_AZURE_CODE_SIGNING_ACCOUNT,
+#   KILN_AZURE_CERTIFICATE_PROFILE, KILN_WINDOWS_TIMESTAMP_URL (pfx only, optional).
+on:
+  workflow_dispatch:
+
+# Read-only: this workflow can't create a release or push anything.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+          - os: ubuntu-latest
+            platform: linux
+          - os: macos-latest
+            platform: mac
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: git config --global user.name "Kiln CI" && git config --global user.email "ci@users.noreply.github.com"
+      - run: npm test
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
+
+      - name: Check the pinned release and publisher identities
+        run: npx tsx scripts/verify-release-build.ts --check-pins
+
+      # Playwright needs --inspect. On Windows only an NSIS build includes the updater configuration the smoke test checks.
+      - name: Build and smoke-test the unsigned app
+        shell: bash
+        env:
+          KILN_PUBLIC_BUILD: '1'
+        run: |
+          npm run build
+          case "${{ matrix.platform }}" in
+            win)
+              npx electron-builder --win nsis --publish never
+              node scripts/smoke-packaged.mjs release/win-unpacked/Kiln.exe ;;
+            linux)
+              npx electron-builder --dir --publish never
+              sudo apt-get update
+              sudo apt-get install -y xvfb
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+              xvfb-run --auto-servernum node scripts/smoke-packaged.mjs release/linux-unpacked/kiln-workbench ;;
+            mac)
+              npx electron-builder --dir --publish never
+              node scripts/smoke-packaged.mjs "$(ls -d release/mac*/Kiln.app | head -1)/Contents/MacOS/Kiln" ;;
+          esac
+
+      # Only the platform and signing method in use receive their credentials. The Ed25519 seed is needed solely for
+      # the Linux install manifest and the final release manifest.
+      - name: Build the signed Windows app
+        if: matrix.platform == 'win'
+        env:
+          KILN_PUBLIC_BUILD: '1'
+          KILN_WINDOWS_SIGNING: ${{ vars.KILN_WINDOWS_SIGNING }}
+          KILN_WINDOWS_PUBLISHER_NAME: ${{ vars.KILN_WINDOWS_PUBLISHER_NAME }}
+          KILN_WINDOWS_TIMESTAMP_URL: ${{ vars.KILN_WINDOWS_TIMESTAMP_URL }}
+          KILN_AZURE_ENDPOINT: ${{ vars.KILN_AZURE_ENDPOINT }}
+          KILN_AZURE_CODE_SIGNING_ACCOUNT: ${{ vars.KILN_AZURE_CODE_SIGNING_ACCOUNT }}
+          KILN_AZURE_CERTIFICATE_PROFILE: ${{ vars.KILN_AZURE_CERTIFICATE_PROFILE }}
+          AZURE_TENANT_ID: ${{ vars.KILN_WINDOWS_SIGNING == 'azure' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ vars.KILN_WINDOWS_SIGNING == 'azure' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ vars.KILN_WINDOWS_SIGNING == 'azure' && secrets.AZURE_CLIENT_SECRET || '' }}
+          WIN_CSC_LINK: ${{ vars.KILN_WINDOWS_SIGNING == 'pfx' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ vars.KILN_WINDOWS_SIGNING == 'pfx' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: npx electron-builder --config electron-builder.signed.cjs --win --publish never
+
+      - name: Build and notarize the signed macOS app
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          KILN_PUBLIC_BUILD: '1'
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          test -n "$APPLE_API_KEY_P8" || { echo "Missing APPLE_API_KEY_P8"; exit 1; }
+          umask 077
+          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$APPLE_API_KEY"' EXIT
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
+          unset APPLE_API_KEY_P8
+          umask 022
+          npx electron-builder --config electron-builder.signed.cjs --mac --publish never
+
+      - name: Build the Linux app with its signed install manifest
+        if: matrix.platform == 'linux'
+        env:
+          KILN_PUBLIC_BUILD: '1'
+          KILN_RELEASE_SIGNING_KEY: ${{ secrets.KILN_RELEASE_SIGNING_KEY }}
+        run: |
+          npx tsx scripts/release-manifest.ts public-key --require-pinned
+          npx electron-builder --config electron-builder.signed.cjs --linux --publish never
+
+      - name: Verify the Windows signatures and fuses
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npx tsx scripts/verify-release-build.ts release/signed/win-unpacked "release/signed/Kiln-Setup-$version.exe"
+          npx tsx tests/integration/packaged-cli.ts release/signed/win-unpacked/Kiln.exe signed
+          node scripts/launch-check.mjs release/signed/win-unpacked/Kiln.exe
+
+      - name: Verify both macOS downloads and update archives
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          native=$(node -p 'process.arch')
+          for arch in arm64 x64; do
+            mount="$RUNNER_TEMP/kiln-signed-$arch"
+            unzip="$RUNNER_TEMP/kiln-update-$arch"
+            ditto -x -k "release/signed/Kiln-$version-$arch.zip" "$unzip"
+            hdiutil attach "release/signed/Kiln-$version-$arch.dmg" -nobrowse -readonly -mountpoint "$mount"
+            trap 'hdiutil detach "$mount"' EXIT
+            for app in "$mount/Kiln.app" "$unzip/Kiln.app"; do
+              xcrun stapler validate "$app"
+              lipo -verify_arch "$( [ "$arch" = x64 ] && echo x86_64 || echo arm64 )" "$app/Contents/MacOS/Kiln"
+              npx tsx scripts/verify-release-build.ts "$app"
+            done
+            if [ "$arch" = "$native" ]; then
+              npx tsx tests/integration/packaged-cli.ts "$mount/Kiln.app/Contents/MacOS/Kiln" signed
+              node scripts/launch-check.mjs "$mount/Kiln.app/Contents/MacOS/Kiln"
+            fi
+            hdiutil detach "$mount"
+            trap - EXIT
+          done
+
+      - name: Verify the Linux install manifests and fuses
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npx tsx scripts/verify-release-build.ts release/signed/linux-unpacked
+          npx tsx scripts/release-manifest.ts verify-install --app-dir release/signed/linux-unpacked --release "$version" --arch x64
+          # As installed by the .deb, and as unpacked from the tar.gz. (The AppImage adds its own launcher around the app and never
+          # accepts remote installs; it is covered as a whole by the signed release manifest.)
+          mkdir -p "$RUNNER_TEMP/deb" && dpkg-deb -x "release/signed/kiln_${version}_amd64.deb" "$RUNNER_TEMP/deb"
+          test "$(cat "$RUNNER_TEMP/deb/opt/Kiln/resources/package-type")" = deb
+          npx tsx scripts/release-manifest.ts verify-install --app-dir "$RUNNER_TEMP/deb/opt/Kiln" --release "$version" --arch x64
+          mkdir -p "$RUNNER_TEMP/targz" && tar -xzf "release/signed/Kiln-$version-x64.tar.gz" -C "$RUNNER_TEMP/targz"
+          npx tsx scripts/release-manifest.ts verify-install --app-dir "$(dirname "$(find "$RUNNER_TEMP/targz" -maxdepth 2 -type f -name kiln-workbench | head -1)")" --release "$version" --arch x64
+          npx tsx tests/integration/packaged-cli.ts release/signed/linux-unpacked/kiln-workbench signed
+          xvfb-run --auto-servernum node scripts/launch-check.mjs release/signed/linux-unpacked/kiln-workbench
+
+      - name: Collect the signed release files
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir upload
+          case "${{ matrix.platform }}" in
+            win) cp "release/signed/Kiln-Setup-$version.exe" "release/signed/Kiln-Setup-$version.exe.blockmap" release/signed/latest.yml upload/ ;;
+            linux) cp "release/signed/Kiln-$version-x86_64.AppImage" "release/signed/kiln_${version}_amd64.deb" "release/signed/Kiln-$version-x64.tar.gz" release/signed/latest-linux.yml upload/ ;;
+            mac) cp "release/signed/Kiln-$version-arm64.dmg" "release/signed/Kiln-$version-x64.dmg" "release/signed/Kiln-$version-arm64.zip"{,.blockmap} "release/signed/Kiln-$version-x64.zip"{,.blockmap} release/signed/latest-mac.yml upload/ ;;
+          esac
+          ls -l upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiln-signed-${{ runner.os }}
+          path: upload/*
+          if-no-files-found: error
+
+  # Signs one manifest over every file of the release, the feeds included, and checks it against the pinned key.
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kiln-signed-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Add checksums before signing so the downloaded artifact verifies as-is
+        run: |
+          cd "$RUNNER_TEMP/release"
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+      - name: Sign the release manifest
+        env:
+          KILN_RELEASE_SIGNING_KEY: ${{ secrets.KILN_RELEASE_SIGNING_KEY }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npx tsx scripts/release-manifest.ts public-key --require-pinned
+          npx tsx scripts/release-manifest.ts sign-release --require-pinned --dir "$RUNNER_TEMP/release" --release "$version" --commit "$GITHUB_SHA"
+      - name: Verify the release manifest against the pinned key
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npx tsx scripts/release-manifest.ts verify-release --require-feeds --dir "$RUNNER_TEMP/release" --release "$version"
+          (cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiln-signed-release
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error

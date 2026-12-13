@@ -80,6 +80,9 @@ async function checkStatic(run) {
   for (const detail of [/SmartScreen/, /notariz/, /Gatekeeper/, /xattr/, /chmod/, /FUSE|libfuse/, /apt install/, /--no-sandbox/, /AppArmor/]) assert.doesNotMatch(closing, detail, `${label}: no install detail (${detail.source}) in the download section`);
   assert.equal(await page.locator('#download [data-install-note], #download .install-notes').count(), 0, `${label}: no per-platform install notes`);
   assert.doesNotMatch(await page.locator('body').innerText(), /private GitHub repository|account that has access/, `${label}: no private-repository note`);
+  // Kiln Cloud is optional, paid and not available yet: the FAQ says so, and nothing offers a price, a trial or a sign-up.
+  assert.match(await page.locator('.faq').innerText(), /Kiln Cloud, an optional paid service[^]*isn’t in any download yet/, `${label}: Kiln Cloud called optional and not available yet`);
+  assert.doesNotMatch(await page.locator('body').innerText(), /[$€£]\s?\d|per month|free trial|sign up for|subscribe now/i, `${label}: no price, trial or sign-up`);
   assert.ok(await page.locator(`#download a[href="${repository}/releases"]`).count() >= 1, `${label}: link to all releases`);
   assert.ok(await page.locator(`a[href="${kofi}"]`).count() >= 1, `${label}: Ko-fi link`);
   const supportLinks = await page.locator('a[href$="support/"]').evaluateAll(links => links.map(link => link.href));
@@ -137,6 +140,7 @@ async function checkSupport(run) {
   assert.match(await page.title(), /^Support Kiln — /, `${label}: support title`);
   assert.equal(await page.locator('h1').count(), 1, `${label}: one h1`);
   assert.match(await page.locator('h1').innerText(), /free/);
+  assert.match(await page.locator('.support-letter').innerText(), /Giving unlocks nothing[^]*Kiln Cloud[^]*isn’t available yet/, `${label}: giving unlocks nothing; Kiln Cloud not available yet`);
   const button = page.locator('a.kofi-button');
   assert.equal(await button.count(), 1, `${label}: one Ko-fi button`);
   assert.equal(await button.getAttribute('href'), kofi);

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { WorkbenchError } from '../../packages/domain/errors';
+import type { CliLocation } from '../../packages/agent/cli';
 import type { RunFinished } from '../../packages/agent/run-notice';
 import { deadline as defaultDeadline, requestName } from './backend-routes';
 /**
@@ -22,6 +23,11 @@ export type BackendOptions = {
   restartWindowMs?: number;
   /** Milliseconds a call may take once the worker is ready, by name; null for none. Defaults to backend-routes.ts. */
   deadline?: (method: string) => number | null;
+  /**
+   * The main process's Kiln Cloud remote-write gate (packages/domain/cloud-gate.ts `RemoteWriteController.buffer`), handed to every
+   * worker it starts. Absent: the worker refuses every remote write.
+   */
+  remoteWrites?: SharedArrayBuffer;
 };
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; method: string; since: number; startedAt?: number; warned: boolean; posted: boolean; message: { id: number; method: string; args: unknown[] } };
 export class Backend {
@@ -33,6 +39,9 @@ export class Backend {
   /** Called once for every agent run that ends, with what the worker knows about it. */
   onAgentFinished?: (event: RunFinished) => void;
   onLibraryChanged?: () => void;
+  /** Called each time a worker starts (the first and every restart): proposals a previous worker held are gone. */
+  onWorkerStarted?: () => void;
+  onWorkerStopped?: () => void;
   private pending = new Map<number, Pending>();
   /** Calls given up on; a late answer is logged rather than delivered. */
   private abandoned = new Set<number>();
@@ -57,7 +66,9 @@ export class Backend {
   /** Settles once a worker has opened the library, or with the reason Kiln cannot start after the restarts ran out. */
   opened = new Promise<void>((resolve, reject) => { this.markOpened = resolve; this.markFailed = reject; });
   /** `cli` tells the agent service where Kiln's own CLI can be run from, so a chat agent can change the library through it. */
-  constructor(private root: string, private local: string, private log: (event: string, fields?: Record<string, unknown>) => void, private cli: { node: string; script: string }, options: BackendOptions = {}) {
+  private readonly remoteWrites?: SharedArrayBuffer;
+  constructor(private root: string, private local: string, private log: (event: string, fields?: Record<string, unknown>) => void, private cli: CliLocation, options: BackendOptions = {}) {
+    this.remoteWrites = options.remoteWrites;
     this.workerFile = options.workerFile ?? path.join(__dirname, 'backend-worker.cjs');
     this.stallMs = options.stallMs ?? 3000;
     this.restartDelays = options.restartDelays ?? [500, 2000, 5000];
@@ -69,7 +80,8 @@ export class Backend {
     this.timer.unref();
   }
   private spawn() {
-    const worker = this.worker = new Worker(this.workerFile, { workerData: { root: this.root, local: this.local, cli: this.cli } });
+    const worker = this.worker = new Worker(this.workerFile, { workerData: { root: this.root, local: this.local, cli: this.cli, remoteWrites: this.remoteWrites } });
+    this.onWorkerStarted?.();
     this.ready = false; this.spawnedAt = this.lastMessage = Date.now(); this.stall = undefined; this.fatal = undefined; this.lastError = undefined;
     worker.on('message', reply => { if (worker === this.worker) this.receive(reply); });
     worker.on('error', error => { if (worker !== this.worker) return; this.lastError = error; this.log('backend.failed', { message: error.message }); });
@@ -102,6 +114,7 @@ export class Backend {
     this.agentProcesses.clear();
   }
   private crashed(code: number) {
+    this.onWorkerStopped?.();
     const at = Date.now(), reason = this.fatal?.message ?? this.lastError?.message;
     this.ready = false; this.stall = undefined; this.stopAgents();
     this.restarts = this.restarts.filter(time => at - time < this.restartWindowMs);

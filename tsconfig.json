@@ -5,5 +5,5 @@
     "strict": true, "noEmit": true, "esModuleInterop": true, "skipLibCheck": true,
     "resolveJsonModule": true, "types": ["node"]
   },
-  "include": ["apps", "packages", "tests", "vite.config.ts", "playwright.config.ts"]
+  "include": ["apps", "packages", "tests", "convex", "vite.config.ts", "playwright.config.ts", "scripts/release-manifest.ts", "scripts/verify-release-build.ts"]
 }

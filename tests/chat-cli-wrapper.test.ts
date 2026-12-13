@@ -6,6 +6,25 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Workbench } from '../packages/domain/workbench';
 import { AgentService } from '../packages/agent/service';
+import { cliWrapper, desktopCli } from '../packages/agent/cli';
+
+test('signed wrappers have a fixed entry on both platforms, unsigned and development wrappers keep their script paths', () => {
+  const archive = path.resolve('Program Files', 'Kiln', 'resources', 'app.asar');
+  const executable = 'C:\\Program Files\\Kiln\\Kiln.exe';
+  const signed = desktopCli(executable, archive, 'signed');
+  assert.deepEqual(signed, { signedExecutable: executable });
+  const batch = cliWrapper(signed, 'C:\\My %repo%', 'C:\\Chat folder\\local', 'win32');
+  assert.match(batch, /setlocal DisableDelayedExpansion/);
+  assert.ok(batch.endsWith('"C:\\Program Files\\Kiln\\Kiln.exe" --log-level=3 --kiln-cli -- --library "C:\\My %%repo%%" --local "C:\\Chat folder\\local" %*\r\n'));
+  const shell = cliWrapper(desktopCli('/Applications/Kiln App', archive, 'signed'), '/lib', '/chat', 'darwin');
+  assert.equal(shell, `#!/bin/sh\nexec '/Applications/Kiln App' --log-level=3 --kiln-cli -- --library '/lib' --local '/chat' "$@"\n`);
+  for (const text of [batch, shell]) assert.doesNotMatch(text, /ELECTRON_RUN_AS_NODE|\.cjs/);
+  const unsigned = desktopCli(executable, archive, 'unsigned');
+  assert.deepEqual(unsigned, { node: executable, script: path.join(archive + '.unpacked', 'dist/cli/workbench.cjs') });
+  assert.match(cliWrapper(unsigned, 'library', 'local', 'win32'), /set "ELECTRON_RUN_AS_NODE=1"/);
+  const checkout = path.resolve('My Kiln');
+  assert.deepEqual(desktopCli(executable, checkout, 'development'), { node: executable, script: path.join(checkout, 'dist/cli/workbench.cjs') });
+});
 
 test('the chat agent gets a Kiln CLI wrapper its shell can run, with awkward paths quoted', { skip: process.platform === 'win32' && 'Windows keeps the kiln.cmd batch wrapper' }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiln wrapper 'quoted' "));

@@ -68,3 +68,23 @@ test('actions run in the main window; Tab lists the item actions and Esc goes ba
     await expect.poll(() => visibleWindows(app)).toBe(1);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('quick search reaches only its own calls: Kiln Cloud, share links, GitHub publishing and changes answer the main window alone', async () => {
+  const { app, page, root } = await launch();
+  // The code of the refusal, or `ok`: the preload bridge throws `CODE: message`.
+  const ask = (window: Page, method: string, args: unknown = {}) => window.evaluate(async ({ method, args }) => {
+    try { await (window as any).kiln.call(method, args); return 'ok'; } catch (error) { return String((error as Error).message).split(':')[0]; }
+  }, { method, args });
+  try {
+    await create(page, 'Searchable prompt', 'Find me.');
+    const palette = await openPalette(app, page);
+    expect(await ask(palette, 'items.search', { query: 'Searchable' })).toBe('ok');
+    for (const method of ['cloud.state', 'cloud.access', 'cloud.billing', 'cloud.trust', 'cloud.verify', 'cloud.share', 'cloud.signOut', 'cloud.recover', 'cloud.startFresh', 'cloudSync.view', 'cloudPrefs.view', 'share.list', 'approvals.publishGitHub', 'approvals.approve', 'items.update', 'skills.install', 'desktop.settings', 'desktop.attach', 'desktop.export']) {
+      expect(await ask(palette, method), method).toBe('INVALID_SENDER');
+    }
+    // The main window still reaches Kiln Cloud, and quick search still finds and previews items.
+    expect(await ask(page, 'cloud.state')).toBe('ok');
+    await palette.getByRole('combobox', { name: 'Quick search' }).fill('Searchable prompt');
+    await expect(palette.locator('.pal-preview h2')).toHaveText('Searchable prompt');
+  } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});

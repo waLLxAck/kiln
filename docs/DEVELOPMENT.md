@@ -4,7 +4,7 @@ Building, testing, packaging and releasing Kiln. For how the code is organised, 
 
 ## Requirements
 
-Windows, macOS or Linux, Node.js 24 LTS (22.16 or newer), npm, Git. GitHub features additionally require GitHub CLI. Official Codex/Claude clients are optional for manual handoffs; Kiln does not store their authentication or request a model API key.
+Windows, macOS or Linux, Node.js 24 LTS (22.16 or newer), npm, Git. GitHub features additionally require GitHub CLI; the app itself runs without it, with a local library. Official Codex/Claude clients are optional for manual handoffs; Kiln does not store their authentication or request a model API key.
 
 ## Monorepo
 
@@ -15,7 +15,10 @@ One npm workspace repository contains the product and its marketing site, with o
 | `@kiln/desktop` | `apps/desktop/` | Electron shell and React desktop UI |
 | `@kiln/cli` | `apps/cli/` | Command-line interface |
 | `@kiln/marketing` | `apps/marketing/` | Independently built marketing website |
+| `@kiln/account` | `apps/account/` | Kiln Cloud account site: sign-in, approving and removing machines, recovery, access, deleting hosted data; and the separate guest page for share links (`apps/account/share/`) |
 | `@kiln/core` | `packages/` | Shared domain, protocol, storage, agents, Git, deployment and configuration modules |
+
+The Kiln Cloud backend's Convex functions are in `convex/` at the root.
 
 Root scripts coordinate builds and retain the existing desktop packaging paths. Shared TypeScript source is bundled into the desktop and CLI; the marketing site has its own Vite configuration and output directory. Site changes do not require starting Electron.
 
@@ -29,8 +32,11 @@ npm run build               # Desktop + CLI
 npm run build:marketing     # Static website in dist/marketing
 npm run build:all           # Product + website
 npm run preview:marketing   # Serve the built website
+npm run dev:account         # Kiln Cloud account site at http://127.0.0.1:5175
+npm run build:account       # Static account site in dist/account
 npm run check
 npm test
+npm run test:cloud          # Kiln Cloud only (tests/cloud-*.test.ts): backend, desktop services, sync, export, sharing, requests, access
 npm run test:desktop
 npm run package
 npm run dist:win            # on Windows: release/Kiln Setup <version>.exe
@@ -41,6 +47,8 @@ npm run dist:linux          # on Linux: .AppImage and .deb
 Each installer builds on its own platform; `.github/workflows/release.yml` builds all three on GitHub's runners.
 
 `npm run test:desktop` runs isolated Electron tests. The real-install test is skipped by default and must be explicitly enabled; it should only be run against an authorized machine (see [IMPLEMENTATION.md](IMPLEMENTATION.md#executed-checks)). Build outputs and local verification evidence are ignored by Git.
+
+Local libraries (no GitHub) are covered by `tests/local-library.test.ts` (domain gating, the CLI, and that nothing is committed, fetched or published) and by `tests/desktop/setup.spec.ts` and `tests/desktop/local-library.spec.ts` in Electron. Those use `tests/desktop/offline.ts`: a stub `gh` that only records how it was called, no GitHub tokens, update checks off, and, for Kiln Cloud, loopback servers that must receive nothing while signed out.
 
 The CLI runs with `npm run cli -- <command>`; after building, `npm link` makes `kiln` and `workbench` available. Its commands and options are in the [user guide](GUIDE.md#command-line-interface).
 
@@ -68,9 +76,13 @@ Build a newer installer with `npm run dist:win` after increasing `version` in `p
 
 ## Code switches
 
-Every build shows the same renderer; `KILN_PUBLIC_BUILD=1` only affects the update source above. Multi-machine Machines (other machines, the All machines overview, marking items for another machine and sharing machine reports through GitHub) is off in code: `multiMachine` in `apps/desktop/src/features.ts`. While it is off, Machines manages this machine only and shows **Add a machine · Coming soon**, and the app never starts the fleet reporter (`fleet.start`), so nothing writes `workbench/machines/`. The fleet backend (`packages/fleet`) and `tests/fleet.test.ts` stay; the two-machine test in `tests/desktop/machines.spec.ts` is skipped until the switch is turned on again.
+`KILN_PUBLIC_BUILD=1` omits local build paths and enforces [public Cloud origin checks](KILN_CLOUD_RELEASE_TRUST.md#public-build-configuration). The `multiMachine` switch in `apps/desktop/src/features.ts` controls the older Git-based desktop fleet view. It is off, so the desktop never starts `fleet.start`. The CLI still supports explicit `machines report`, `machines list` and `machines mark` through Git. Those reports and marks grant no Cloud access.
+
+Without Cloud configuration, Machines shows this machine and **Add a machine · Coming soon**. Configuring Cloud enables its own machine tiles, opt-in reports and permission controls independently of the Git switch.
 
 ## Releases
+
+The [signed release rehearsal](KILN_CLOUD_RELEASE_TRUST.md#rehearse-offline) uses disposable fixtures in Linux CI. The separate manual signed workflow requires platform signing identities and produces workflow artifacts only. Ordinary builds continue to refuse remote installs.
 
 Pushing a version tag such as `v0.20.0` runs `.github/workflows/release.yml`. It builds Windows, Linux and macOS on their own runners, starts each native packaged app once, and publishes every installer together with the `latest*.yml` update feeds, one `SHA256SUMS.txt` and the notes from [`docs/releases/`](releases/). Both macOS architectures have their binaries and signatures inspected; only the runner's native architecture is launched, so publication does not depend on Rosetta. The packaged smoke check waits for the setup screen and reads the isolated library through the backend; showing the startup splash alone does not pass. Running the workflow by hand is a dry run: it builds everything and uploads the files as workflow artifacts without publishing.
 
@@ -97,6 +109,16 @@ After a freeze, inspect the timestamps and match `requestId` or backend `id` acr
 Library, Git, import and search work run in a background worker with ordered mutations. Pure reads (snapshot, item reads, search, installations, settings; see `apps/desktop/backend-routes.ts`) and read-only GitHub/provider checks run beside that queue, so they never wait behind a mutation that is waiting on Git or the network. The renderer can ask `backend.status`, which the main process answers without the worker, for the pending count, the running call and whether the worker is restarting. The window opens while the worker opens the library. The shared [renderer API](../apps/desktop/src/api.ts) waits for `desktop.ready` before starting renderer read deadlines (20 s by default, with per-method overrides); readiness includes resolving the private library paths. Its readiness promise is shared and retained after success, but cleared after failure so another read can retry. Status probes bypass readiness. Job polling and provider detection start after the first snapshot. For the opening and retry UI, see [Open the app](GUIDE.md#open-the-app); regression coverage is in `tests/renderer-api.test.ts` and `tests/desktop/startup.spec.ts`. Unchanged snapshots skip skill reconciliation and index rebuilding; filesystem changes invalidate that cache.
 
 Verification: `npm test`, `npm run build`, and `npx playwright test tests/desktop/performance.spec.ts tests/desktop/workbench.spec.ts`. The performance fixture creates and imports 217 temporary skills, checks main-loop responsiveness and saved panel widths, and deliberately blocks the renderer to verify diagnostics.
+
+## Kiln Cloud
+
+[Kiln Cloud](GUIDE.md#kiln-cloud) is a preview for configured source builds. The public repository contains a [free self-managed deployment template](KILN_SELF_HOST.md) with the server, account and guest sites and desktop integration. Operators supply Clerk, Convex and hosting. Managed deployment and payment processing are private. Local libraries, GitHub and `kiln sync` remain independent. See the [support notes](KILN_CLOUD_SUPPORT.md) and [design history](KILN_CLOUD_PLAN.md).
+
+Set `KILN_CLOUD_CONVEX_URL` and `KILN_CLOUD_ACCOUNT_URL` for the desktop. Custom API origins also need `KILN_CLOUD_HTTP_URL`. Omit all three to keep Cloud off. [Setup](KILN_CLOUD_SETUP.md) covers the account and guest build variables, access lists and preview checks. Use `KILN_SELF_HOST_USERS` on the server. Reserve unrestricted development access for isolated fixtures with synthetic data.
+
+**Local checks** use synthetic accounts. Run `npm run test:cloud`, including the [inventory consent](KILN_CLOUD_INVENTORY.md), [export and restore](KILN_CLOUD_EXPORT.md) and [request](KILN_CLOUD_REQUESTS.md) suites. `npm run test:desktop` includes the Machines renderer with test backends. The opt-in [integration runs](KILN_CLOUD_LOCAL_TEST.md) use a local Convex backend and a stand-in issuer. For the account page alone, run `node --import tsx --test tests/cloud-account.test.ts tests/cloud-account-disclosure.test.ts tests/cloud-access-ui.test.ts` and `npm run build:account` with the account variables unset.
+
+**Remote requests** are integrated into Machines and default to off. A self-managed pair can test a confirmed refresh of the receiver's existing report. Tests simulate eligible release checks for install requests. There are no real signing identities in [the pins](../packages/updates/release-pins.ts), so ordinary builds refuse both sending and accepting remote installs. [Release trust](KILN_CLOUD_RELEASE_TRUST.md) and the [worker checks](KILN_CLOUD_OPERATIONS.md) are independent requirements. Test **Sync here** directly on the receiving machine.
 
 ## Marketing site
 

@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { Item, ProviderId } from '../../../packages/protocol/schema';
 import type { ProjectLocation, ProjectPreview } from '../../../packages/deployment/projects';
 import { agentFolder } from '../../../packages/domain/agent-format';
 import { api } from './api';
-import { Badge, InlineError, Modal } from './components';
+import { approvesOnInstall, Badge, InlineError, Modal, PublishesToGitHub } from './components';
 import { sourceLabel, useKnownProjects, type KnownProject } from './KnownProjects';
 
 /** Which clients read each project location, from docs/SKILL_LOCATIONS.md. A project gets one target per client: Agents is Codex's. */
@@ -35,6 +35,7 @@ const stateBadge: Record<ProjectPreview['state'], string> = { absent: 'create', 
  */
 export function ProjectInstallDialog({ item, initial, onClose, onDone }: { item?: Item; /** Opens on this project and location, as for a copy found in a folder Kiln doesn't manage. */ initial?: { root: string; location?: ProjectLocation }; onClose: () => void; onDone: (message: string) => void }) {
   const { projects, error: listError, reload } = useKnownProjects();
+  const github = useContext(PublishesToGitHub);
   const [chosen, setChosen] = useState<string[]>(initial ? [initial.root] : []), [root, setRoot] = useState(initial?.root ?? ''), [location, setLocation] = useState<ProjectLocation>(initial?.location ?? 'agents');
   const [preview, setPreview] = useState<ProjectPreview | null>(null), [replace, setReplace] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const skill = !item || item.kind === 'skill';
@@ -93,7 +94,7 @@ export function ProjectInstallDialog({ item, initial, onClose, onDone }: { item?
       <div className="plan-summary"><Badge status={stateBadge[preview.state]} /><code className="path-text">{preview.destination}</code></div>
       <p>{stateText[preview.state]}</p>
       {!preview.enrolled && <p className="small muted">Installing adds this folder to your projects as “{preview.name}”.</p>}
-      {!preview.approved && <p className="notice">This draft is not approved yet. Installing approves exactly this revision and pushes it to your Kiln repo on GitHub.</p>}
+      {!preview.approved && <p className="notice">{approvesOnInstall(github)}</p>}
       {preview.problem && <InlineError error={preview.problem} />}
       {needsConfirm && <label className="check-row"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} /><span>Set the existing folder aside (kept under Kiln’s private data, not deleted) and install this revision in its place</span></label>}
     </div>}

@@ -20,7 +20,8 @@ export const locationsFor = (item: Item, locations: Location[]) => locations.fil
 export const locationName = (item: Item, provider: Provider) => item.kind === 'agent' ? provider.label : primarySkillLabel(provider.id);
 
 /**
- * Draft, Testing or Approved in plain words. An approved revision shows whether it reached GitHub; a draft on top of an earlier
+ * Draft, Testing or Approved in plain words. An approved revision shows whether it reached GitHub (a local library's never does, and
+ * shows no GitHub mark); a draft on top of an earlier
  * approval says so, because what is installed is still the approved one. A source is material, so it shows what was made from it.
  */
 export function StatusCell({ item, approvals, publication, made = 0 }: { item: Item; approvals: Approval[]; publication: ApprovalStatus; made?: number }) {
@@ -28,7 +29,7 @@ export function StatusCell({ item, approvals, publication, made = 0 }: { item: I
   if (['archived', 'rejected'].includes(item.status)) return <Badge status={item.status} />;
   const earlier = item.status !== 'approved' && approvals.some(a => a.itemId === item.id && a.revision !== item.revision && a.trust === 'local' && !a.revokedAt);
   if (item.status === 'approved' || earlier) return <span className="lib-status" title={statusHelp[publication]}>
-    {publication === 'approved' ? <span className="lib-pill ok"><Check size={11} />Approved</span> : <Badge status={publication} />}{earlier ? <span className="lib-newer">+ newer draft</span> : publication === 'approved' && <Github size={13} className="lib-pushed on" aria-label="On GitHub" />}
+    {publication === 'approved' || publication === 'approved_locally' ? <span className="lib-pill ok"><Check size={11} />Approved</span> : <Badge status={publication} />}{earlier ? <span className="lib-newer">+ newer draft</span> : publication === 'approved' && <Github size={13} className="lib-pushed on" aria-label="On GitHub" />}
   </span>;
   return item.status === 'testing' ? <span className="lib-pill warn" title={statusHelp.testing}>Testing</span> : <span className="lib-pill" title={statusHelp.captured}>Draft</span>;
 }

@@ -1,10 +1,10 @@
 import { skillLocation, skillLocationLabel, targetSkillsFolder, sharedSkillReaders, compatibilityChecked } from '../../../packages/providers/skill-locations';
 import { agentFolder } from '../../../packages/domain/agent-folder';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Check, CircleArrowUp, Download, FileDiff, FolderOpen, Link2, Settings, TriangleAlert } from 'lucide-react';
 import type { Installation, Item, Provider, ProviderId, Snapshot, Target } from '../../../packages/protocol/schema';
 import { api } from './api';
-import { Badge, InlineError, Modal, providerName } from './components';
+import { approvesOnInstall, Badge, InlineError, Modal, providerName, PublishesToGitHub } from './components';
 import { FolderComparison } from './Compare';
 import { updateMessage, type UpdateResult } from './InstallUpdates';
 import { KeepButton, KeptDialog, keepExplanation, type KeepResult } from './KeepChanges';
@@ -65,6 +65,7 @@ export function SkillLocationSettings({ providers, targets, onSet }: { providers
 /** Explains exactly what will happen in the agent folder before installing or removing. */
 export function SkillInstallDialog({ item, provider, target, installations, approved, settings, onClose, onDone, reload }: { item: Item; provider: Provider; target: Target; installations: Installation[]; approved: boolean; settings?: Snapshot['settings']; onClose: () => void; onDone: (message: string) => void; /** Re-reads the library when Keep finds the item changed meanwhile. */ reload?: () => Promise<void> }) {
   const { state, installation } = skillState(item, target, installations);
+  const github = useContext(PublishesToGitHub);
   // Project copies name their project, since every project has its own Claude or Agents folder.
   const label = `${target.scope === 'project' ? `${target.name} · ` : ''}${item.kind === 'agent' ? provider.label : skillLocationLabel[skillLocation(target)]}`;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -82,7 +83,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const titles: Record<SkillState, string> = { off: `Install for ${label}`, on: `Remove from ${label}`, outdated: `Update available in ${label}`, linked: `Linked copy in ${label}`, found: `Existing copy in ${label}`, differs: `Different version in ${label}`, drifted: `Edited copy in ${label}` };
   return <Modal title={titles[state]} subtitle={item.title} onClose={onClose} wide={comparing}>
     <code className="path-text">{destination}</code>
-    {state === 'off' && <><p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln copies SKILL.md and the bundled files into this folder.'} Clients that read this location can use it in new sessions.</p>{!approved && <p className="notice">This draft is not approved yet. Installing approves exactly this revision and pushes it to your Kiln repo on GitHub.</p>}</>}
+    {state === 'off' && <><p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln copies SKILL.md and the bundled files into this folder.'} Clients that read this location can use it in new sessions.</p>{!approved && <p className="notice">{approvesOnInstall(github)}</p>}</>}
     {state === 'on' && <p>The installed copy is deleted. Your library keeps the item, its history and approvals, and you can install it again later.</p>}
     {state === 'linked' && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer. Removing deletes only the link; the folder it points to is untouched. Replacing it turns it into a real copy managed by Kiln.</p>}
     {state === 'found' && <p>These files are byte-for-byte the same as the approved version, but Kiln did not put them there. Letting Kiln manage the folder records ownership without rewriting anything, so future updates and removal work from here.</p>}

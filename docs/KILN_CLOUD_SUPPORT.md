@@ -1,0 +1,115 @@
+# Kiln Cloud help
+
+**The public 0.25.9 download does not include Kiln Cloud.** These answers cover [configured preview builds](KILN_CLOUD_SETUP.md). The desktop, CLI, GitHub workflows and `kiln sync` are free. Source builds can also use a free local library without GitHub or a [self-managed service](KILN_SELF_HOST.md) without a Kiln subscription. You provide the hosting and cover any provider costs. See the [user guide](GUIDE.md#kiln-cloud).
+
+## Getting started
+
+- **No Cloud connection.** In a source build, choose **Machines → Connect to your own server**, verify the operator’s addresses and restart Kiln. The website can't add a machine on its own. If the account site says it isn't configured, ask whoever runs the evaluation to check its public build settings.
+- **Access required.** Sign in with the account your operator added. If the account site says access isn’t configured, contact the operator. Signing in alone can’t add a machine. The hosted pilot is invitation-only, with remote requests and email delivery disabled.
+- **Access confirmed but no machine appeared.** Choose **Continue** for an unfinished request in the same tab. Otherwise open **Machines → Add this machine to Kiln Cloud** in the configured desktop. Check the account and fingerprint before typing the code.
+- **Waiting for trust.** On a trusted machine choose **Trust…** and compare the waiting machine's fingerprint. On the new machine choose **Confirm…** and compare the first machine's fingerprint. Stop if either differs. Signing in alone can't open the library. On the first machine, save a recovery key before adding another.
+- **No skills on the second machine.** Reports carry no skill files. Publish an approved test skill from the first machine. On the other, open **Machines → Skills in Kiln Cloud**, choose **Join** if offered, review and approve the exact version, pick a personal location and use **Sync here…**.
+
+## Never send these to support, or to anyone they aren't meant for
+
+Support can diagnose a problem without access to your private data.
+
+- **Share links**, or any part of one. The text after `/share/#` is the key to the skill. Send a link only to the person you made it for, over a channel you trust, and never in an issue or a support request. If one went to the wrong place, revoke it in **Your share links…** and share again.
+- **Codes**: the 8-character code Kiln shows when adding a machine, and email codes for share links. A code is only for the person who asked for it, typed where they asked.
+- **Your recovery key file**, or anything copied out of it.
+- **Files from Kiln's private data folder**, especially `cloud/device-….bin` (this machine's keys).
+- **Passwords, sign-in or verification codes, session tokens, and card or bank details.**
+- **Private skills and readable export files.**
+
+Share the Kiln version, operating system, approximate time, steps and an error label such as `PREVIEW_STALE`. For a machine issue, a fingerprint can help the deployment operator. Check logs and screenshots for private names, paths, credentials, codes and links before sending anything.
+
+## Where to ask
+
+For help with access or a deployment, contact its operator privately. For a problem in Kiln itself, [open an issue](https://github.com/waLLxAck/kiln/issues). Issues are public, so the list above matters twice as much there.
+
+## A machine was lost or stolen
+
+1. On another device, open the account site, sign in and verify it's you.
+2. **Remove** the machine. Machines are listed by fingerprint; your trusted machines show the same fingerprints in **Machines**. Removing a machine remains available if your access changes.
+3. Removal stops Cloud access immediately. It removes that machine's report and permissions. Work already started may finish. Published versions, saved files and installed skills remain. Remaining trusted machines renew the library key.
+4. On a remaining trusted machine, open **Kiln Cloud → Recovery key…**. If prompted, make a fresh recovery file. Verify it is registered before discarding the old one.
+5. Revoke any share links you no longer want working (**Settings → Export & recovery → Your share links…**). Links made by the removed machine stop working by themselves.
+
+Before retiring your last trusted machine, save a recovery file, wait for Cloud confirmation and export what you need. **Kiln Cloud → Sign out on this machine…** stops access here, tries to delete the local keys and asks the server to remove the machine when authenticated. If removal isn't confirmed, use **Remove** on the account site. Signing out of the website alone leaves machines connected.
+
+If **Retry cleanup** appears, check local file permissions and retry. This only retries local deletion. If Kiln couldn't save the sign-out, restarting might reconnect with the previous permissions. Remove that machine on the account site before restarting. Keep the local library and installed skills in place.
+
+## Lost the recovery key
+
+- **You still have a trusted machine.** Use **Kiln Cloud → Recovery key… → Make a new recovery key…** and store the new file offline. Only the newest registered key works.
+- **All trusted machines are gone.** Remove lost machines on the account site. After the last one is removed the library locks. Add a new machine, check its fingerprint and choose **Allow recovery** on the site. Within ten minutes, use **Choose recovery key…** on that machine. Use the file only in Kiln. If the last key update was incomplete, newer material may be unavailable.
+- **No usable file either.** Support can't unlock your library. **Allow a new library…** on the site and **Start over…** on the waiting machine permanently discard the old Cloud library, even if you later find the key. Local libraries, exports and installs survive. You can publish again from a local library with active access.
+
+## Can't get in
+
+- **Can't sign in to the account site.** Use the sign-in page's own recovery for a forgotten password or a lost second factor. Removing machines, recovery and deleting data all ask you to verify again; that can't be skipped. Signing in never unlocks your library by itself: reading it still needs a trusted machine or your recovery key.
+- **"Kiln Cloud didn't accept this machine's keys"** or **this machine was removed.** Choose **Sign out on this machine…**, then **Add this machine to Kiln Cloud** again. A trusted machine has to trust it again.
+- **Kiln Cloud keys are locked.** Unlock the system keyring (Keychain, Windows sign-in, or a Secret Service or KWallet keyring on Linux), then **Try again**. Kiln can't open a device session while its keys are locked.
+- **Kiln Cloud keys can't be read**, for example after copying your profile to another user or keyring. **Try again**, or **Forget…** this machine's keys and remove it on the account site; then add it again.
+- **Can't connect to Kiln Cloud** because the clock is off by more than 15 minutes. Turn on automatic time, then **Check again**.
+- **The machine joined the wrong account.** Kiln shows **Approved for** with that account's masked address. Remove the machine on that account's site, or sign out on the machine, and add it again while signed in to the right account.
+- **Kiln won't add the machine** on Linux without a working keyring: it refuses to keep keys in plain text. Set up a Secret Service or KWallet keyring first.
+
+## Something went stale
+
+- **Adding a machine: the request expired or too many wrong codes were typed.** A request lasts 10 minutes. Choose **Cancel** in Kiln and add the machine again for a new code.
+- **"Open … again" or `PREVIEW_STALE`.** Reopen the preview and review it again. Publishing, review and install previews expire after 15 minutes. A library switch, new version or change to your session can invalidate them sooner.
+- **A publication is waiting.** On reconnect Kiln rechecks approval and account access. A lapse or pause may require fresh review. Check **Skills in Kiln Cloud** for the reason, **Try again** or **Drop**. Inspect a **held** revision and its warnings before publishing it yourself. Sign-out drops waiting publications.
+- **Copy again isn't offered for a link.** Kiln keeps the link in memory only during the same session and library. If it was lost, revoke it in **Your share links…** and share again.
+- **A report has stopped updating.** Check personal locations and selected items in **Kiln Cloud → Share this machine's skills…**. Choices follow individual skills through renames. A library change or an older choice saved by folder name pauses reporting and queues removal of the previous report. Review the new list. Future additions are optional. An excluded item stays out until you select it again.
+
+## Requests between machines
+
+The hosted pilot disables requests. These steps apply where the operator allows them.
+
+- **View only.** Sharing an encrypted report grants no permission. On the receiver, verify the other machine, open **Kiln Cloud → Remote requests…**, enable receiving and give that machine an expiring permission. To ask in the opposite direction, set up a separate permission there.
+- **No refresh or an expired request.** Both machines need to be connected with access. The receiver must already share a report. Choose its tile on the sender and use **Request inventory refresh**. On the receiver, review the sender and confirm in the system dialog. A refresh respects existing exclusions. A new connection or an expired grant can require a new request.
+- **Remote installs blocked.** This is expected. Both clients need signed releases with verified updates. No real signing identities are pinned. Choose **Sync here…** locally. Neither payment nor a grant overrides that check.
+- **Skipped or waiting in a test batch.** Each entry needs its own confirmation. Check the exact current revision is approved on the receiver, the personal target is wanted, mapped and permitted, and the copy is empty or unchanged and Kiln-owned. **Cancel waiting** stops pending entries. **Retry failed** opens a new preview. Only a verified install confirms the receiver checked the written files. Rollback stays local.
+- **Stop requests.** Turn off receiving even offline. Work already started may finish. Revoke a grant if you don't want it to resume when enabled. Requests can never run arbitrary commands, approve a revision or install unattended.
+
+## A version or draft didn't come in
+
+- **Keep as draft or Approve here is refused because of your own draft.** Kiln never replaces an unapproved draft. Approve or discard your draft, then **Review…** again.
+- **Can't open here yet.** This machine can't verify or decrypt that version. Check trust and fingerprints, then choose **Check again**. A current recovery key can unlock earlier key history. If a version stays unreadable, try a trusted machine with the right keys. Keep any local copies.
+- **Older state served.** Kiln Cloud answered with something older than this machine already saw, so Kiln offers nothing for that skill. **Check again** later; if it stays, tell whoever runs the deployment.
+- **Sync here left a skill alone.** That's on purpose: the reason is next to it, for example **Edited outside Kiln**, **Not installed by Kiln** or not approved here yet. Approve it here, or deal with the copy on the skill's page, then **Sync here** again.
+- **Two versions are waiting.** Two machines published at about the same time. **Compare versions…**, then **Make current** for the one you want and **Set aside** the other. Nothing was lost.
+
+## Guest links
+
+- **A share link won't save.** Use **Open** on a connected desktop configured for the link's site, even while signed out. With no matching deployment, check the site with the sender and use the browser. **Save as draft** works once per preview and in the same library. A restricted link needs a new inbox code when reopened. Ask the sender about expired, revoked or unavailable links.
+- **No email code.** Check the exact address with the sender and look in spam. The same response is shown for a wrong address. Codes expire after ten minutes. The service briefly processes the address and code, stores keyed checks and queues both encrypted for delivery. The mail provider, Resend, sees the address and code and may retain delivery logs. It gets no link or skill.
+- **A link leaked.** Anyone with an unrestricted link can decrypt its separate copy of one skill. Revoke immediately in **Settings → Export & recovery → Your share links…** from a connected, trusted machine. Revocation stops new downloads. Recipients keep saved copies.
+
+## Billing
+
+Self-managed and pilot accounts use an access list. There is no checkout. Export before the operator removes access. The subscription rules below apply only where the managed service offers billing. The account site shows status, usage and deadlines. Stripe handles payment and cancellation. Never give support payment credentials.
+
+- **Payment failed.** Initial access requires a confirmed payment. A failed renewal can keep access for up to 16 days after the last paid period unless the subscription ends sooner. Use **Manage subscription** to update payment details.
+- **Read-only.** A hold or a confirmed lapse can leave downloads, review, **Sync here**, export, link revocation, machine removal and deletion available. Publishing, new links, reports, preference uploads, remote requests and ordinary enrollment stop. A locked library with no occupied places can add one recovery machine while read access lasts.
+- **Cancelling.** A scheduled cancellation keeps access through the paid period. A confirmed end starts a 30-day read-only export window. After the deadline hosted content is eligible for deletion. Check the date on the site or in Machines.
+- **Duplicate charge or refund.** Contact the deployment operator privately. Start with the date and amount on the Stripe receipt.
+
+## Export, deletion and limits
+
+- **Keep a copy.** While you still have access, use a connected, trusted machine and **Machines → Skills in Kiln Cloud → Export…**. Check excluded or unreadable versions. Use **Save all** for numbered files, check counts and retry incomplete groups under fresh names. Store the readable JSON privately. Use **Settings → Export & recovery → Restore export** once per file. In a fresh library these become unapproved drafts. See [export and restore](KILN_CLOUD_EXPORT.md).
+- **Delete now.** **Delete Kiln Cloud data** asks for `DELETE` and fresh verification. Machines lose access immediately. Hosted content is removed in the background. If you have a subscription, **charges may continue until Stripe confirms cancellation.** Check **Manage subscription** and tell the operator if cancellation failed. No automatic refund applies. Sign-in and any payment records remain separate. The deletion receipt expires after 90 days. Backups follow the operator's schedule. Local files, GitHub and previously downloaded guest copies remain.
+- **All machine places are used.** Remove a machine you no longer use on the account site. Waiting devices and pending approvals count too.
+- **Storage is full.** **Skills in Kiln Cloud** shows how much your published skills use, and share links count toward the account’s storage too. Revoking share links you no longer need frees their space at once. Withdrawing a skill frees nothing. Withdrawn versions, and the last three earlier versions of each skill, stay stored. Older versions are deleted as newer ones push them out of those three. A single published skill can't be deleted yet. **Delete Kiln Cloud data** removes hosted content across the whole account.
+
+## Using Kiln offline
+
+You can edit, approve, install and roll back local work without Cloud. GitHub and agents may need their own connections. Last-known reports can be stale or absent. **Stop sharing** queues report removal. **Stop syncing here** keeps the setting on this machine. Disabling remote requests and signing out locally also work offline. Review, **Sync here**, Cloud export, requests and guest link operations need a connection. Ordinary signed-out use makes no background Cloud calls.
+
+## For whoever runs a deployment
+
+- Never request keys, codes, links or export files. An unrestricted link works for anyone who has it. If someone sends one, leave it unopened and ask them to revoke it.
+- The mail provider may retain the recipient address and code for messages it delivers. Restrict access to delivery logs and document the provider’s retention period.
+- Check the [server access list](KILN_SELF_HOST.md) and the account’s Clerk identity. Operators can pause uploads, remote requests or adding machines with `operations:pause`. Check `operations:controls` before resuming. The hosted pilot always blocks remote requests.
+- Setup, hosting rules and limits are in [KILN_CLOUD_SETUP.md](KILN_CLOUD_SETUP.md). Recovery, guest links and manual sync each have their own document: [KILN_CLOUD_RECOVERY.md](KILN_CLOUD_RECOVERY.md), [KILN_CLOUD_SHARING.md](KILN_CLOUD_SHARING.md), [KILN_CLOUD_SYNC.md](KILN_CLOUD_SYNC.md).

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { idSchema, hashSchema, type SkillInvocation } from '../protocol/schema';
 import { invariant } from './errors';
-import { Workbench } from './workbench';
+import { prepareLocalLibrary, Workbench } from './workbench';
 import { DeploymentService, type UpdateResult } from '../deployment/service';
 import { readInvocation, setModelInvocation } from './invocation';
 import { checkpoint, gitDiff, gitStatus, inventory, sync } from '../git/service';
@@ -22,11 +22,15 @@ import { applyMigration, migrationPlan } from '../git/migration';
 import { HomeFiles } from '../home/service';
 import { SessionStartMeter } from '../home/session-start';
 import { FleetService, type FleetOptions } from '../fleet/service';
+import { reportTriggers } from '../fleet/triggers';
 import { ProjectInstalls } from '../deployment/projects';
 import { RepoImports } from './repo-import';
 import { McpServers } from '../deployment/mcp';
 import { UsageService, type LibraryView } from '../usage/service';
 import { factsCache } from './revision-facts';
+import { CloudLocal } from './cloud-local';
+import { CloudOperations } from './cloud-operations';
+import type { RemoteWriteGate } from './cloud-gate';
 
 import { BackgroundFetch, pullFetched, pushToGitHub, type PullResult } from '../git/sync';
 import { GitQueue } from '../git/queue';
@@ -35,9 +39,7 @@ import { git } from '../git/run';
 const sourceSchema = z.object({ source: z.string().min(1).optional() });
 /** Methods that can change how published items are organised or which installs are wanted; see `Router.organiseSoon`. */
 const organisingMethods = new Set(['items.move', 'items.reorder', 'items.meta', 'items.update', 'items.consolidate', 'items.unconsolidate', 'items.distinct', 'collections.save', 'collections.create', 'collections.rename', 'collections.move', 'collections.delete', 'skills.install', 'skills.remove', 'skills.removeAllLocal', 'skills.sync', 'library.sync', 'skills.import', 'deploy.apply', 'deploy.uninstall', 'deploy.rollback', 'deploy.approveKept']);
-export type RouterOptions = { log?: (event: string, fields?: Record<string, unknown>) => void; /** Overrides the commit-message writer (tests inject a stub); `null` skips the agent and uses the plain message. */ composer?: Composer | null; /** Writes revision notes the user left empty; defaults to the commit-message model, `null` (or `composer: null`) keeps the placeholder. */ describer?: Describer | null; home?: HomeFiles; /** Machine reports: app version, publish timing. Reporting after changes starts only with `fleet.start`. */ fleet?: Omit<FleetOptions, 'log'> };
-/** Calls that change what this machine's report says; each schedules a publish once reporting has started. */
-const reportTriggers = new Set(['skills.invocation', 'skills.install', 'skills.remove', 'skills.removeAllLocal', 'skills.update', 'skills.updateOutdated', 'deploy.apply', 'deploy.rollback', 'deploy.uninstall', 'deploy.recover', 'deploy.keepCopy', 'deploy.approveKept', 'projects.install', 'projects.forget', 'targets.enroll', 'targets.remove', 'approvals.approve', 'approvals.unapprove', 'items.purge', 'items.restore', 'items.consolidate', 'items.unconsolidate']);
+export type RouterOptions = { log?: (event: string, fields?: Record<string, unknown>) => void; /** Overrides the commit-message writer (tests inject a stub); `null` skips the agent and uses the plain message. */ composer?: Composer | null; /** Writes revision notes the user left empty; defaults to the commit-message model, `null` (or `composer: null`) keeps the placeholder. */ describer?: Describer | null; home?: HomeFiles; /** Machine reports: app version, publish timing. Reporting after changes starts only with `fleet.start`. */ fleet?: Omit<FleetOptions, 'log'>; /** The desktop main process's gate for Kiln Cloud remote writes (cloud-gate.ts). Absent: every remote write is refused. Never set by the CLI. */ remoteWrites?: RemoteWriteGate };
 /**
  * What `skills.invocation` did: `changed` is false when the skill already said so. `approval`: `carried` when the new revision is
  * approved (the approval carried over from a flag-only change), `draft` when it waits for the user. `update` is what happened to
@@ -72,6 +74,10 @@ export class Router {
   readonly mcp: McpServers;
   /** Skill use and token spend from this machine's Claude Code and Codex logs (packages/usage); machine-private. */
   readonly usage: UsageService;
+  /** Kiln Cloud's local half: freezing, receiving, approving and installing exact revisions (cloud-local.ts). Main process only. */
+  readonly cloudLocal: CloudLocal;
+  /** Kiln Cloud remote requests: propose, apply, status and cancel for one exact install, behind the main process's gate (cloud-operations.ts). Main process only. */
+  readonly cloudOperations: CloudOperations;
   /** Names each skill revision installs under, for mapping logged uses to items; keyed by revision hash. */
   private usageNames = new Map<string, string[]>();
   private readonly describer: Describer | null;
@@ -79,7 +85,8 @@ export class Router {
   constructor(readonly wb: Workbench, options: RouterOptions = {}) {
     this.deployments = new DeploymentService(wb);
     this.fetcher = new BackgroundFetch(wb, this.gitQueue);
-    this.publisher = new Publisher(wb, options.log, options.composer, this.gitQueue, this.fetcher);
+    // No commit carries a revision held back from GitHub (cloud-local.ts), not even beside another revision of the same item.
+    this.publisher = new Publisher(wb, options.log, options.composer, this.gitQueue, this.fetcher, () => this.cloudLocal.githubHoldCheck());
     this.describer = options.describer !== undefined ? options.describer : options.composer === null ? null : codexDescriber;
     this.log = options.log ?? (() => {});
     this.clients = new OfficialClients({ stateFile: path.join(path.dirname(wb.local), 'official-clients.json'), onProcess: (pid, running) => this.log('agent.process', { pid, running }) });
@@ -89,6 +96,8 @@ export class Router {
     this.projects = new ProjectInstalls(wb, this.deployments, () => this.home.savedProjects(), args => this.installSkill(args));
     this.mcp = new McpServers(wb, this.home);
     this.usage = new UsageService({ local: wb.local, home: this.home.home, env: this.home.env });
+    this.cloudLocal = new CloudLocal(wb, this.deployments);
+    this.cloudOperations = new CloudOperations(wb, this.deployments, options.remoteWrites);
     this.sessionStart = new SessionStartMeter({ home: this.home.home, env: this.home.env, projects: () => [...wb.targets().filter(t => t.scope === 'project').map(t => t.root), ...this.home.savedProjects()] });
   }
   /** Saves the revision at once, then fills in a generated note in the background when the user left "What changed?" empty. */
@@ -230,6 +239,10 @@ export class Router {
       case 'github.clone': return cloneGitHub(args);
       case 'github.publish': return publishGitHub(args);
       case 'repository.status': return standardStatus(this.wb.root);
+      // A library used without GitHub: only a folder of Kiln's own qualifies, checked in the domain (Workbench.localStatus).
+      case 'repository.localStatus': return this.wb.localStatus();
+      case 'repository.useLocally': z.object({ confirm: z.literal(true) }).parse(args); return this.wb.useLocally();
+      case 'repository.prepareLocal': return prepareLocalLibrary(args);
       case 'repository.create': return initialiseRepository(args);
       case 'repository.infrastructurePlan': return infrastructurePlan(this.wb.root);
       case 'repository.upgrade': return applyInfrastructure(this.wb.root, z.object({ expect: z.string(), confirm: z.literal(true) }).parse(args).expect);
@@ -309,6 +322,8 @@ export class Router {
       case 'skills.draft': return this.wb.derive(args);
       case 'approvals.approve': return this.approve(args);
       case 'approvals.unapprove': return this.unapprove(args);
+      case 'approvals.githubHeld': return this.cloudLocal.githubHolds();
+      case 'approvals.publishGitHub': return this.publishToGitHub(args);
       case 'trials.create': return this.wb.prepareTrial(args);
       case 'trials.finish': return this.wb.finishTrial(args);
       case 'trials.delete': return this.wb.deleteTrial(args);
@@ -319,6 +334,32 @@ export class Router {
       case 'deploy.rollback': return this.deployments.rollback(args);
       case 'deploy.uninstall': return this.deployments.uninstall(args);
       case 'deploy.installations': return this.deployments.installations(z.object({ itemId: idSchema.optional() }).parse(args).itemId);
+      // For the main process's Kiln Cloud service only; the desktop never forwards it from a window (apps/desktop/main.ts).
+      case 'cloudLocal.inventory': return this.deployments.cloudInventory();
+      // Synced preferences (packages/cloud/preferences.ts), for the same service only: the theme and distillation types, nothing else.
+      case 'cloudLocal.preferences': return this.wb.syncedPreferences();
+      case 'cloudLocal.applyPreferences': return this.wb.applySyncedPreferences(args);
+      // Manual sync (cloud-local.ts), for the same service only. None of these is ever pushed to GitHub.
+      case 'cloudLocal.identity': return this.cloudLocal.identity(args);
+      case 'cloudLocal.catalog': return this.cloudLocal.catalog();
+      case 'cloudLocal.previewFreeze': return this.cloudLocal.previewFreeze(args);
+      case 'cloudLocal.freeze': return this.cloudLocal.freeze(args);
+      case 'cloudLocal.saveCleanedDraft': return this.cloudLocal.saveCleanedDraft(args);
+      case 'cloudLocal.stage': return this.cloudLocal.stage(args);
+      case 'cloudLocal.discard': return this.cloudLocal.discard(args);
+      case 'cloudLocal.previewIncoming': return this.cloudLocal.previewIncoming(args);
+      case 'cloudLocal.keepDraft': return this.cloudLocal.keepDraft(args);
+      case 'cloudLocal.approve': return this.cloudLocal.approve(args);
+      case 'cloudLocal.previewInstall': return this.cloudLocal.previewInstall(args);
+      case 'cloudLocal.applyInstall': return this.cloudLocal.applyInstall(args);
+      case 'cloudLocal.verify': return this.cloudLocal.verify(args);
+      case 'cloudLocal.rollback': return this.cloudLocal.rollback(args);
+      case 'cloudLocal.export': return this.cloudLocal.export(args);
+      // Remote requests (cloud-operations.ts), for the main process's request handler only: refused unless it opened its gate.
+      case 'cloudLocal.remotePropose': return this.cloudOperations.propose(args);
+      case 'cloudLocal.remoteApply': return this.cloudOperations.apply(args);
+      case 'cloudLocal.remoteStatus': return this.cloudOperations.status(args);
+      case 'cloudLocal.remoteCancel': return this.cloudOperations.cancel(args);
       case 'deploy.drift': return this.deployments.drift();
       case 'deploy.compare': return this.deployments.compare(args);
       case 'deploy.recover': return this.deployments.recover();
@@ -366,20 +407,40 @@ export class Router {
     this.fleet.unpoint(marks.filter(m => result.restored.includes(m.itemId)), result.kept.id);
     return result;
   }
+  /**
+   * Queues the commit and push of an approval (or unapproval) to GitHub, unless the revision is held back: one received from Kiln
+   * Cloud reaches GitHub only through `publishToGitHub`, an explicit separate choice, however it was approved.
+   */
+  private pushApproval(action: 'approve' | 'unapprove', itemId: string, revision: string) {
+    if (!this.wb.repositoryState().ready || this.cloudLocal.githubHeld(itemId, revision)) return null;
+    return this.publisher.enqueue(action, itemId, revision);
+  }
   /** Approval is recorded at once; the commit and push to GitHub follow in the background and show up under `publish`. */
   approve(args: unknown) {
     const approval = this.wb.approve(args);
-    if (this.wb.repositoryState().ready) this.publisher.enqueue('approve', approval.itemId, approval.revision);
+    this.pushApproval('approve', approval.itemId, approval.revision);
     return approval;
   }
   unapprove(args: unknown) {
     const item = this.wb.unapprove(args);
-    if (this.wb.repositoryState().ready) this.publisher.enqueue('unapprove', item.id, item.revision);
+    this.pushApproval('unapprove', item.id, item.revision);
     return item;
   }
-  /** Update and keep actions may approve on the way; that approval is pushed to GitHub like an explicit Approve. */
+  /**
+   * Publishes an approved revision held back from GitHub (received from Kiln Cloud) to GitHub: the person's explicit choice,
+   * confirmed, for this exact revision only (other held revisions of the item stay out of its commit). The commit and push follow
+   * in the background like any approval's.
+   */
+  publishToGitHub(args: unknown) {
+    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, confirm: z.literal(true) }).parse(args);
+    invariant(this.wb.repositoryState().ready, 'REPOSITORY_NOT_READY', 'Connect this library to GitHub first.');
+    invariant(this.wb.approvals().some(a => a.itemId === data.itemId && a.revision === data.revision && a.trust === 'local'), 'APPROVAL_REQUIRED', 'Approve this exact revision on this machine first.');
+    this.cloudLocal.releaseGitHubHold(data.itemId, data.revision);
+    return this.publisher.enqueue('approve', data.itemId, data.revision);
+  }
+  /** Update and keep actions may approve on the way; that approval is pushed to GitHub like an explicit Approve (unless held). */
   private published<T extends { itemId: string; approved: boolean; revision: string }>(result: T) {
-    if (result.approved && this.wb.repositoryState().ready) this.publisher.enqueue('approve', result.itemId, result.revision);
+    if (result.approved) this.pushApproval('approve', result.itemId, result.revision);
     return result;
   }
   /**
@@ -398,9 +459,11 @@ export class Router {
     const approved = this.wb.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local');
     if (next.content === before.content && JSON.stringify(next.files) === JSON.stringify(before.files)) return { itemId: item.id, title: item.title, revision: item.revision, changed: false, approval: approved ? 'carried' : 'draft', invocation: readInvocation(next), update: null };
     const updated = this.updateItem({ id: item.id, expect: item.revision, summary: data.model ? 'Model invocation turned on' : 'Model invocation turned off', value: next });
+    // A flag change of a revision held back from GitHub is held too, approved or not: recorded before any approval of it exists.
+    this.cloudLocal.carryGitHubHold(item.id, item.revision, updated.revision);
     if (!approved) return { itemId: item.id, title: item.title, revision: updated.revision, changed: true, approval: 'draft', invocation: readInvocation(next), update: null };
     this.wb.approveFlagChange({ id: item.id, revision: updated.revision, from: item.revision });
-    if (this.wb.repositoryState().ready) this.publisher.enqueue('approve', item.id, updated.revision);
+    this.pushApproval('approve', item.id, updated.revision);
     return { itemId: item.id, title: item.title, revision: updated.revision, changed: true, approval: 'carried', invocation: readInvocation(next), update: this.deployments.updateInstalls({ itemId: item.id }) };
   }
   /**
@@ -432,13 +495,13 @@ export class Router {
     facts.save();
     return { skills, titles: Object.fromEntries(items.map(i => [i.id, i.title])), receipts: this.deployments.receipts(), ...(withCopies ? { copies: () => this.deployments.locate(skills.map(s => s.id)) } : {}) };
   }
-  /** Installing an unapproved revision approves it first, so the same push to GitHub happens as with an explicit Approve. */
+  /** Installing an unapproved revision approves it first, so the same push to GitHub happens as with an explicit Approve (unless held). */
   installSkill(args: unknown) {
     const { itemId } = z.object({ itemId: idSchema }).passthrough().parse(args);
     const before = this.wb.getItem(itemId).revision;
     const wasApproved = this.wb.approvals().some(a => a.itemId === itemId && a.revision === before && a.trust === 'local');
     const result = this.deployments.installSkill(args);
-    if (!wasApproved && this.wb.repositoryState().ready) this.publisher.enqueue('approve', itemId, before);
+    if (!wasApproved) this.pushApproval('approve', itemId, before);
     return result;
   }
 }

@@ -6,7 +6,7 @@ import { inStage, matchesQuery, narrowest, parseTyped, railCounts, sameToken, st
 import { primarySkillLabel } from '../../../packages/providers/skill-locations';
 import { SkillLocationSettings } from './Skills';
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useState, useRef, type MouseEvent } from 'react';
-import { Activity, ArrowRight, ChevronRight, Copy, Download, ExternalLink, Folder, FolderGit2, FolderInput, FolderOpen, FolderPlus, FolderX, Github, Layers3, MessageSquare, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Settings, Star, Terminal, Trash2, Upload, X } from 'lucide-react';
+import { Activity, ArrowRight, ChevronRight, Copy, Download, ExternalLink, Folder, FolderGit2, FolderInput, FolderOpen, FolderPlus, FolderX, Github, Layers3, Link2, MessageSquare, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Settings, Star, Terminal, Trash2, Upload, X } from 'lucide-react';
 import { coalesce, detailReducer, errorText, focusReloads, idleDetail, itemStamp, jobsSignature, pendingPublish, publishSignature, STEP_READ_MS, type DetailState } from './load-state';
 import { ErrorBoundary, LoadError, Waiting } from './Loading';
 import { Setup, type PreviousLibrary } from './Setup';
@@ -28,6 +28,8 @@ import { QueryBar } from './QueryBar';
 import { useLibrarySearch } from './library-search';
 import { rankItems } from './library-sort';
 import { CaptureDialog, type CaptureRequest, type CaptureSeed } from './CaptureComposer';
+import { ShareLinksDialog, SharedLinkDialog, readShareLink, sharedStartKey, type SharedStart } from './Sharing';
+import { findShareLink } from '../../../packages/protocol/share-link';
 import { Rail, tools, UNFILED } from './Rail';
 import { repoName, StatusBar } from './StatusBar';
 import { OPEN_RESULT_TAB_EVENT, resultTarget, type RunRef } from './Runs';
@@ -35,7 +37,7 @@ import { requestSync, SyncSummary } from './Sync';
 import { activeRun } from '../../../packages/agent/run-notice';
 import type { DuplicateGroup, Installation, Item, ItemDetail, Provider, ProviderId, PublishJob, Snapshot, Trial, UpdateStatus } from '../../../packages/protocol/schema';
 import { api, date, platform, shortHash, variablesIn } from './api';
-import { Badge, ContextMenu, Empty, Field, KilnMark, menuPoint, Modal, shortcutEntry, statusHelp, type MenuEntry } from './components';
+import { Badge, ContextMenu, Empty, Field, KilnMark, menuPoint, Modal, PublishesToGitHub, shortcutEntry, statusHelp, type MenuEntry } from './components';
 import { useGlobalKeys } from './keyboard';
 import { useUndoStack } from './UndoStack';
 import { useItemDrag } from './ItemDrag';
@@ -67,6 +69,8 @@ import { selectedEntryTypes } from '../../../packages/agent/distill';
 import type { InstructionAppend } from './AddToInstructions';
 import { YouTubeSettings } from './YouTubeSettings';
 import { DistillTypesSettings } from './DistillTypes';
+import { useLibraryTheme } from './library-theme';
+import { CloudPreferences } from './CloudPreferences';
 
 type Dialog = { name: string; workspace?: string; trial?: Trial; itemId?: string; itemIds?: string[]; provider?: ProviderId; targetId?: string; collection?: string; location?: ProjectLocation; /** A GitHub repository link for `repo-scan`. */ url?: string } | null;
 const hidden = ['archived', 'rejected'];
@@ -82,6 +86,12 @@ export default function App() {
   const sidebar = usePanelWidth('kiln-sidebar-width', 250, 180, 360);
   // Paste, drop, the Capture button, Ctrl+N and the palette all open the capture dialog with their material.
   const [capture, setCapture] = useState<CaptureRequest>(); const captureCount = useRef(0);
+  // A pasted or dropped Kiln share link opens it here instead of Capture, so its key is never saved as a prompt.
+  const [sharedLink, setSharedLink] = useState<SharedStart | null>(null);
+  /** Your share links, from Settings: reachable whatever is in the library. */
+  const [shareLinks, setShareLinks] = useState(false);
+  // A link found in pasted, dropped or captured text goes to the main process at once; only its handle is kept here.
+  const openSharedLink = (text: string) => { void readShareLink(text).then(setSharedLink); };
   const [jobs,setJobs] = useState<AgentJobSummary[]>([]);
   /** An instruction item's snippet on its way to Config files, added there as an unsaved edit. */
   const [homeAppend, setHomeAppend] = useState<InstructionAppend | null>(null);
@@ -146,11 +156,14 @@ export default function App() {
   const [gitPreview, setGitPreview] = useState('');
   const [syncReport, setSyncReport] = useState<{ itemId: string; provider: ProviderId | 'codex-native'; result: string }[] | null>(null);
   const [conflicts, setConflicts] = useState<{ paths: string[]; items: { id: string; ours: Item | null; theirs: Item | null; baseText: string; oursText: string; theirsText: string }[]; otherPaths: string[] } | null>(null);
-  const [theme, setTheme] = useState(localStorage.getItem('kiln-theme'));
+  const theme = useLibraryTheme(snapshot?.settings.theme);
   // Setup stays open after the repository is attached so the optional import step can run; "Connect a different repository" reopens it.
   const [setupOpen, setSetupOpen] = useState(false);
   const previousLibrary = useRef<PreviousLibrary>(null);
-  const toggleTheme = () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(next); localStorage.setItem('kiln-theme', next); void api('desktop.theme', { theme: next }).catch(e => setError(String(e))); };
+  const toggleTheme = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    void api('desktop.theme', { theme: next }).catch(e => setError(String(e)));
+  };
   // One library load at a time: asking while one runs gets one more after it (load-state.ts), so actions, focus, sync and
   // finished runs never stack snapshots in the backend's queue. `lastLoad` is when the latest one started.
   const lastLoad = useRef(0);
@@ -186,16 +199,24 @@ export default function App() {
   const startCapture = (seed?: CaptureSeed) => setCapture({ id: ++captureCount.current, seed });
   const startCaptureRef = useRef(startCapture); startCaptureRef.current = startCapture;
   useEffect(() => {
-    const paste = (event: ClipboardEvent) => { if ((event.target as Element)?.closest?.('input,textarea,[contenteditable],.modal')) return; const files = Array.from(event.clipboardData?.files ?? []); const text = event.clipboardData?.getData('text/plain') ?? ''; if (files.length || text) { event.preventDefault(); startCaptureRef.current({ files, text }); } };
+    const paste = (event: ClipboardEvent) => { if ((event.target as Element)?.closest?.('input,textarea,[contenteditable],.modal')) return; const files = Array.from(event.clipboardData?.files ?? []); const text = event.clipboardData?.getData('text/plain') ?? ''; const link = findShareLink(text); if (link) { event.preventDefault(); openSharedLink(link); return; } if (files.length || text) { event.preventDefault(); startCaptureRef.current({ files, text }); } };
     const over = (event: DragEvent) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); };
-    const drop = (event: DragEvent) => { if ((event.target as Element)?.closest?.('.modal')) return; event.preventDefault(); startCaptureRef.current({ files: Array.from(event.dataTransfer?.files ?? []), text: event.dataTransfer?.getData('text/plain') }); };
+    const drop = (event: DragEvent) => { if ((event.target as Element)?.closest?.('.modal')) return; event.preventDefault(); const text = event.dataTransfer?.getData('text/plain'), link = findShareLink(text); if (link) { openSharedLink(link); return; } startCaptureRef.current({ files: Array.from(event.dataTransfer?.files ?? []), text }); };
     window.addEventListener('paste',paste); window.addEventListener('dragover',over); window.addEventListener('drop',drop); return () => { window.removeEventListener('paste',paste); window.removeEventListener('dragover',over); window.removeEventListener('drop',drop); };
   },[]);
   const perform = async (action: () => Promise<unknown>, success = '') => { setError(''); setBusy(true); const button = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null; button?.setAttribute('aria-busy','true'); try { await action(); if (success) setMessage(success); } catch (e) { const message = e instanceof Error ? e.message : String(e); setError(message); window.dispatchEvent(new CustomEvent('kiln:error', { detail: message })); } finally { setBusy(false); button?.removeAttribute('aria-busy'); } };
   // Keep these changes from the Installs rail, Machines and Compare; its dialog is rendered with the others below.
   const keeper = useKeepChanges({ items: snapshot?.items ?? [], installations, perform, refresh, onMessage: setMessage });
   useEffect(() => { void perform(refresh); }, []);
-  useEffect(() => { const changed = () => void refresh().catch(e => setError(errorText(e))); window.addEventListener('kiln:library-changed', changed); return () => window.removeEventListener('kiln:library-changed', changed); }, [refresh]);
+  useEffect(() => {
+    const changed = () => void refresh().catch(e => setError(errorText(e)));
+    window.addEventListener('kiln:library-changed', changed);
+    window.addEventListener('kiln:preferences-applied', changed);
+    return () => {
+      window.removeEventListener('kiln:library-changed', changed);
+      window.removeEventListener('kiln:preferences-applied', changed);
+    };
+  }, [refresh]);
   // Detection is optional and starts after the library opens; its failure belongs to the agents card, not the startup screen.
   useEffect(() => {
     if (!snapshot?.root) return;
@@ -290,10 +311,6 @@ export default function App() {
   // a backend without the stamp gets the old behaviour, a read per snapshot.
   const copiesStamp = (snapshot as Stamped | null)?.stamps?.installations, installStamp = snapshot ? copiesStamp === undefined ? snapshot : `${snapshot.root}\n${copiesStamp}` : null;
   useEffect(() => { if (!installStamp) return; let active = true; void api<Installation[]>('deploy.installations', {}, { fresh: true }).then(result => { if (active) setInstallations(result); }).catch(() => {}); return () => { active = false; }; }, [installStamp]);
-  useEffect(() => {
-    const chosenTheme = theme ?? snapshot?.settings.theme;
-    document.documentElement.dataset.theme = chosenTheme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : chosenTheme ?? 'dark';
-  }, [snapshot?.settings.theme, theme]);
   // Read by the window-wide keys below, which are registered once.
   const keys = useRef({ itemOpen: false, step: (_direction: number) => {} });
   useEffect(() => {
@@ -358,7 +375,7 @@ export default function App() {
   /** Test from the list or quick search: the item opens on its experiments grid, whose run bar starts a run. */
   const testItem = (item: Item) => { openItem(item.id); setTestRequest({ id: item.id, at: Date.now() }); };
   const archiveItem = (item: Item) => void undoStack.apply([item], () => ({ status: 'archived' }));
-  /** Records approval of the current revision; the router then commits and pushes it to the Kiln repo. */
+  /** Records approval of the current revision; in a library connected to GitHub the router then commits and pushes it to the Kiln repo. */
   const approveCurrent = async (target: ItemDetail) => {
     const evidence = target.trials.filter(t => t.revision === target.item.revision && t.status === 'completed');
     const complete = ['typical', 'boundary'].every(testCase => evidence.some(t => t.case === testCase && t.judgement === 'pass'));
@@ -378,11 +395,11 @@ export default function App() {
     }
     if (name === 'approve' && detail) {
       if (busy) return;
-      void perform(async () => { await approveCurrent(detail); await refresh(); }, 'Approved. Committing and pushing to GitHub in the background.');
+      void perform(async () => { await approveCurrent(detail); await refresh(); }, snapshot?.repository.ready ? 'Approved. Committing and pushing to GitHub in the background.' : 'Approved on this machine. This library is local, so nothing is pushed.');
       return;
     }
     if (name === 'approve-install' && detail) {
-      // Approve, then install into every configured skill location. The push to GitHub runs in the background meanwhile.
+      // Approve, then install into every configured skill location. In a library on GitHub, the push runs in the background meanwhile.
       if (busy) return;
       void perform(async () => {
         const isApproved = detail.approvals.some(a => a.revision === detail.item.revision && a.trust === 'local');
@@ -457,8 +474,8 @@ export default function App() {
   const groupSize = useMemo(() => new Map((duplicates ?? []).flatMap(g => g.ids.map(id => [id, g.ids.length] as const))), [duplicates]);
   const counts = useMemo(() => railCounts(items, isHidden, (i, s) => inStage(i, s, installations)), [items, installations]);
   if (!snapshot) return <div className="startup"><span className="brand-symbol"><KilnMark /></span><h1>Kiln</h1>{error ? <LoadError error={errorText(error)} onRetry={() => void perform(refresh)} /> : <Waiting since={startupSince} label="Opening workbench">Opening your workbench…</Waiting>}</div>;
-  // Kiln only works on a Kiln repository connected to GitHub. Anything else lands here until one is connected.
-  if (!snapshot.repository.ready || setupOpen) return <Setup snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
+  // A library lands here until it is a Kiln repository connected to GitHub, or the person chose to use it locally for now.
+  if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
   // Each filter is a predicate, so the query bar can count what a token would show under all the others.
   const countFor = (withTokens: QueryToken[], text: string) => base.filter(i => (!text || bySearch(i)) && matchesQuery(i, installations, withTokens, duplicateSet, snapshot.invocation)).length;
   const bulkItems = shown.filter(item => bulkIds.includes(item.id));
@@ -621,9 +638,10 @@ export default function App() {
       : <Waiting block label="Opening item" since={detailState.id === selected ? detailState.since : null} />}
   </div>;
   const running = jobs.some(j => j.kind === 'chat' && activeRun(j));
-  return <div className="app-shell">
+  // Install dialogs and approve buttons say whether an approval also goes to GitHub (components.tsx).
+  return <PublishesToGitHub.Provider value={snapshot.repository.ready}><div className="app-shell">
     <div className="app-body">
-      <Rail style={sidebar.style} theme={(theme ?? snapshot.settings.theme) === 'dark' ? 'dark' : 'light'} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
+      <Rail style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
         footer={<><span title={update?.packaged === false ? 'Running from source' : 'Installed version'}>v{update?.current ?? '…'}</span><UpdateAction update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} compact /></>}
         onNavigate={navigate} onStage={chooseStage} onCollection={openCollection} onNewCollection={() => newCollection()} onCollectionMenu={(event, name) => setCollectionMenu({ ...menuPoint(event), name })} />
       <ResizeHandle panel={sidebar} label="Resize sidebar" />
@@ -639,21 +657,34 @@ export default function App() {
         {section === 'machines' && <MachinesView snapshot={snapshot} installations={installations} providers={providers} perform={perform} refresh={refresh} onMessage={setMessage} onSettings={() => navigate('settings')} onAddProject={() => setDialog({ name: 'add-project' })} onCompare={(itemId, targetId) => setDialog({ name: `compare:${itemId}:${targetId}` })} onKeep={keeper.keep} onUninstall={receiptId => setDialog({ name: 'uninstall:' + receiptId })} onInstall={toggleInstall} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />}
         {section === 'usage' && <UsageView perform={perform} refresh={refresh} onOpenItem={id => revealItem(id)} />}
         {section === 'activity' && <><div className="coverage-banner"><Activity size={19} /><span>{snapshot.coverage}</span></div>{snapshot.activity.length ? <div className="timeline">{snapshot.activity.map(a => <div className="timeline-row" key={a.id}><span className={`timeline-dot ${a.kind}`} /><div><span className="eyebrow">{a.kind.replaceAll('_', ' ')}</span><p>{a.message}</p><small>{date(a.at)} {a.revision && `· ${shortHash(a.revision)}`}</small></div>{a.itemId && snapshot.items.some(i => i.id === a.itemId) && <button className="text-button" onClick={() => openTrialItem(a.itemId!)}>Open <ArrowRight size={12} /></button>}</div>)}</div> : <Empty icon={<Activity size={30} />} title="Your story starts with a capture.">Edits, experiments, approvals, and install receipts will appear here.</Empty>}</>}
-        {section === 'settings' && <div className="settings-grid"><RepositoryPanel root={snapshot.root} perform={perform} refresh={refresh} onSetup={() => setSetupOpen(true)} onMessage={setMessage} />
+        {section === 'settings' && <div className="settings-grid"><RepositoryPanel root={snapshot.root} github={snapshot.repository.ready} perform={perform} refresh={refresh} onSetup={() => setSetupOpen(true)} onMessage={setMessage} />
           <section className="settings-card"><div className="section-heading"><h3><Download size={18} />Skill &amp; agent locations</h3><Badge status={configured.length ? 'ready' : 'not set up'} /></div><SkillLocationSettings providers={providers} targets={snapshot.targets} onSet={setLocation} />
             <div className="wrap-actions"><button className="button" disabled={!configured.length} onClick={() => void perform(async () => { setSyncReport(await api('skills.sync')); await refresh(); })}><RefreshCw size={15} />Install everything marked for this machine</button><span className="muted small">{Object.keys(snapshot.installs).length} skill{Object.keys(snapshot.installs).length === 1 ? '' : 's'} marked as installed in the library{multiMachine ? ', plus anything marked for this machine in Machines' : ''}</span></div>
-            <p className="muted small">The library records which skills you installed (workbench/installs.json). After cloning it on another machine, turn on the locations above and press the button, or run <code>kiln sync</code> (which pulls from GitHub first).</p>
+            <p className="muted small">The library records which skills you installed (workbench/installs.json). {snapshot.repository.ready ? <>After cloning it on another machine, turn on the locations above and press the button, or run <code>kiln sync</code> (which pulls from GitHub first).</> : <>The button, or <code>kiln sync</code>, installs them again on this machine; a local library has nothing to pull from GitHub.</>}</p>
             {syncReport && <details open><summary>Sync result</summary><div className="file-preview-list">{syncReport.map((r, i) => <div key={i}><span>{snapshot.items.find(it => it.id === r.itemId)?.title ?? r.itemId} · {r.provider === 'codex-native' ? 'Codex-specific' : primarySkillLabel(r.provider)}</span><span className="muted">{r.result}</span></div>)}{!syncReport.length && <div><span className="muted">Nothing marked for install.</span></div>}</div></details>}
           </section>
           <section className="settings-card"><div className="section-heading"><h3><Plug size={18} />MCP servers</h3></div><p>Keep MCP server definitions in the library and install each one into Claude Code, Codex, Copilot CLI, VS Code or Cursor from its page. Kiln writes only that server’s entry in each config.</p>
             <div className="wrap-actions"><button className="button" onClick={() => setDialog({ name: 'mcp-import' })}><FolderOpen size={15} />Find MCP servers not in the library</button></div></section>
-          <section className="settings-card"><div className="section-heading"><h3><FolderGit2 size={18} />Kiln repository</h3><Badge status={snapshot.git.ahead || snapshot.git.behind ? 'review' : 'connected'} /></div><p>Everything you approve is committed here and pushed to GitHub straight away. Drafts stay in this folder on this machine until you approve them. Search indexes, private trial inputs and install ownership live outside it.</p><code className="path-text">{snapshot.root}</code>
+          {!snapshot.repository.ready ? <section className="settings-card" aria-label="Kiln library"><div className="section-heading"><h3><FolderGit2 size={18} />Kiln library</h3><Badge status="local" /></div><p>This library is used on this machine only. Approvals are recorded here and installs work as usual; nothing is committed or pushed, and Kiln doesn’t contact GitHub for it.</p><code className="path-text">{snapshot.root}</code>
+            <p className="muted small">Connecting GitHub creates or opens a Kiln repository in a folder of its own and switches Kiln to it; this folder stays as it is. To take its items along, use <b>Export library</b> below first, then <b>Restore export</b> in the new repository; approvals there need a fresh review.</p>
+            <div className="wrap-actions"><button className="button primary" onClick={() => setSetupOpen(true)}><Github size={15} />Connect GitHub…</button></div></section>
+          : <section className="settings-card"><div className="section-heading"><h3><FolderGit2 size={18} />Kiln repository</h3><Badge status={snapshot.git.ahead || snapshot.git.behind ? 'review' : 'connected'} /></div><p>Everything you approve is committed here and pushed to GitHub straight away. Drafts stay in this folder on this machine until you approve them. Search indexes, private trial inputs and install ownership live outside it.</p><code className="path-text">{snapshot.root}</code>
             <div className="connected-repo"><Github size={18} /><div><b>{repoName(snapshot.git.remote)}</b><small>{snapshot.git.branch} · {shortHash(snapshot.git.commit)} · <SyncSummary git={snapshot.git} /></small></div>{snapshot.git.ahead > 0 && <button className="button primary" onClick={() => void perform(async () => { await api('sync.push'); await refresh(); }, 'Pushed to GitHub')}><Upload size={14} />Push now</button>}</div>
             {snapshot.publish.some(j => j.status === 'failed') && <div className="notice warning"><b>Some approvals did not reach GitHub</b>{snapshot.publish.filter(j => j.status === 'failed').slice(0, 5).map(j => <p key={j.id}>{j.title}: {j.error} <button className="text-button" onClick={() => void perform(async () => { await api('publish.retry', { id: j.id }); await refresh(); })}>Retry</button></p>)}</div>}
             <p className="muted small">{snapshot.git.changes.length ? `${snapshot.git.changes.length} draft file${snapshot.git.changes.length === 1 ? '' : 's'} changed only on this machine. Approving an item sends its files to GitHub.` : 'No draft changes waiting on this machine.'}</p>
             <div className="wrap-actions"><button className="button" disabled={!snapshot.git.changes.length} onClick={() => void perform(async () => { setGitPreview(await api('git.diff')); setDialog({ name: 'git-diff' }); })}>View draft changes</button><button className="button" onClick={() => requestSync('fetch')}>Fetch from GitHub</button><button className="button" onClick={() => requestSync('pull')}>Pull from GitHub</button><button className="button" onClick={() => requestSync('merge')}>Merge from GitHub</button><button className="button" onClick={() => void perform(async () => { setConflicts(await api('git.conflicts')); setDialog({ name: 'conflicts' }); })}>Resolve conflicts</button><button className="button" onClick={() => void perform(async () => { const root = await api<string | null>('desktop.chooseDirectory'); if (root) setInventory(await api('git.inventory', { root })); })}><FolderOpen size={15} />Inspect a repository</button><button className="button" onClick={() => setSetupOpen(true)}>Connect a different repository…</button></div>
-            </section>
-          <section className="settings-card"><h3>Desktop preferences</h3><form onSubmit={event => { event.preventDefault(); const v = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>; void perform(async () => { const settings = await api<Snapshot['settings']>('desktop.settings', { shortcut: v.shortcut, theme: v.theme, launchAtLogin: v.launchAtLogin === 'on', agentProvider: v.agentProvider }); setTheme(v.theme); localStorage.setItem('kiln-theme', v.theme); setSnapshot(current => current ? { ...current, settings } : current); }, 'Preferences saved'); }}><Field label="Default agent for capture, experiments and skill drafts" hint="Every run dialog still lets you pick the other one."><select name="agentProvider" defaultValue={snapshot.settings.agentProvider}>{providers.filter(p => p.id !== 'copilot').map(p => <option key={p.id} value={p.id}>{p.label}{p.available ? '' : ' · not detected'}</option>)}</select></Field><Field label="Global quick-search shortcut"><input name="shortcut" defaultValue={snapshot.settings.shortcut} required /></Field><Field label="Theme"><select name="theme" defaultValue={snapshot.settings.theme}><option value="light">Light</option><option value="dark">Dark</option><option value="system">Follow system</option></select></Field>{platform !== 'linux' && <label className="check-row"><input name="launchAtLogin" type="checkbox" defaultChecked={snapshot.settings.launchAtLogin} /><span>Launch Kiln when I sign in</span></label>}<p className="muted small">{platform === 'darwin' ? 'Closing the window keeps Kiln in the menu bar. Use its menu or Cmd+Q to quit.' : platform === 'linux' ? 'Closing the window keeps Kiln running in the tray. Quit from the tray menu, or from File → Quit (press Alt to show the menu bar). Opening Kiln again brings the window back.' : 'Closing the window keeps Kiln in the tray. Use the tray menu to quit.'}</p><button className="button" type="submit">Save preferences</button></form></section>
+            </section>}
+          <section className="settings-card"><h3>Desktop preferences</h3><form key={snapshot.root} onSubmit={event => {
+            event.preventDefault();
+            const v = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
+            void perform(async () => {
+              await api('desktop.settings', {
+                shortcut: v.shortcut, agentProvider: v.agentProvider,
+                launchAtLogin: platform === 'linux' ? snapshot.settings.launchAtLogin : v.launchAtLogin === 'on',
+                ...(v.theme === snapshot.settings.theme ? {} : { theme: v.theme }),
+              });
+            }, 'Preferences saved');
+          }}><Field label="Default agent for capture, experiments and skill drafts" hint="Every run dialog still lets you pick the other one."><select name="agentProvider" defaultValue={snapshot.settings.agentProvider}>{providers.filter(p => p.id !== 'copilot').map(p => <option key={p.id} value={p.id}>{p.label}{p.available ? '' : ' · not detected'}</option>)}</select></Field><Field label="Global quick-search shortcut"><input name="shortcut" defaultValue={snapshot.settings.shortcut} required /></Field><Field label="Theme"><select key={snapshot.settings.theme} name="theme" defaultValue={snapshot.settings.theme}><option value="light">Light</option><option value="dark">Dark</option><option value="system">Follow system</option></select></Field>{platform !== 'linux' && <label className="check-row"><input name="launchAtLogin" type="checkbox" defaultChecked={snapshot.settings.launchAtLogin} /><span>Launch Kiln when I sign in</span></label>}<p className="muted small">{platform === 'darwin' ? 'Closing the window keeps Kiln in the menu bar. Use its menu or Cmd+Q to quit.' : platform === 'linux' ? 'Closing the window keeps Kiln running in the tray. Quit from the tray menu, or from File → Quit (press Alt to show the menu bar). Opening Kiln again brings the window back.' : 'Closing the window keeps Kiln in the tray. Use the tray menu to quit.'}</p><button className="button" type="submit">Save preferences</button></form></section>
           <section className="settings-card"><h3>Official agents</h3><OfficialAgents providers={providers} error={providerError} onChanged={value => { setProviders(value); setProviderError(''); void api<CodexModel[]>('agent.models').then(setModels).catch(() => setModels([])); }} />
             {(() => { const chosen = models?.find(m => m.slug === snapshot.settings.codexModel) ?? models?.[0]; const commitChosen = models?.find(m => m.slug === snapshot.settings.commitModel); const save = (patch: Partial<Pick<typeof snapshot.settings, 'codexModel' | 'codexEffort' | 'commitModel' | 'commitEffort'>>) => void perform(async () => { await api('desktop.agentSettings', { codexModel: snapshot.settings.codexModel, codexEffort: snapshot.settings.codexEffort, commitModel: snapshot.settings.commitModel, commitEffort: snapshot.settings.commitEffort, ...patch }); await refresh(); }); return <form className="form-grid agent-model-form" onSubmit={e => e.preventDefault()}>
               <Field label="Codex model" hint={models === null ? 'Reading the catalog from the installed CLI…' : models.length ? chosen?.description : 'Catalog unavailable. Runs use the selected model and effort.'}><select aria-label="Codex model" value={snapshot.settings.codexModel} disabled={!models?.length} onChange={e => save({ codexModel: e.target.value, codexEffort: '' })}><option value="">Catalog default{models?.[0] ? ` (${models[0].name})` : ''}</option>{snapshot.settings.codexModel && !models?.some(m => m.slug === snapshot.settings.codexModel) && <option value={snapshot.settings.codexModel}>{snapshot.settings.codexModel}</option>}{models?.map(m => <option key={m.slug} value={m.slug}>{m.name}</option>)}</select></Field>
@@ -663,9 +694,10 @@ export default function App() {
             </form>; })()}</section>
           <YouTubeSettings settings={snapshot.settings} perform={perform} refresh={refresh} />
           <DistillTypesSettings settings={snapshot.settings} perform={perform} refresh={refresh} />
+          <CloudPreferences key={snapshot.root} />
           <section className="settings-card"><h3>Performance logs</h3><p>Local logs record operation timings, slow requests, window freezes, crashes, CPU and memory. Logs rotate automatically at 5 MB; one previous file is kept. No skill content or request inputs are recorded.</p><button className="button" onClick={() => void perform(() => api('desktop.openLogs'))}>Open performance logs</button></section>
           <UpdatesPanel update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} onCheck={() => void perform(async () => { await checkUpdate(true); }, 'Checked for updates')} onSource={value => void perform(async () => setUpdate(await api('desktop.updateSource', value)))} />
-          <section className="settings-card"><h3>Export & recovery</h3><button className="button" onClick={() => void perform(() => api('desktop.resetAgentConsent'), 'Agent access warning will appear before the next interaction')}>Show agent access warnings again</button><p>Export content, bundled assets, revisions, and trial summaries to a readable JSON file. Private inputs, local paths, and credentials are excluded.</p><div className="wrap-actions"><button className="button" onClick={() => void perform(async () => { const result = await api<{ destination: string } | null>('desktop.export'); if (result) setMessage(`Exported to ${result.destination}`); })}><Download size={15} />Export library</button><button className="button" onClick={() => void perform(async () => { const result = await api<{ imported: number; conflicts: string[] } | null>('desktop.importBundle'); if (result) { await refresh(); setMessage(`Imported ${result.imported}; ${result.conflicts.length} diverging items retained in History.`); } })}><Upload size={15} />Restore export</button></div><p className="muted small">Imports are repeatable. Diverging revisions are retained. Imported approvals require a fresh human review.</p></section></div>}
+          <section className="settings-card"><h3>Export & recovery</h3><button className="button" onClick={() => void perform(() => api('desktop.resetAgentConsent'), 'Agent access warning will appear before the next interaction')}>Show agent access warnings again</button><p>Export content, bundled assets, revisions, and trial summaries to a readable JSON file. Private inputs, local paths, and credentials are excluded.</p><div className="wrap-actions"><button className="button" onClick={() => void perform(async () => { const result = await api<{ destination: string } | null>('desktop.export'); if (result) setMessage(`Exported to ${result.destination}`); })}><Download size={15} />Export library</button><button className="button" onClick={() => void perform(async () => { const result = await api<{ imported: number; conflicts: string[] } | null>('desktop.importBundle'); if (result) { await refresh(); setMessage(`Imported ${result.imported}; ${result.conflicts.length} diverging items retained in History.`); } })}><Upload size={15} />Restore export</button><button className="button" onClick={() => setSharedLink({ kind: 'enter' })}><Link2 size={15} />Open a shared skill…</button><button className="button" onClick={() => setShareLinks(true)}><Link2 size={15} />Your share links…</button></div><p className="muted small">Imports are repeatable. Diverging revisions are retained. Imported approvals require a fresh human review.</p></section></div>}
       </div>}
         </div>
         {chatOpen && chatItem && <ChatPopover jobs={jobs} item={chatItem} source={sourceBehind} provider={snapshot.settings.agentProvider} items={snapshot.items} onRefresh={refresh} onClose={() => setChatOpen(false)} onOpenItem={id => { revealItem(id); }} initialMessage={chatSeed?.itemId === chatItem.id ? chatSeed : undefined} />}
@@ -674,7 +706,9 @@ export default function App() {
     </div>
     <StatusBar snapshot={snapshot} jobs={jobs} agentError={agentSyncError} busy={busy} onSettings={() => navigate('settings')} onOpenRun={openRun} refresh={refresh} perform={perform} onMessage={setMessage} onConflicts={result => { setConflicts(result as typeof conflicts); setDialog({ name: 'conflicts' }); }} onReveal={id => revealItem(id)} onOpenCollection={openCollection}
       context={<SessionStartStatus snapshot={snapshot} installations={installations} stamp={copiesStamp === undefined ? installations : installStamp} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />} />
-    <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} />
+    <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} onShareLink={openSharedLink} />
+    {sharedLink && <SharedLinkDialog key={sharedStartKey(sharedLink)} start={sharedLink} onClose={() => setSharedLink(null)} onSaved={id => { setSharedLink(null); void refresh().then(() => select(id)); }} />}
+    {shareLinks && <ShareLinksDialog onClose={() => setShareLinks(false)} onMachines={() => { setShareLinks(false); navigate('machines'); }} />}
     {undoStack.toasts(message)}
     {sheet && <ShortcutSheet quickSearch={snapshot.settings.shortcut} onClose={() => setSheet(false)} />}
     {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries(menu.items)} onClose={() => setMenu(null)} />}
@@ -711,5 +745,5 @@ export default function App() {
       {conflicts.otherPaths.length > 0 && <div className="notice warning"><b>Resolve these paths in your normal Git editor</b><pre>{conflicts.otherPaths.join('\n')}</pre><p>Kiln does not choose how to resolve unrelated content or approval records.</p></div>}
       {!conflicts.paths.length && <p>No unresolved paths. Finish an in-progress merge to create its checkpoint.</p>}<div className="modal-actions"><button className="button" onClick={() => void perform(async () => setConflicts(await api('git.conflicts')))}>Refresh conflicts</button><button className="button primary" disabled={conflicts.paths.length > 0} onClick={() => void perform(async () => { await api('git.finishMerge'); await completed(); }, 'Merge completed')}>Finish merge</button></div>
     </Modal>}
-  </div>;
+  </div></PublishesToGitHub.Provider>;
 }

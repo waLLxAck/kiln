@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type ReactElement } from 'react';
+import { Children, cloneElement, createContext, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type ReactElement } from 'react';
 import { Bot, X, FileText, Link, Image, File, Terminal, BookOpen, BookMarked, FolderSymlink, FileInput, Check, Lightbulb, ListOrdered, Loader2, ArrowUpRight, Wrench, Plug } from 'lucide-react';
 import type { Item, ProviderId } from '../../../packages/protocol/schema';
 
@@ -10,20 +10,29 @@ export const providerName: Record<ProviderId, string> = { codex: 'Codex', claude
 /** Plain-language meaning of each lifecycle status, shown wherever a status can be chosen or filtered. */
 export const statusHelp: Record<string, string> = {
   captured: 'A draft. New in the library and only on this machine; nothing has been tried yet.',
+  local: 'This library is used on this machine only, without GitHub. Nothing is committed, pushed or fetched.',
   testing: 'A draft with at least one experiment started for this revision. Still only on this machine.',
   approved: 'You approved this exact revision. It is committed to your Kiln repo on GitHub and can be installed.',
   publishing: 'Review recorded. This revision is not approved on GitHub until the commit and push finish.',
   publish_failed: 'Publishing failed. Your review is saved locally; retry publishing to finish approval on GitHub.',
   reviewed_locally: 'Review saved on this machine. Connect the library to GitHub to publish it.',
+  approved_locally: 'You approved this exact revision on this machine, so it can be installed. This library is local: nothing is committed or pushed.',
   rejected: 'Kept for reference but hidden from the main library.',
   archived: 'Finished with. Hidden from the main library.',
 };
+/**
+ * Whether approving in this library also commits and pushes to GitHub (a connected Kiln repository) or stays on this machine (a
+ * local library). App provides it, so install dialogs and buttons describe what an approval will really do.
+ */
+export const PublishesToGitHub = createContext(true);
+/** What installing an unapproved draft does, for the install dialogs. */
+export const approvesOnInstall = (github: boolean) => github ? 'This draft is not approved yet. Installing approves exactly this revision and pushes it to your Kiln repo on GitHub.' : 'This draft is not approved yet. Installing approves exactly this revision on this machine.';
 export function KindIcon({ kind, size = 19 }: { kind: Item['kind']; size?: number }) {
   const Icon = { prompt: FileText, agent: Bot, skill: Terminal, instruction: BookOpen, link: Link, insight: Lightbulb, technique: ListOrdered, tool: Wrench, resource: BookMarked, image: Image, file: File, reference: FolderSymlink, source: FileInput, mcp: Plug }[kind];
   return <Icon size={size} aria-hidden="true" />;
 }
 /** A status or state chip. The stored `captured` status reads as "draft", the word the rest of the app uses. */
-export function Badge({ status }: { status: string }) { return <span className={`badge ${status}`} title={statusHelp[status]}>{status === 'approved' && <Check size={11} />}{status === 'captured' ? 'draft' : status.replaceAll('_', ' ')}</span>; }
+export function Badge({ status }: { status: string }) { return <span className={`badge ${status}`} title={statusHelp[status]}>{(status === 'approved' || status === 'approved_locally') && <Check size={11} />}{status === 'captured' ? 'draft' : status.replaceAll('_', ' ')}</span>; }
 export function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');

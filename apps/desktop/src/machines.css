@@ -18,13 +18,13 @@
 .fleet-edit { width: 26px; height: 26px; margin-right: 6px; }
 .fleet-rename { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 10px; }
 .fleet-rename input { height: 30px; width: 200px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; }
-/* While Machines manages this machine only (multiMachine in features.ts): the machine, then a quiet placeholder for adding one. */
-.fleet-here, .fleet-soon { gap: 10px; padding: 6px 14px 6px 8px; }
+/* Local machine and reviewed server addresses. */
+.fleet-here { gap: 10px; padding: 6px 14px 6px 8px; }
 .fleet-here .fleet-machine-icon { background: var(--accent-tint); color: var(--accent-text); }
 .fleet-here-meta { font-weight: 400; color: var(--muted); }
-.fleet-soon { border-style: dashed; background: transparent; box-shadow: none; }
-.fleet-soon .fleet-machine-text b { display: inline-flex; align-items: center; gap: 7px; color: var(--text-2); }
-.fleet-soon-tag { font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--accent-tint); color: var(--accent-text); }
+.cloud-origins { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; padding: 12px; background: var(--subtle); border-radius: var(--r-sm); font-size: 12.5px; }
+.cloud-origins dt { color: var(--muted); }
+.cloud-origins dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 .fleet-share { display: flex; align-items: center; gap: 10px; }
 .fleet-share-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .fleet-share-state.warn { color: var(--warn); }
@@ -152,3 +152,61 @@ button.fleet-cell.pending { box-shadow: inset 0 0 0 1px var(--accent-tint-2); }
 .fleet-location small { font-size: 12px; color: var(--muted); }
 .fleet-drift { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); padding: 14px 16px; }
 .fleet-drift h3 { font-size: 14px; margin-bottom: 8px; }
+
+/* Kiln Cloud (Cloud.tsx): other machines, read-only. */
+.fleet-machine.cloud-waiting { border-style: dashed; }
+.fleet-machine .cloud-trust { height: 30px; margin-right: 8px; padding: 0 10px; font-size: 12.5px; }
+.cloud-warn { color: var(--warn); margin-left: 5px; vertical-align: -1px; }
+span.cloud-warn { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.fleet-machine.cloud-add { gap: 10px; padding: 6px 14px 6px 8px; border-style: dashed; background: transparent; box-shadow: none; text-align: left; cursor: pointer; }
+.fleet-machine.cloud-add:hover { border-color: var(--accent); background: var(--panel); }
+.fleet-machine.cloud-add:focus-visible { outline: 2px solid var(--ring); }
+.fleet-machine.cloud-pending { gap: 10px; padding: 6px 14px 6px 8px; border-style: dashed; }
+.cloud-notice { display: flex; align-items: center; gap: 8px; flex-basis: 100%; margin: 0 2px; }
+.cloud-notice .icon-button { width: 22px; height: 22px; }
+.cloud-code { margin: 6px 0 14px; text-align: center; font: 600 34px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: .12em; color: var(--text); padding: 14px; border-radius: var(--r-lg); background: var(--subtle); border: 1px solid var(--line); }
+.cloud-facts { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
+.cloud-locations { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+.cloud-location { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.cloud-preview { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-md); margin-bottom: 10px; }
+.cloud-preview > p { padding: 12px; margin: 0; }
+.cloud-preview-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.cloud-preview-row:last-child { border-bottom: 0; }
+.cloud-preview-title { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-machine { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.cloud-machine b { color: var(--text); font-weight: 600; }
+.cloud-machine > span { display: inline-flex; align-items: center; gap: 5px; }
+.cloud-grid .fleet-cell.cloud-stale { opacity: .55; }
+.cloud-locs { display: inline-flex; gap: 6px; align-items: center; }
+.cloud-loc { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; }
+.cloud-loc .fleet-glyph { transform: scale(.82); }
+.cloud-loc small { font-size: 10px; line-height: 1; color: var(--muted); }
+.fleet-machine.cloud-changed { border-color: var(--warn-line); }
+.fleet-machine.cloud-pending .cloud-trust + .cloud-trust { margin-left: -4px; }
+.cloud-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.cloud-legend span { display: inline-flex; align-items: center; gap: 6px; cursor: help; }
+.cloud-legend .fleet-glyph { transform: scale(.82); }
+/* A skill's details (SkillDetails): what each machine shared, read-only. Full fingerprints wrap rather than truncate. */
+.cloud-detail-notes { font-size: 12.5px; }
+.cloud-detail-machine { border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 8px; scroll-margin: 8px; }
+.cloud-detail-machine.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* Glyphs sit in a 22px column, so headings, copies and the approval line share one text edge whatever the glyph's size. */
+.cloud-detail-head { display: grid; grid-auto-flow: column; grid-template-columns: 22px; justify-content: start; align-items: center; column-gap: 8px; margin-bottom: 6px; }
+.cloud-detail-head h3 { font-size: 13.5px; font-weight: 600; }
+.cloud-detail-head > span:not(.fleet-glyph):not(.fleet-draft) { font-size: 12px; color: var(--muted); }
+.cloud-detail-head .fleet-glyph, .cloud-detail-loc .fleet-glyph { transform: scale(.82); justify-self: center; }
+.cloud-detail-machine p { font-size: 12.5px; color: var(--text-2); margin: 4px 0 0; padding-left: 30px; }
+.cloud-detail-machine p code { padding: 0 4px; font-size: 11.5px; }
+.cloud-detail-locs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cloud-detail-loc { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: center; font-size: 12.5px; color: var(--text-2); }
+.cloud-detail-loc > :not(.fleet-glyph) { grid-column: 2; }
+.cloud-detail-loc b { color: var(--text); font-weight: 600; }
+.cloud-detail-files { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.cloud-detail-files small { font-size: 11px; }
+.cloud-digest { background: none; padding: 0; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; user-select: all; }
+.cloud-detail-foot { margin-top: 10px; }
+
+/* Recovery (CloudRecovery.tsx): a locked library on a waiting machine, and notes about the recovery key. */
+.fleet-machine.cloud-locked { flex-wrap: wrap; }
+.cloud-recovery-note .text-button { margin-left: 2px; }
+.modal-copy.warn { color: var(--warn); }

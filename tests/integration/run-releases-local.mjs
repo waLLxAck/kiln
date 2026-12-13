@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+/**
+ * Runs the local Kiln Cloud releases integration test (tests/integration/releases-local.test.ts, docs/KILN_CLOUD_RELEASES.md):
+ *
+ *   KILN_CLOUD_LOCAL=1 node tests/integration/run-releases-local.mjs [--no-netns] [-- <extra node --test arguments>]
+ *
+ * Exactly like run-cloud-local.mjs: on Linux inside a private network namespace (`unshare --net --map-root-user`, no root
+ * needed) whose only interface is loopback, so neither the test, the Convex CLI nor the local backend binary can reach anything
+ * off this computer; elsewhere with the in-process loopback guard alone. No network access, account or credential is needed.
+ */
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const args = process.argv.slice(2), split = args.indexOf('--');
+const own = split === -1 ? args : args.slice(0, split), extra = split === -1 ? [] : args.slice(split + 1);
+const netns = !own.includes('--no-netns');
+for (const arg of own) if (arg !== '--no-netns') { console.error(`Unknown argument ${arg}.`); process.exit(2); }
+if (process.env.KILN_CLOUD_LOCAL !== '1') {
+  console.error('The local Kiln Cloud releases test is opt-in: run it as KILN_CLOUD_LOCAL=1 node tests/integration/run-releases-local.mjs (see docs/KILN_CLOUD_RELEASES.md).');
+  process.exit(2);
+}
+
+const test = [process.execPath, '--import', 'tsx', '--test', '--test-force-exit', '--test-timeout=900000', '--test-reporter=spec', ...extra, path.join('tests', 'integration', 'releases-local.test.ts')];
+const isolated = netns && process.platform === 'linux'
+  && spawnSync('unshare', ['--net', '--map-root-user', 'ip', 'link', 'set', 'lo', 'up'], { stdio: 'ignore' }).status === 0;
+if (netns && !isolated) console.error('Note: no private network namespace here (needs Linux `unshare` and `ip`); relying on the in-process loopback guard.');
+
+const result = isolated
+  // `ip link set lo up` inside the new namespace, then the test; "$0" "$@" keep every argument as it is, without a shell re-parse.
+  ? spawnSync('unshare', ['--net', '--map-root-user', 'sh', '-c', 'ip link set lo up && exec "$0" "$@"', ...test], { cwd: repo, stdio: 'inherit', env: { ...process.env, KILN_CLOUD_LOCAL_NETNS: '1' } })
+  : spawnSync(test[0], test.slice(1), { cwd: repo, stdio: 'inherit', env: process.env });
+process.exit(result.status ?? 1);

@@ -1,0 +1,15 @@
+/* Settings → Sync settings (CloudPreferences.tsx). */
+.cloud-preferences > p { margin-bottom: 8px; }
+.preference-rows { list-style: none; display: grid; gap: 10px; margin: 12px 0 0; padding: 0; }
+.preference-row { border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; background: var(--subtle); }
+.preference-row.conflict, .preference-row.problem { border-color: var(--warn-line); }
+.preference-row .wrap-actions { margin-top: 8px; }
+.preference-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preference-values { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; font-size: 13px; color: var(--text-2); }
+.preference-values b { color: var(--text); font-weight: 600; }
+.preference-row > p { margin-top: 6px; }
+.preference-alert { display: flex; align-items: flex-start; gap: 6px; color: var(--warn); }
+.preference-alert svg { flex: none; margin-top: 2px; }
+.cloud-preferences-choice > p { font-size: 13px; color: var(--text-2); margin-bottom: 10px; }
+.cloud-preferences-choice .text-button { margin-top: 8px; }
+.cloud-preferences-choice .notice { margin: 8px 0 0; }

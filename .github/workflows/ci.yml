@@ -43,6 +43,8 @@ jobs:
       # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs; allow them on this runner rather than
       # turning the sandbox off in the app.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Rehearse public release packaging with disposable pins and the installed Electron binary
+        run: npx tsx --test --test-timeout=300000 tests/integration/release-build.test.ts
       - run: sudo apt-get update && sudo apt-get install -y xvfb
       - run: git config --global user.name "Kiln CI" && git config --global user.email "ci@users.noreply.github.com"
       - run: npm run build
@@ -59,3 +61,32 @@ jobs:
             test-results/
             artifacts/
           if-no-files-found: ignore
+
+  # Kiln Cloud's server functions and account site, offline: no keys, no deployment, nothing deployed. The account site is
+  # built unconfigured (the "not configured" page); the guest share page is built against a loopback stand-in for a
+  # deployment and opened in headless Chromium, with every other request refused (tests/integration/share-page.test.ts).
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Type-check the Convex functions with their own tsconfig
+        run: npx tsc --noEmit -p convex
+      - name: Build the account site without configuration
+        run: npm run build:account
+        env:
+          KILN_PUBLIC_BUILD: '1'
+      - run: npx playwright install --with-deps --only-shell chromium
+      - name: Open a share link on the built guest page (loopback only)
+        run: npx tsx --test --test-timeout=300000 tests/integration/share-page.test.ts
+        env:
+          KILN_SHARE_PAGE: '1'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}

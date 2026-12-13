@@ -8,7 +8,7 @@ import { desktopEnv, readyLibrary } from './fixture';
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof electron.launch>>['firstWindow']>>;
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
 
-test('Machines manages this machine, says adding a machine is coming soon, and publishes no machine report', async () => {
+test('Machines manages this machine, offers explicit server setup, and publishes no machine report', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-machines-'));
   const library = readyLibrary(root), home = path.join(root, 'home'); fs.mkdirSync(home);
   const app = await electron.launch({ args: ['.'], env: desktopEnv(root, library) });
@@ -25,9 +25,7 @@ test('Machines manages this machine, says adding a machine is coming soon, and p
     await expect(nav(page).getByRole('button', { name: 'Machines' })).toHaveText('Machines');
     await nav(page).getByRole('button', { name: 'Machines' }).click();
     await expect(page.getByText(/^This machine · .+ · (Linux|Windows|macOS)$/)).toBeVisible();
-    const soon = page.getByRole('note', { name: 'Add a machine: coming soon' });
-    await expect(soon).toContainText('Coming soon');
-    await expect(soon).toContainText('Soon: see and install to your other computers from here.');
+    await expect(page.getByRole('button', { name: 'Connect to your own server' })).toBeVisible();
     // Nothing multi-machine: no other machines, no overview, no sharing.
     await expect(page.getByRole('tab')).toHaveCount(0);
     await expect(page.getByText('All machines')).toHaveCount(0);

@@ -5,7 +5,7 @@ import { useScrollMemory } from './view-memory';
 import { AgentPanel, AgentStatus, AnalysisRecord, agentStarted } from './AgentPanel';
 import type { AgentJobSummary, AgentKind } from '../../../packages/agent/service';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, CircleArrowUp, Copy, Download, ExternalLink, FileInput, FilePlus2, Files, FlaskConical, Folder, Gauge, Hash, Merge, MessageSquare, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, ScanSearch, ShieldCheck, Sparkles, Star, Trash2, TriangleAlert, WandSparkles, X, ZoomIn } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleArrowUp, Copy, Download, ExternalLink, FileInput, FilePlus2, Files, FlaskConical, Folder, Gauge, Hash, Merge, MessageSquare, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, ScanSearch, Share2, ShieldCheck, Sparkles, Star, Trash2, TriangleAlert, WandSparkles, X, ZoomIn } from 'lucide-react';
 import type { Installation, Item, ItemDetail, Provider, ProviderId, Snapshot, Trial } from '../../../packages/protocol/schema';
 import { statusLabel } from './library-filters';
 import { approvalStatus } from './approval-status';
@@ -32,6 +32,7 @@ import { entryTypeList, selectedEntryTypes } from '../../../packages/agent/disti
 import { McpDefinition } from './Mcp';
 import { ItemUsageLine } from './Usage';
 import './item.css';
+import { ShareDialog } from './Sharing';
 import './consolidate.css';
 
 type Props = {
@@ -82,6 +83,7 @@ export function Detail({ jobs, detail, snapshot, providers, sameTitle, installat
   const [deployRevision, setDeployRevision] = useState<string | null>(null);
   const [addingFile, setAddingFile] = useState(false);
   const [addingTo, setAddingTo] = useState(false);
+  const [sharing, setSharing] = useState(false);
   // Score and Tune: the score panel, the Tune dialog, the Tune run whose diff is open, and a line for the editor to jump to.
   const [scoreOpen, setScoreOpen] = useState(false), [tuning, setTuning] = useState(false), [review, setReview] = useState<string | null>(null), [gotoLine, setGotoLine] = useState<{ line: number; at: number }>();
   useEffect(() => { setFilePreview(null); setAddingFile(false); setView('content'); setScoreOpen(false); setTuning(false); setReview(null); }, [item.id]);
@@ -110,6 +112,8 @@ export function Detail({ jobs, detail, snapshot, providers, sameTitle, installat
   // "Open result" on a finished run (toast or desktop notification) shows the same view.
   useEffect(() => { const jump = (event: Event) => { const kind = (event as CustomEvent<{ kind?: AgentKind }>).detail?.kind; if (kind) viewFor(kind); }; window.addEventListener('kiln:agent-started', jump); window.addEventListener(OPEN_RESULT_TAB_EVENT, jump); return () => { window.removeEventListener('kiln:agent-started', jump); window.removeEventListener(OPEN_RESULT_TAB_EVENT, jump); }; }, []);
   const currentApproved = detail.approvals.some(a => a.revision === item.revision && a.trust === 'local');
+  // Share by link: the newest revision approved on this machine, never a draft. Without one, Share explains what to do.
+  const shareRevision = currentApproved ? item.revision : [...detail.approvals].filter(a => a.trust === 'local' && !a.revokedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.revision ?? null;
   const locations = providers.filter(p => (item.kind === 'agent' ? p.id === item.agent?.provider : p.id !== 'copilot') && personalTarget(snapshot.targets, providers, p.id));
   const copies = installations.filter(copy => copy.itemId === item.id);
   const drifted = copies.filter(copy => copy.state === 'drifted');
@@ -133,7 +137,7 @@ export function Detail({ jobs, detail, snapshot, providers, sameTitle, installat
     analyze: { label: 'Analyze again', icon: <ScanSearch size={15} />, onClick: analyse, title: `Run the analysis again; new entries are added beside the earlier ones. Produces ${produces} (Settings → Distillation).` },
     resolve: { label: changedCopiesLabel(drifted.length), icon: <TriangleAlert size={15} />, onClick: () => drifted[0] && onToggleInstall(drifted[0].provider, drifted[0].targetId), title: 'A copy was edited outside Kiln. Compare it, then reinstall the approved version or remove it.' },
     test: { label: 'Test', icon: <FlaskConical size={15} />, onClick: test, title: 'Run this revision on a real task' },
-    approve: { label: 'Approve', icon: <ShieldCheck size={15} />, onClick: () => onAction('approve'), title: 'Approve this revision and publish it to GitHub.' },
+    approve: { label: 'Approve', icon: <ShieldCheck size={15} />, onClick: () => onAction('approve'), title: snapshot.repository.ready ? 'Approve this revision and publish it to GitHub.' : 'Approve this revision on this machine.' },
     'approve-update-installs': { label: 'Approve & update installs', icon: <CircleArrowUp size={15} />, onClick: () => onAction('approve-update-installs'), title: 'Approve this revision, then update every copy Kiln installed. Copies edited outside Kiln are left alone.' },
     'update-installs': { label: updateInstallsLabel(outdatedCopies(item.id, installations).length), icon: <CircleArrowUp size={15} />, onClick: () => onAction('update-installs'), title: 'Install the approved revision over copies Kiln installed earlier. Copies edited outside Kiln are left alone.' },
     'approve-install': { label: 'Approve & install', icon: <Download size={15} />, onClick: () => onAction('approve-install'), title: 'Approve this revision, then install it in every configured location.' },
@@ -189,9 +193,11 @@ export function Detail({ jobs, detail, snapshot, providers, sameTitle, installat
       </div>
       <div className="detail-actions">
         <button className={`icon-button ${item.favourite ? 'favourited' : ''}`} aria-label={item.favourite ? 'Remove favourite' : 'Add favourite'} title={item.favourite ? 'In favourites' : 'Add to favourites'} onClick={() => onMeta({ favourite: !item.favourite })}><Star size={18} fill={item.favourite ? 'currentColor' : 'none'} /></button>
+        {item.kind === 'skill' && !item.deletedAt && <button className="button" onClick={() => setSharing(true)} title={shareRevision ? 'Share the approved revision with a private link. No Kiln account needed to open it.' : 'Approve this skill first to share it with a private link.'}><Share2 size={15} />Share</button>}
         {showPrimary && <button className="button primary" onClick={main.onClick} title={main.title}>{main.icon}{main.label}</button>}
         <button className="button item-more" aria-label="More" title="More actions" aria-haspopup="menu" aria-expanded={Boolean(more)} onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setMore({ x: rect.right - 250, y: rect.bottom + 4 }); }}><MoreHorizontal size={16} /></button>
         {more && <ContextMenu x={more.x} y={more.y} onClose={() => setMore(null)} entries={entries} />}
+        {sharing && <ShareDialog itemId={item.id} revision={shareRevision ?? item.revision} newerDraft={Boolean(shareRevision && shareRevision !== item.revision)} onClose={() => setSharing(false)} onMachines={onMachines ? () => { setSharing(false); onMachines(); } : undefined} />}
       </div>
     </header>
     <div className="item-body">

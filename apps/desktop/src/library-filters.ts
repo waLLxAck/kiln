@@ -126,7 +126,7 @@ export type Stage = 'drafts' | 'testing' | 'approved' | 'installed';
 export const stages: { id: Stage; label: string; hint: string }[] = [
   { id: 'drafts', label: 'Drafts', hint: 'New or edited, only on this machine. Nothing tried on this revision yet.' },
   { id: 'testing', label: 'Testing', hint: 'Drafts with at least one experiment on the current revision.' },
-  { id: 'approved', label: 'Approved', hint: 'You approved this exact revision. It is on GitHub and can be installed.' },
+  { id: 'approved', label: 'Approved', hint: 'You approved this exact revision, so it can be installed. A library connected to GitHub publishes it there too.' },
   { id: 'installed', label: 'Installed', hint: 'Skills and agents with at least one copy on this machine.' },
 ];
 export const inStage = (item: Item, stage: Stage | '', copies: Installation[]) => !stage
