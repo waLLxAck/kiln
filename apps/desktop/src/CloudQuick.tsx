@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Cloud, CloudOff, CloudUpload, GitCompareArrows, Laptop, Loader2, RefreshCw, TriangleAlert } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Cloud, CloudOff, CloudUpload, FileDiff, GitCompareArrows, Laptop, Loader2, RefreshCw, TriangleAlert } from 'lucide-react';
 import type { GuideState } from '../../../packages/cloud/guided-contract';
 import type { CloudState } from '../../../packages/cloud/view';
 import { api } from './api';
 import { cloudActivity, countLabel } from './cloud-activity';
 import { useCloudOverview } from './cloud-overview';
+import { copyIssues } from './guided-model';
 import { canCompareSkill } from './machine-skills';
 import { guideError, openGuidedSetup } from './GuidedStatus';
 import { CloudConflict } from './CloudConflict';
@@ -21,11 +22,13 @@ function checkedAt(at: number | null | undefined) {
 type Props = {
   state: CloudState | null; error: string;
   machines: () => void; onSaved: () => Promise<unknown>;
+  /** Opens one copy's dialog (compare, keep, replace or remove) over this panel. Settles when it closes. */
+  onResolve?: (itemId: string, targetId: string) => Promise<void>;
 };
 
 /** Keep the current workspace mounted. Every panel and conflict preview is scoped to the
  * library and enrollment by App's key. Opening the panel reads existing state only. */
-export function CloudQuick({ state, error, machines, onSaved }: Props) {
+export function CloudQuick({ state, error, machines, onSaved, onResolve }: Props) {
   const { guide, view, rows, refresh } = useCloudOverview();
   const activity = useMemo(() => guide && view ? cloudActivity(guide, rows) : null, [guide, view, rows]);
   const [open, show] = useState(false), [conflict, compare] = useState('');
@@ -57,7 +60,7 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
   const manage = () => { close(); machines(); };
   const settings = () => { close(); openGuidedSetup(); };
   const row = rows.get(conflict);
-  const run = async (dispatch: boolean) => {
+  const run = async (dispatch: boolean, quiet = false) => {
     if (busy || !online || (dispatch && (!guide || !activity?.pending.size || readOnly))) return;
     setBusy(true); setProblem(''); setNotice('');
     try {
@@ -68,23 +71,31 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
       else if (dispatch) setNotice(next.pending.length
         ? 'Sent the ready skills. Other changes still need review.'
         : 'Batch sent. Each machine checks its permissions when it connects.');
-      else setNotice('Checked for changes.');
+      else if (!quiet) setNotice('Checked for changes.');
     } catch (cause) { setProblem(guideError(cause)); }
     finally { await refresh(); setBusy(false); }
+  };
+  // The panel stays open underneath. Once the copy's dialog closes, check again so the list shows what is left.
+  const resolve = async (itemId: string, targetId: string) => {
+    if (!onResolve || busy) return;
+    await onResolve(itemId, targetId);
+    if (online) await run(false, true); else await refresh();
   };
   const list = (ids: Set<string>, action: 'send' | 'review' | 'conflict' | 'wait') =>
     [...ids].map(id => {
       const item = rows.get(id);
-      const step = guide?.needsReview.find(s => s.itemId === id), detail = activity?.failed.get(id) || step?.problem;
+      // One copy at a time: after it is resolved, the next one (if any) takes its place.
+      const issue = action === 'review' && item?.local && !item.local.deleted && onResolve ? copyIssues(item)[0] : undefined;
+      const step = guide?.needsReview.find(s => s.itemId === id), detail = activity?.failed.get(id) || step?.problem || issue?.text;
       const compareHere = action === 'conflict' && item && guide && view && canCompareSkill(guide, view, item);
       // A refused choice without an assignment (scripts, say) is shared on its own from Machines, not from setup.
       const elsewhere = action === 'conflict' || readOnly || Boolean(step && guide && !guide.rules[id]);
-      const Icon = { send: ArrowUp, review: ArrowDown, conflict: GitCompareArrows, wait: RefreshCw }[action];
+      const Icon = issue ? FileDiff : { send: ArrowUp, review: ArrowDown, conflict: GitCompareArrows, wait: RefreshCw }[action];
       return <li key={id}><Icon size={15} /><div><bdi>{item?.title ?? 'Shared skill'}</bdi>
         {detail && <small>{detail}</small>}</div>
         {action === 'send' ? <small>New Core skill</small> : action === 'wait' ? <small>{item?.queued ? 'Queued' : 'Awaiting report'}</small> :
-          <button className="text-button" disabled={!online || busy} onClick={() => compareHere ? compare(id) : elsewhere ? manage() : settings()}>
-            {compareHere ? 'Compare…' : elsewhere ? 'Machines' : 'Review…'}
+          <button className="text-button" disabled={(!online && !issue) || busy} onClick={() => compareHere ? compare(id) : issue ? void resolve(id, issue.targetId) : elsewhere ? manage() : settings()}>
+            {compareHere ? 'Compare…' : issue ? 'Resolve…' : elsewhere ? 'Machines' : 'Review…'}
           </button>}
       </li>;
     });
@@ -104,11 +115,11 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
         {(!online || readOnly || !managed) && <p>{!online ? (ready ? 'Offline. Showing the last available information.' : 'Open Machines to finish connecting.') :
           readOnly ? 'Read-only access. Check your account in Machines.' : 'Choose your skills and where to install them on this machine.'}</p>}
         {activity && <>
-          {Boolean(activity.pending.size || activity.updates.size) && <section>
-            <h3>Ready to sync</h3><ul>{list(activity.pending, 'send')}{list(activity.updates, 'review')}</ul>
-          </section>}
           {Boolean(activity.conflicts.size || activity.held.size) && <section>
             <h3><TriangleAlert size={15} /> Needs attention</h3><ul>{list(activity.conflicts, 'conflict')}{list(activity.held, 'review')}</ul>
+          </section>}
+          {Boolean(activity.pending.size || activity.updates.size) && <section>
+            <h3>Ready to sync</h3><ul>{list(activity.pending, 'send')}{list(activity.updates, 'review')}</ul>
           </section>}
           {activity.waiting.size > 0 && <details><summary>{countLabel(activity.waiting.size, 'pending skill')}</summary>
             <ul>{list(activity.waiting, 'wait')}</ul></details>}

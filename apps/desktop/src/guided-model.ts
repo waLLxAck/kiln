@@ -1,9 +1,12 @@
 import type { DistributionRule, GuideChoice, GuideState } from '../../../packages/cloud/guided-contract';
-import type { SyncRow } from '../../../packages/cloud/sync';
+import type { SyncLocation, SyncRow } from '../../../packages/cloud/sync';
+import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 
 export type GuideItem = {
   row: SyncRow; group: 'core' | 'selected' | 'held' | 'blocked' | 'approval' | 'private';
   detail: string; checked: boolean; matching?: boolean; remove?: boolean;
+  /** Set when a copy here is what blocks it: resolving that copy (and any others) makes it selectable. */
+  resolve?: CopyIssue;
 };
 export type Picked = {
   checked: boolean;
@@ -16,6 +19,28 @@ export function usesSkill(rule: DistributionRule, id: string) {
   return rule.scope === 'core' ? !rule.excluded.includes(id) : rule.scope === 'selected' && rule.included.includes(id);
 }
 
+/** One copy on this machine that sync leaves alone until someone decides, said in the folder's terms. */
+export type CopyIssue = { itemId: string; targetId: string; kind: 'edited' | 'different' | 'unmanaged' | 'linked' | 'missing'; text: string };
+const folderName = (location: SyncLocation) => location === 'custom' ? 'your personal folder' : 'the ' + skillLocationLabel[location] + ' folder';
+
+/** Copies that block sync here. Linked and unmanaged folders that already hold the version need nothing (as `holdsVersion` in
+ * guided-policy). Each issue names its folder, so it can be resolved there without opening the item. */
+export function copyIssues(row: SyncRow): CopyIssue[] {
+  const issue = (targetId: string, kind: CopyIssue['kind'], text: string): CopyIssue => ({ itemId: row.itemId, targetId, kind, text });
+  const issues = row.copies.flatMap(c => {
+    const where = folderName(c.location);
+    if (c.state === 'drifted') return [issue(c.targetId, 'edited', `Edited in ${where} after Kiln installed it.`)];
+    if (!(c.linked || c.state === 'external') || c.matchesCurrent || (row.cloud.state === 'none' && c.matchesApproved)) return [];
+    if (c.linked) return [issue(c.targetId, 'linked', `A link in ${where} points to a copy Kiln doesn’t manage.`)];
+    return [c.matchesApproved
+      ? issue(c.targetId, 'unmanaged', `The copy in ${where} wasn’t installed by Kiln, so sync can’t update it.`)
+      : issue(c.targetId, 'different', `The copy in ${where} differs from your approved version and wasn’t installed by Kiln.`)];
+  });
+  return [...issues, ...row.missing.map(m => issue(m.targetId, 'missing', `The copy in ${folderName(m.location)} was moved or deleted.`))];
+}
+
+const issuesText = (issues: CopyIssue[]) => issues[0].text + (issues.length > 1 ? ` (and ${issues.length - 1} more)` : '');
+
 function blocked(row: SyncRow, state: GuideState) {
   if (row.local?.deleted) return 'In the trash here';
   if (state.rules[row.itemId]?.variants[state.thisDeviceId]) return 'Customized here. Compare versions in your Cloud library.';
@@ -25,10 +50,8 @@ function blocked(row: SyncRow, state: GuideState) {
   if (row.cloud.state !== 'none' && (!row.cloud.current?.readable || row.cloud.problems || row.cloud.state !== 'current'))
     return 'Cloud version couldn’t be verified';
   if (row.local && row.local.revision !== row.local.approved) return 'Review the draft here first';
-  // Linked and unmanaged folders that already hold the version need nothing (as `holdsVersion` in guided-policy).
-  if (row.copies.some(c => c.state === 'drifted' || (c.linked || c.state === 'external') && !c.matchesCurrent && !(row.cloud.state === 'none' && c.matchesApproved)))
-    return 'Edited or unmanaged copy. Review it in Machines.';
-  if (row.missing.length) return 'A copy was moved or deleted here';
+  const issues = copyIssues(row);
+  if (issues.length) return issuesText(issues);
   if (row.queued) return row.queued.reason || 'Waiting to publish';
   if (row.relation === 'local-newer') return 'Newer here. Review the local changes first.';
   if (row.cloud.state === 'none' && row.can.publish) return row.can.publish;
@@ -47,7 +70,10 @@ export function guideItems(rows: SyncRow[], state: GuideState): GuideItem[] {
       ? unselected('approval', 'Installed here. Approve the exact version in Library first.')
       : unselected('private', 'Draft');
     const issue = blocked(row, state);
-    if (issue) return unselected('blocked', issue);
+    if (issue) {
+      const copies = copyIssues(row);
+      return { ...unselected('blocked', issue), ...(copies.length && issue === issuesText(copies) ? { resolve: copies[0] } : {}) };
+    }
     if (waiting && (waiting.action === 'receive' || waiting.action === 'remove')) {
       return { ...unselected('held', [waiting.detail, waiting.problem].filter(Boolean).join(' ')), remove: waiting.action === 'remove' };
     }

@@ -123,6 +123,28 @@ test('existing connected desktop gets one offer, exact one-use setup publishes o
   assert.equal(a.writes.length, 2);
 });
 
+test('alone, a Core batch saved while another machine was trusted no longer waits for Sync all machines', async t => {
+  const { a } = await pair(t);
+  await a.choose([], true);
+  const id = a.create('portable');
+  assert.deepEqual((await a.approved(id, 'core')).pending, [id]);
+  // The other machine leaves the trusted list. The service reads its own state too, so only the outermost call filters.
+  const state = a.m.service.state.bind(a.m.service);
+  let reading = false;
+  a.m.service.state = () => {
+    if (reading) return state();
+    reading = true;
+    try {
+      const now = state();
+      return now.status === 'connected' ? { ...now, machines: now.machines.filter(m => m.id === a.id()) } : now;
+    } finally { reading = false; }
+  };
+  const alone = await a.refresh();
+  assert.deepEqual(alone.pending, []);
+  assert.equal(alone.rules[id].pending, false);
+  assert.equal(alone.rules[id].scope, 'core');
+});
+
 test('Core waits for dispatch. A peer reconnects, receives exactly once, updates in either direction, and keeps GitHub holds', async t => {
   const { a, b, cloud } = await pair(t);
   await a.choose([], true);

@@ -271,9 +271,13 @@ export class GuidedSync {
   }
   private state(live = this.live): GuideState {
     const local = live?.local ?? initialGuide();
-    const { version, rules } = live?.distribution ?? emptySnapshot();
+    const { version, rules: stored } = live?.distribution ?? emptySnapshot();
     const view = live?.initialized ? this.deps.sync.view() : undefined;
     const rows = view?.rows ?? [], devices = live ? this.devices() : [];
+    // Alone, nothing waits for Sync all machines (see `write`). A batch saved before that rule was cleared on the next write;
+    // until then, show none rather than a batch that would change nothing.
+    const solo = Boolean(live && devices.length && devices.every(d => d.id === live.device));
+    const rules = solo ? Object.fromEntries(Object.entries(stored).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule])) : stored;
     const setup = view && local.setup === 'complete' && joinRequired(view) ? 'offer' : local.setup;
     return structuredClone({
       setup: live?.initialized ? setup : 'unavailable', readOnly: view?.readOnly ?? true,
