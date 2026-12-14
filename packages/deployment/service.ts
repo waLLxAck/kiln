@@ -44,20 +44,21 @@ const COMPARE_TEXT_LIMIT = 200_000;
 /** One path present in the library revision, the installed folder, or both. `library`/`installed` hold decoded text for text files, null otherwise. */
 export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null };
 /**
- * `changedAt`: when the copy's newest file last changed. `savedAt`: when the compared revision was saved. `wrote`: the revision
+ * `changedAt`: when anything in the copy last changed. `savedAt`: when the compared revision (the item's current one, possibly an
+ * unapproved draft) was saved, and `approved` whether it is approved here. `wrote`: the revision
  * Kiln installed here, when it was saved and when Kiln wrote it, if Kiln wrote the copy. `same`: the revision of this item the
  * copy holds exactly, if it holds one (then it is an older version, not an edit). Together they say which side is newer.
  */
 export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[];
-  changedAt: string | null; savedAt: string | null; wrote: { revision: string; savedAt: string | null; at: string } | null;
+  changedAt: string | null; savedAt: string | null; approved: boolean; wrote: { revision: string; savedAt: string | null; at: string } | null;
   same: { revision: string; savedAt: string | null; approved: boolean } | null };
-/** When anything in a copy last changed: its newest file's modification time. */
+/** When anything in a copy last changed: the newest modification time of its files and folders (a folder's records a deletion). */
 function newestChange(destination: string): string | null {
   let newest = 0;
   const visit = (file: string) => {
     const stat = fs.statSync(file);
+    newest = Math.max(newest, stat.mtimeMs);
     if (stat.isDirectory()) for (const name of fs.readdirSync(file)) visit(path.join(file, name));
-    else newest = Math.max(newest, stat.mtimeMs);
   };
   try { visit(fs.realpathSync(destination)); } catch { return null; }
   return newest ? new Date(newest).toISOString() : null;
@@ -345,8 +346,9 @@ export class DeploymentService {
     const owner = this.latest(destination), wrote = this.owns(owner, item.id) ? { revision: owner.revision, savedAt: savedAt(owner.revision), at: owner.createdAt } : null;
     // The copy may be an earlier revision of this item, put back by another tool or never updated: then nothing in it is an edit.
     let same: Comparison['same'] = null;
+    const approved = new Set(this.wb.approvals().filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt).map(a => a.revision));
     if (installed) {
-      const hash = stateHash(installed), approved = new Set(this.wb.approvals().filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt).map(a => a.revision));
+      const hash = stateHash(installed);
       for (let at: string | null = item.revision, steps = 0; at && steps < 500; steps++) {
         let facts: RevisionFacts; try { facts = this.facts.get(item, at); } catch { break; }
         if (facts.rendered === hash) { same = { revision: at, savedAt: savedAt(at), approved: approved.has(at) }; break; }
@@ -354,7 +356,7 @@ export class DeploymentService {
       }
       this.facts.save();
     }
-    return { destination, revision: revision.hash, exists: installed !== null, files, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, wrote, same };
+    return { destination, revision: revision.hash, exists: installed !== null, files, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, approved: approved.has(revision.hash), wrote, same };
   }
   /** `folderName` from a revision's facts, so scans need not read the revision. */
   private nameOf(item: Item, facts: RevisionFacts | null) {
@@ -650,7 +652,7 @@ export class DeploymentService {
    * A copy Kiln wrote that changed since, but now holds exactly a revision approved here: approved after the copy was edited (on
    * another machine, or without Keep these changes), or written back by another tool. There is nothing to decide, so it is recorded
    * as that revision, as Update would, and reads as installed (or outdated, for an older approval) instead of edited. Nothing on
-   * disk changes. Skipped while another process holds the library lock; the next read records it.
+   * disk changes. Skipped at once, without waiting, while another process holds the library lock; the next read records it.
    */
   private settle(item: Item, target: Target, destination: string, owned: Receipt, current: string, approvals: Approval[]): Receipt | undefined {
     const revisions = [...new Set(approvals.filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt)
@@ -664,7 +666,7 @@ export class DeploymentService {
         this.writeReceipt(receipt);
         this.wb.record('adopted', `The copy in ${target.name} already held an approved version, so Kiln recorded it as installed`, item.id, revision);
         return receipt;
-      });
+      }, 0);
     } catch { return undefined; }
   }
   /** Records Kiln ownership of a folder whose bytes already equal the revision, so it can later be updated or removed like any install. */

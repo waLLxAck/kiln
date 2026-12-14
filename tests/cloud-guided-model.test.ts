@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyIssues, guideChoices, guideItems, initialPicks } from '../apps/desktop/src/guided-model';
 import { guideRows, guideState, desk, mini, rule, self, skill } from './guide-ui-fixture';
+import { bulkProblem } from '../packages/cloud/guided-policy';
 
 test('setup preselects exact approvals, matching copies, Core and existing assignments, and excludes private work', () => {
   const state = guideState(), rows = guideRows();
@@ -81,6 +82,18 @@ test('each copy that blocks setup says where it is and what is wrong, and only a
   ]);
   edited.copies.push({ ...base, targetId: 'agents', location: 'agents', state: 'drifted' });
   assert.equal(guideItems([edited], state)[0].detail, 'Edited in the Claude folder after Kiln installed it. (and 1 more)');
+});
+
+test('a link to another copy listed here is checked through that copy, even with an old receipt of its own', () => {
+  const base = guideRows().find(r => r.itemId === 'review')!.copies[0];
+  const row = skill('layered', 'Layered', 'both');
+  row.copies.push({ ...base, targetId: 'agents', location: 'agents', state: 'external', receiptId: null, current: false });
+  // Kiln once installed into Claude's folder, which is now a link to the Agents copy: the old receipt reads as edited.
+  row.copies.push({ ...base, state: 'drifted', linked: true, via: 'agents', receiptId: 'old', current: false });
+  assert.deepEqual(copyIssues(row).map(i => [i.kind, i.targetId]), [['different', 'agents']]);
+  row.copies[0] = { ...row.copies[0], matchesCurrent: true };
+  assert.deepEqual(copyIssues(row), []);
+  assert.equal(bulkProblem(row, undefined, self), '');
 });
 
 test('Manage sync preserves previous exclusions and only sends requested local changes', () => {

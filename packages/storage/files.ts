@@ -123,15 +123,16 @@ function clearStaleLock(file: string) {
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
 }
 /** `withLock`, or `action` straight away when this thread already holds the lock: a read that may record something, called from inside a mutation. */
-export function underLock<T>(root: string, action: () => T): T {
-  return held.has(path.join(root, '.mutation.lock')) ? action() : withLock(root, action);
+export function underLock<T>(root: string, action: () => T, waitMs = LOCK_WAIT_MS): T {
+  return held.has(path.join(root, '.mutation.lock')) ? action() : withLock(root, action, waitMs);
 }
-export function withLock<T>(root: string, action: () => T): T {
+/** `waitMs`: how long to wait for another process's lock before refusing with LIBRARY_BUSY (0: try once). */
+export function withLock<T>(root: string, action: () => T, waitMs = LOCK_WAIT_MS): T {
   fs.mkdirSync(root, { recursive: true }); noLinks(root);
   const file = path.join(root, '.mutation.lock'), token = randomUUID();
   const record = JSON.stringify({ pid: process.pid, threadId, host: os.hostname(), processStart, token, started: now() } satisfies LockRecord);
   if (held.has(file)) throw new WorkbenchError('LIBRARY_BUSY', 'Another process is updating this library. Try again shortly.');
-  const until = Date.now() + LOCK_WAIT_MS;
+  const until = Date.now() + waitMs;
   for (let attempt = 0, cleared = 0; ; attempt++) {
     try { fs.writeFileSync(file, record, { flag: 'wx' }); break; }
     catch (error) {

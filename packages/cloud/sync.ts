@@ -223,7 +223,7 @@ class SyncStore implements HeadMemory {
 /** `current`: a copy Kiln wrote, unchanged since, that holds exactly the files of the revision current in Kiln Cloud (also when only its title or description differ).
  * `matchesCurrent` and `matchesApproved`: any copy, linked folders included, with the files of the Cloud version or of this machine's approved revision. */
 export type CopyView = { targetId: string; location: SyncLocation; folder: string; state: 'installed' | 'outdated' | 'drifted' | 'external'; linked: boolean;
-  /** For a link to another copy of this skill listed here: that copy's location. */ via?: SyncLocation | null; revision: string | null; receiptId: string | null; current: boolean; matchesCurrent?: boolean; matchesApproved?: boolean };
+  /** For a link to another copy of this skill listed here: that copy's target. */ via?: string | null; revision: string | null; receiptId: string | null; current: boolean; matchesCurrent?: boolean; matchesApproved?: boolean };
 /**
  * One personal location on this machine (an enrolled target). Several can install into the same kind of location (two homes):
  * `label` tells them apart (by profile, else name, else folder), `shared` says another target installs into the same kind, and
@@ -753,7 +753,7 @@ export class CloudSync {
         placesChosen: store.places[itemId] !== undefined || store.wanted[itemId] !== undefined,
         places: places.map(p => ({ location: p.location as SyncLocation, targetId: p.targetId, problem: p.problem, reason: placeProblem(p), choices: p.choices })),
         copies: (skill?.copies ?? []).map(({ written, ...copy }) => ({
-          ...copy, location: copy.location as SyncLocation, via: (copy.via ?? null) as SyncLocation | null,
+          ...copy, location: copy.location as SyncLocation, via: copy.via ?? null,
           // A linked folder (often another installer's) is never written through, but it can already hold the version.
           matchesCurrent: copy.matches && Boolean(current?.rendered) && skill?.rendered === current?.rendered,
           matchesApproved: copy.matches && Boolean(approved?.rendered) && skill?.rendered === approved?.rendered,

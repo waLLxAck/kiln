@@ -218,11 +218,11 @@ export class CloudLocal {
     const present = new Set(copies.map(c => c.destination));
     const real = (file: string) => { try { return fs.realpathSync(file); } catch { return null; } };
     // A link to another copy of the same skill listed here, the layout other installers make (Claude's folder linking to the
-    // Agents copy): that copy says what both hold, so the link is not a second copy to resolve.
+    // Agents copy): that copy, named by its target (two homes can each have an Agents folder), says what both hold, so the link
+    // is not a second copy to resolve.
     const via = (copy: (typeof copies)[number]) => {
       const to = copy.linked ? real(copy.destination) : null;
-      const other = to ? copies.find(c => c !== copy && c.itemId === copy.itemId && !c.linked && real(c.destination) === to) : undefined;
-      return other ? personal.get(other.targetId)! : null;
+      return (to && copies.find(c => c !== copy && c.itemId === copy.itemId && !c.linked && real(c.destination) === to)?.targetId) || null;
     };
     const rendered = (item: Item, hash: string) => { try { const r = this.wb.getRevision(item.id, hash); return renderedDigest(r.content, r.files); } catch { return null; } };
     const skills = this.wb.listItems(true).filter(i => i.kind === 'skill').map(item => {
