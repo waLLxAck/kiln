@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guideChoices, guideItems, initialPicks } from '../apps/desktop/src/guided-model';
+import { copyIssues, guideChoices, guideItems, initialPicks } from '../apps/desktop/src/guided-model';
 import { guideRows, guideState, desk, mini, rule, self, skill } from './guide-ui-fixture';
 
 test('setup preselects exact approvals, matching copies, Core and existing assignments, and excludes private work', () => {
@@ -51,6 +51,36 @@ test('a linked folder that already holds the shared or approved version needs no
   const items = guideItems([shared, first, behind], state);
   assert.deepEqual(items.filter(i => i.group === 'blocked').map(i => i.row.itemId), ['behind']);
   assert.equal(items.find(i => i.row.itemId === 'shared')!.matching, true);
+});
+
+test('each copy that blocks setup says where it is and what is wrong, and only a copy-blocked skill offers Resolve', () => {
+  const state = guideState(), base = guideRows().find(r => r.itemId === 'review')!.copies[0];
+  const make = (id: string, copy?: Partial<typeof base>) => {
+    const row = skill(id, id, 'both');
+    if (copy) row.copies.push({ ...base, receiptId: null, current: false, ...copy });
+    return row;
+  };
+  const edited = make('edited', { state: 'drifted', receiptId: 'owned' }), different = make('different', { state: 'external' });
+  const unmanaged = make('unmanaged', { state: 'external', matchesApproved: true }), linked = make('linked', { state: 'external', linked: true });
+  const gone = make('gone'), drafted = make('drafted', { state: 'drifted', receiptId: 'owned' });
+  gone.missing.push({ targetId: 'agents', location: 'agents', folder: 'gone', receiptId: 'old' });
+  drafted.local!.revision = 'draft';
+  assert.deepEqual([edited, different, unmanaged, linked, gone].map(row => copyIssues(row).map(i => [i.kind, i.text])), [
+    [['edited', 'Edited in the Claude folder after Kiln installed it.']],
+    [['different', 'The copy in the Claude folder differs from your approved version and wasn’t installed by Kiln.']],
+    [['unmanaged', 'The copy in the Claude folder wasn’t installed by Kiln, so sync can’t update it.']],
+    [['linked', 'A link in the Claude folder points to a copy Kiln doesn’t manage.']],
+    [['missing', 'The copy in the Agents folder was moved or deleted.']],
+  ]);
+  const items = guideItems([edited, different, unmanaged, linked, gone, drafted], state);
+  assert.deepEqual(items.map(i => [i.row.itemId, i.group, i.resolve?.targetId]), [
+    ['edited', 'blocked', 'claude'], ['different', 'blocked', 'claude'], ['unmanaged', 'blocked', 'claude'],
+    ['linked', 'blocked', 'claude'], ['gone', 'blocked', 'agents'],
+    // A draft blocks first: the copy is not what the row asks about, so it opens in Library instead.
+    ['drafted', 'blocked', undefined],
+  ]);
+  edited.copies.push({ ...base, targetId: 'agents', location: 'agents', state: 'drifted' });
+  assert.equal(guideItems([edited], state)[0].detail, 'Edited in the Claude folder after Kiln installed it. (and 1 more)');
 });
 
 test('Manage sync preserves previous exclusions and only sends requested local changes', () => {

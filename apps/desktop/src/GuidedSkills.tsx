@@ -6,15 +6,18 @@ import { initialPicks, usesSkill, type GuideItem, type Picked, type Picks } from
 type Props = {
   items: GuideItem[]; guide: GuideState; picks: Picks; onChange: (picks: Picks) => void;
   onFresh: () => void; onInspect?: (itemId: string) => void;
+  /** Opens the blocking copy's dialog over setup; setup checks again when it closes. */
+  onResolve?: (itemId: string, targetId: string) => void;
 };
 
+// What needs a decision comes first and stays open; only the skills left unchanged fold away.
 const groups = {
-  held: 'Waiting for your review', core: 'Core', selected: 'Selected machines',
-  approval: 'Installed without approval', blocked: 'Needs attention', private: 'Left unchanged',
+  blocked: 'Needs attention', held: 'Waiting for your review', approval: 'Installed without approval',
+  core: 'Core', selected: 'Selected machines', private: 'Left unchanged',
 };
 const selectable = (group: GuideItem['group']) => group === 'core' || group === 'selected' || group === 'held';
 
-export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect }: Props) {
+export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect, onResolve }: Props) {
   const [query, setQuery] = useState('');
   const shown = items.filter(({ row }) => (row.title + ' ' + row.name).toLowerCase().includes(query.trim().toLowerCase()));
   const matching = items.filter(item => item.matching).length;
@@ -39,26 +42,30 @@ export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect
       const count = list.filter(({ row }) => picks[row.itemId].checked).length;
       const rows = list.map(item => {
         const { row } = item;
-        return <Skill key={row.itemId} guide={guide} item={item} pick={picks[row.itemId]} onInspect={onInspect}
+        return <Skill key={row.itemId} guide={guide} item={item} pick={picks[row.itemId]} onInspect={onInspect} onResolve={onResolve}
           onChange={next => onChange({ ...picks, [row.itemId]: next })} />;
       });
-      if (!selectable(group)) return <details className="guide-section" key={group}>
+      if (group === 'private') return <details className="guide-section" key={group}>
         <summary><ChevronDown size={15} />{groups[group]} ({list.length})</summary>
         {rows}
       </details>;
+      if (!selectable(group)) return <section className="guide-section" key={group} aria-label={groups[group]}>
+        <h4>{groups[group]}<small>{list.length}</small></h4>
+        {rows}
+      </section>;
       return <section className="guide-section" key={group} aria-label={groups[group]}>
         <h4>{groups[group]}<small>{count} of {list.length} selected</small></h4>
         {rows}
       </section>;
     })}
-    <p className="guide-footnote">Drafts and Local only skills stay private. Approve installed skills in Library before sharing them. Review different versions in Machines under Skills in Kiln Cloud.</p>
+    <p className="guide-footnote">Drafts and Local only skills stay private. Approve installed skills in Library before sharing them. Resolve opens one copy: keep its changes as a draft, replace it with the approved version, or remove it.</p>
   </>;
 }
 
-function Skill({ item, guide, pick, onChange, onInspect }: {
-  item: GuideItem; guide: GuideState; pick: Picked; onChange: (pick: Picked) => void; onInspect?: Props['onInspect'];
+function Skill({ item, guide, pick, onChange, onInspect, onResolve }: {
+  item: GuideItem; guide: GuideState; pick: Picked; onChange: (pick: Picked) => void; onInspect?: Props['onInspect']; onResolve?: Props['onResolve'];
 }) {
-  const { row, group, matching, detail, remove } = item;
+  const { row, group, matching, detail, remove, resolve } = item;
   const rule = guide.rules[row.itemId];
   const peers = guide.devices.filter(d => d.id !== guide.thisDeviceId);
   const assigned = peers.filter(d => rule && usesSkill(rule, d.id));
@@ -71,7 +78,9 @@ function Skill({ item, guide, pick, onChange, onInspect }: {
   </span>;
   if (!selectable(group)) return <div className="guide-row">
     {group !== 'private' && <AlertTriangle className="guide-warning" size={15} />}{here}
-    {row.local && !row.local.deleted && onInspect && <button className="text-button" onClick={() => onInspect(row.itemId)}>Open in Library</button>}
+    {row.local && !row.local.deleted && (resolve && onResolve
+      ? <button className="text-button" title="Compare this copy with the approved version, then keep, replace or remove it" onClick={() => onResolve(row.itemId, resolve.targetId)}>Resolve…</button>
+      : onInspect && <button className="text-button" onClick={() => onInspect(row.itemId)}>Open in Library</button>)}
   </div>;
   return <div className="guide-row">
     <label className="guide-pick">

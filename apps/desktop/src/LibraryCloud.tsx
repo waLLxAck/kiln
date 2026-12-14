@@ -4,6 +4,7 @@ import type { GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncRow, SyncView } from '../../../packages/cloud/sync';
 import type { Item } from '../../../packages/protocol/schema';
 import { deviceStatus, skillScope, skillStatus, useCloudOverview } from './cloud-overview';
+import { copyIssues } from './guided-model';
 import type { QueryToken } from './library-filters';
 
 export type Distribution = 'core' | 'selected' | 'local';
@@ -68,8 +69,9 @@ function Revision({ hash }: { hash: string }) {
   return <code title={hash}>{hash.slice(0, 8)}</code>;
 }
 
-/** The shared revision and a saved customization are intent. Only deviceStatus can identify an observed version. */
-export function SkillMachines({ guide, row, revision }: SkillProps) {
+/** The shared revision and a saved customization are intent. Only deviceStatus can identify an observed version.
+ * `onResolve` opens a copy on this machine that needs a decision (the item page's install dialog). */
+export function SkillMachines({ guide, row, revision, onResolve }: SkillProps & { onResolve?: (targetId: string) => void }) {
   const current = row?.cloud.current;
   const report = row && guide.reports?.[row.itemId];
   return <div className="skill-machines">
@@ -88,6 +90,8 @@ export function SkillMachines({ guide, row, revision }: SkillProps) {
             : here && revision ? <span>Library <Revision hash={revision} /></span>
             : <span>{several ? 'Multiple versions' : 'Version unknown'}</span>}</div>
         {status?.detail && status.kind !== 'customized' && <small>{status.detail}</small>}
+        {here && row && status?.kind === 'attention' && onResolve && copyIssues(row).map(issue =>
+          <button key={issue.targetId + issue.kind} type="button" className="rail-mini" title={issue.text} onClick={() => onResolve(issue.targetId)}>Resolve…</button>)}
         {variant && <span>Saved customization <Revision hash={variant.revision} /> based on <Revision hash={variant.base} /></span>}
       </li>;
     })}</ul> : <p className="muted">Machine reports unavailable.</p>}

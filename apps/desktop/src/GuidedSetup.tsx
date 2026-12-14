@@ -17,6 +17,8 @@ export { openGuidedSetup } from './GuidedStatus';
 type Props = {
   cloud: ReturnType<typeof useCloud>; snapshot: Snapshot; installations: Installation[];
   refresh: () => Promise<unknown>; onOpenItem?: (itemId: string) => void;
+  /** Opens one copy's dialog over setup. Settles when it closes. */
+  onResolve?: (itemId: string, targetId: string) => Promise<void>;
 };
 
 /** Keep the offer mounted across navigation, but never carry a selection or consent token across accounts or libraries. */
@@ -55,7 +57,7 @@ const preferences = {
 const applyingLabel = 'Applying confirmed changes…';
 const inventory = 'Kiln automatically shares an encrypted status report for Cloud-managed skills with your trusted machines. Local only skills and drafts stay private.';
 
-function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOpenItem, onClose }: Props & { connection: Connected; onClose: () => void }) {
+function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOpenItem, onResolve, onClose }: Props & { connection: Connected; onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>();
   const [join, setJoin] = useState('');
   const [stage, setStage] = useState<Stage>('skills');
@@ -83,7 +85,8 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     catch (failure) { setError(guideError(failure)); }
     finally { setBusy(''); }
   };
-  const load = async () => {
+  /** `previous`: check again in place after resolving a copy, keeping the folders, preferences and every choice still offered. */
+  const load = async (previous?: Draft) => {
     setPreview(undefined); setExpired(false);
     const guide = await api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 });
     if (!active.current) return;
@@ -93,12 +96,23 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     if (view.status !== 'ready' || view.error || view.readOnly) throw new Error(view.error || view.reason || 'Cloud sync needs write access. Check your account in Machines.');
     const joining = !view.library.identity && Boolean(view.library.adoptable.length || view.library.unavailable);
     if (guide.problem && !joining) throw new Error(guide.problem);
-    const items = guideItems(view.rows, guide), settings = guide.settings;
-    const locations = initialDestinations(view.targets, guide.setup === 'complete' ? settings.targetIds : undefined);
-    setDraft({ guide, view, items, settings, locations, picks: initialPicks(items, guide) });
-    setJoin(view.library.adoptable.length === 1 ? view.library.adoptable[0].library : '');
-    setStage(joining ? 'join' : 'skills');
+    const items = guideItems(view.rows, guide), settings = previous?.settings ?? guide.settings;
+    const locations = previous?.locations ?? initialDestinations(view.targets, guide.setup === 'complete' ? settings.targetIds : undefined);
+    const fresh = initialPicks(items, guide), groups = new Map(previous?.items.map(item => [item.row.itemId, item.group]));
+    const picks = Object.fromEntries(items.map(({ row, group }) => [row.itemId,
+      groups.get(row.itemId) === group && previous?.picks[row.itemId] || fresh[row.itemId]]));
+    setDraft({ guide, view, items, settings, locations, picks });
+    if (!previous || joining) {
+      setJoin(view.library.adoptable.length === 1 ? view.library.adoptable[0].library : '');
+      setStage(joining ? 'join' : 'skills');
+    }
     guideChanged();
+  };
+  const resolve = async (itemId: string, targetId: string) => {
+    if (busy || !onResolve) return;
+    await onResolve(itemId, targetId);
+    if (!active.current) return;
+    await run('Checking skills and folders…', () => load(draft));
   };
   const retry = () => {
     setDraft(undefined);
@@ -185,7 +199,7 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
         {draft && stage === 'join' && <JoinLibrary library={draft.view.library} selected={join} onSelect={setJoin} />}
         {draft && stage === 'skills' && <>
           <GuidedSkills guide={draft.guide} items={draft.items} picks={draft.picks} onChange={picks => setDraft({ ...draft, picks })}
-            onInspect={onOpenItem ? leave : undefined} onFresh={() => { setDraft({ ...draft, picks: initialPicks(draft.items, draft.guide, true) }); setStage('settings'); }} />
+            onInspect={onOpenItem ? leave : undefined} onResolve={onResolve ? (itemId, targetId) => void resolve(itemId, targetId) : undefined} onFresh={() => { setDraft({ ...draft, picks: initialPicks(draft.items, draft.guide, true) }); setStage('settings'); }} />
           <InstalledOnly snapshot={snapshot} installations={installations} view={draft.view} />
         </>}
         {draft && stage === 'settings' && <>

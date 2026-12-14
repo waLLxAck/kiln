@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { desk, guideState, rule, skill } from './guide-ui-fixture';
+import { desk, guideRows, guideState, rule, self, skill } from './guide-ui-fixture';
 
 (globalThis as { window?: unknown }).window ??= {};
 const { cloudActivity, readyBatch } = await import('../apps/desktop/src/cloud-activity');
+const { guideItems } = await import('../apps/desktop/src/guided-model');
 const { deviceStatus, skillScope } = await import('../apps/desktop/src/cloud-overview');
 
 test('only verified Core publications are ready and a conflict does not hold the rest of the batch', () => {
@@ -34,4 +35,15 @@ test('only a matching report can identify the installed revision on an offline m
   assert.equal(deviceStatus(guide, row, desk).label, 'Pending');
   guide.rules.review.scope = 'removed';
   assert.equal(skillScope(guide, row), 'shared');
+});
+
+test('Kiln Cloud lists the same edited copies as setup, shared yet or not, and names the folder on this machine', () => {
+  const guide = guideState(), base = guideRows().find(r => r.itemId === 'review')!.copies[0];
+  const core = skill('review', 'Core skill', 'both'), unshared = skill('mine', 'Not shared yet'), kept = skill('private', 'Local only');
+  for (const row of [core, unshared, kept]) row.copies.push({ ...base, state: 'drifted', current: false });
+  const rows = new Map([core, unshared, kept].map(row => [row.itemId, row]));
+  const setup = guideItems([...rows.values()], guide).filter(item => item.group === 'blocked').map(item => item.row.itemId);
+  assert.deepEqual(setup.sort(), ['mine', 'review']);
+  assert.deepEqual([...cloudActivity(guide, rows).held].sort(), setup);
+  assert.equal(deviceStatus(guide, core, self).detail, 'Edited in the Claude folder after Kiln installed it.');
 });

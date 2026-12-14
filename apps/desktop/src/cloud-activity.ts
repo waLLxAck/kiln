@@ -1,5 +1,6 @@
 import type { GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncRow } from '../../../packages/cloud/sync';
+import { copyIssues, guideItems } from './guided-model';
 import { machineSkills } from './machine-skills';
 
 export const countLabel = (count: number, label: string) => count + ' ' + label + (count === 1 ? '' : 's');
@@ -37,6 +38,9 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
     else held.add(step.itemId);
   }
   for (const id of failed.keys()) held.add(id);
+  // The copies setup can't offer (edited, unmanaged, linked or missing) need attention here too, shared yet or not, so both
+  // count the same skills. Local only skills and unapproved installs are setup's other groups.
+  for (const item of guideItems([...rows.values()], guide)) if (item.group === 'blocked' && copyIssues(item.row).length) held.add(item.row.itemId);
   for (const id of conflicts) held.delete(id);
   for (const id of pending) held.delete(id);
   for (const id of [...updates]) {

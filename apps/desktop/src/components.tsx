@@ -34,12 +34,12 @@ export function KindIcon({ kind, size = 19 }: { kind: Item['kind']; size?: numbe
 /** A status or state chip. The stored `captured` status reads as "draft", the word the rest of the app uses. */
 export function Badge({ status }: { status: string }) { return <span className={`badge ${status}`} title={statusHelp[status]}>{(status === 'approved' || status === 'approved_locally') && <Check size={11} />}{status === 'captured' ? 'draft' : status.replaceAll('_', ' ')}</span>; }
 export function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useRef<HTMLDialogElement>(null), titleId = useId();
   const [error, setError] = useState('');
   useEffect(() => { const receive = (event: Event) => setError((event as CustomEvent<string>).detail); window.addEventListener('kiln:error', receive); return () => window.removeEventListener('kiln:error', receive); }, []);
   useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
-  return <dialog ref={ref} className={`modal ${wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby="modal-title" onClick={event => { if (event.target === ref.current) onClose(); }}>
-    <div className="modal-head"><div><h2 id="modal-title">{title}</h2>{subtitle && <p>{subtitle}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></div>{error && <InlineError error={error} />}{children}
+  return <dialog ref={ref} className={`modal ${wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby={titleId} onClick={event => { if (event.target === ref.current) onClose(); }}>
+    <div className="modal-head"><div><h2 id={titleId}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></div>{error && <InlineError error={error} />}{children}
   </dialog>;
 }
 export function Empty({ icon, title, children, action }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {

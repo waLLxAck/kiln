@@ -138,6 +138,7 @@ export default function App() {
   useEffect(() => { setBulkIds(current => current.length ? [] : current); }, [query, tokens, collection, stage, section, distribution, snapshot?.root]);
   useEffect(() => { setBulkReview(null); }, [snapshot?.root]);
   const [dialog, setDialog] = useState<Dialog>(null); const [providers, setProviders] = useState<Provider[]>([]);
+  const resolving = useRef<(() => void) | null>(null);
   const [providerError, setProviderError] = useState('');
   const [models, setModels] = useState<CodexModel[] | null>(null);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
@@ -479,6 +480,18 @@ export default function App() {
     finally { setUpdating(false); await checkUpdate(); }
   });
   const toggleInstall = (itemId: string, provider: ProviderId, targetId?: string) => { const target = snapshot && (targetId ? snapshot.targets.find(t => t.id === targetId) : personalTarget(snapshot.targets, providers, provider)); if (!target) { navigate('settings'); return; } setDialog({ name: 'skill-install', itemId, provider, targetId: target.id }); };
+  // Resolve… in a Cloud sync list opens a copy's dialog over the list. The promise settles when it closes, so the list checks again.
+  const settleResolve = () => { const done = resolving.current; resolving.current = null; done?.(); };
+  const resolveCopy = (itemId: string, targetId: string) => new Promise<void>(done => {
+    const target = snapshot?.targets.find(t => t.id === targetId);
+    if (!target || !snapshot?.items.some(i => i.id === itemId) || !providers.some(p => p.id === target.provider)) { done(); return; }
+    settleResolve(); resolving.current = done;
+    // The list came from Kiln Cloud's catalog. Read this skill's copies again, so the dialog starts from the files as they are now.
+    void api<Installation[]>('deploy.installations', { itemId }, { fresh: true })
+      .then(fresh => setInstallations(all => [...all.filter(copy => copy.itemId !== itemId), ...fresh]), () => {})
+      .finally(() => { if (resolving.current === done) setDialog({ name: 'skill-install', itemId, provider: target.provider, targetId }); });
+  });
+  useEffect(() => { if (dialog?.name !== 'skill-install') settleResolve(); }, [dialog]);
   const updateLocation = async (provider: Provider, on: boolean, native = false) => {
     const existing = snapshot && personalTarget(snapshot.targets, providers, provider.id, native);
     if (on && !existing) await api('targets.enroll', { name: `${native ? 'Codex-specific' : primarySkillLabel(provider.id)} skills`, root: provider.personalRoot, provider: provider.id, scope: 'personal', profile: 'Personal', ...(native ? { skillFolder: '.codex/skills' } : {}) });
@@ -741,7 +754,7 @@ export default function App() {
     <CloudOverview.Provider value={overview}><SkillCloud.Provider value={{ session, online, guide: cloud.guide, report: problem => setError(previous => [previous, problem].filter(Boolean).join(' ')) }}><div className="app-shell">
     <div className="app-body">
       <Rail cloudConnect={cloudConnect} cloudStatus={!multiMachine && <CloudQuick key={session || cloud.state?.status}
-        state={cloud.state} error={cloud.guideError} machines={() => navigate('machines')} onSaved={refresh} />} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
+        state={cloud.state} error={cloud.guideError} machines={() => navigate('machines')} onSaved={refresh} onResolve={resolveCopy} />} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
         footer={<><span title={update?.packaged === false ? 'Running from source' : 'Installed version'}>v{update?.current ?? '…'}</span><UpdateAction update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} compact /></>}
         onNavigate={navigate} onStage={chooseStage} onCollection={openCollection} onNewCollection={() => newCollection()} onCollectionMenu={(event, name) => setCollectionMenu({ ...menuPoint(event), name })} />
       <ResizeHandle panel={sidebar} label="Resize sidebar" />
@@ -807,7 +820,7 @@ export default function App() {
     <StatusBar snapshot={snapshot} jobs={jobs} agentError={agentSyncError} busy={busy} onSettings={() => navigate('settings')} onOpenRun={openRun} refresh={refresh} perform={perform} onMessage={setMessage} onConflicts={result => { setConflicts(result as typeof conflicts); setDialog({ name: 'conflicts' }); }} onReveal={id => revealItem(id)} onOpenCollection={openCollection}
       context={<SessionStartStatus snapshot={snapshot} installations={installations} stamp={copiesStamp === undefined ? installations : installStamp} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />} />
     {!multiMachine && cloud.dialog}
-    <GuidedSetup cloud={cloud} snapshot={snapshot} installations={installations} refresh={refresh} onOpenItem={id => revealItem(id)} />
+    <GuidedSetup cloud={cloud} snapshot={snapshot} installations={installations} refresh={refresh} onOpenItem={id => revealItem(id)} onResolve={resolveCopy} />
     {approval && online && approval.session === session && <CloudApprovalDialog item={approval.target.item} label={approvalLabels[approval.name]}
       onClose={() => setApproval(undefined)} onConfirm={approve => { setApproval(undefined); approveAndInstall(approval.name, approval.target, approve); }} />}
     <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} onShareLink={openSharedLink} />

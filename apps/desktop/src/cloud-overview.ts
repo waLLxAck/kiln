@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncRow, SyncView } from '../../../packages/cloud/sync';
-import { usesSkill } from './guided-model';
+import { copyIssues, usesSkill } from './guided-model';
 import { api } from './api';
 
 /** Only a local snapshot read. Opening the Library, hovering a cell or opening the panel must
@@ -63,8 +63,8 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
     return status('attention', 'Review', 'The current release could not be confirmed.', installed);
   if (here) {
     const waiting = guide.needsReview.find(s => s.itemId === itemId);
-    if (row.missing.length || copies.some(c => c.state === 'drifted' || ((c.linked || c.state === 'external') && !c.matchesCurrent)))
-      return status('attention', 'Check copies', 'Review missing, edited or unmanaged copies on this machine.', installed);
+    const issues = copyIssues(row);
+    if (issues.length) return status('attention', 'Check copies', issues.map(issue => issue.text).join(' '), installed);
     if (waiting) return status('attention', 'Review', waiting.problem || waiting.detail, installed);
     if (!row.included) return status('excluded', 'Paused', 'Sync is paused for this skill here.', installed);
     if (copies.length && copies.every(c => c.current || c.matchesCurrent))

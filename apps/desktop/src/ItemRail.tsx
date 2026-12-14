@@ -160,7 +160,10 @@ export function ItemRail({ detail, snapshot, providers, installations, events, s
     </Section>}
 
     {item.kind === 'skill' && !item.deletedAt && guide && <Section id="cloud" title="Machines and versions" count={guide.devices.length}>
-      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} />
+      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} onResolve={targetId => {
+        const target = snapshot.targets.find(t => t.id === targetId);
+        if (target) onToggleInstall(target.provider, targetId);
+      }} />
     </Section>}
 
     {item.kind === 'mcp' && <McpInstalls item={item} valid={!detail.validation.length} approved={currentApproved} perform={perform} refresh={refresh}>{(count, tone, body) => <Section id="installs" title="Installs" count={count} tone={tone}>{body}</Section>}</McpInstalls>}

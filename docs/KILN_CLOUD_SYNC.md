@@ -1,6 +1,6 @@
 # Kiln Cloud skill sync
 
-The [regular 0.27.1 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
+The [regular 0.27.2 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
 and [manual sync](#manual-sync). The hosted development pilot is invitation-only. Use synthetic,
 non-sensitive data there. Self-managed servers need a [matching deployment](KILN_CLOUD_SETUP.md#2-convex)
 with [`convex/distribution`](../convex/distribution.ts) and its schema. See the [decision log](KILN_CLOUD_SYNC_UX.md)
@@ -21,6 +21,11 @@ authorized manual reports and publications can continue while setup is deferred.
 2. **Skills** starts with eligible local approvals, including uninstalled skills, existing publications and
    Core assignments. Kiln remembers exclusions. Uncheck a local skill to keep it local, or a shared skill to
    skip this machine and leave existing copies in place. Review **Installed without approval** in **Library**.
+   **Needs attention** comes first and stays open. A skill blocked by a copy here names the folder and the problem:
+   edited after Kiln installed it, a different or unmanaged copy, a link, or a moved copy. **Resolve…** opens that
+   copy over setup with the file comparison. Choose **Keep these changes** (a new draft), **Replace with approved
+   version** or **Remove**. Setup then checks again in place and keeps your other choices. The sidebar **Kiln Cloud**
+   panel and the skill's **Machines and versions** in **Library** list the same copies with the same **Resolve…**.
    Under **Selected machines**, review peer assignments and opt into extras here. Existing assignments here
    start checked. **Choose individually** clears the selection. **Start fresh** clears it and moves on to folders.
 3. **This machine** sets personal folders and separate choices for updates, installs, removals and notifications.
