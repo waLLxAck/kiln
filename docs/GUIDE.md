@@ -198,7 +198,7 @@ Opening an item shows one page: a compact header, the content, and a rail on the
 
 A copy Kiln installed that changed since, but now holds exactly an approved version of the skill, isn't an edit. For example, the edit was approved without **Keep these changes**, or on another machine, or another tool put an approved version back. Kiln records it as that version without asking: it reads as installed, or as **update available** for an older approval. Nothing on disk changes.
 
-The file comparison says which side is newer. A copy that is exactly an earlier version from the skill's history is an older version: replacing it loses no file content, since that version stays in the history. For a copy Kiln installed and someone edited, it says when Kiln installed it and when the copy last changed. For a copy Kiln didn't install, it compares when anything in the copy last changed with when the library version was saved. When that version is a draft you haven't approved, it says so.
+The file comparison says which side is newer. A copy that is exactly an earlier version from the skill's history is an older version: replacing it loses no file content, since that version stays in the history. For a copy Kiln installed and someone edited, it says when Kiln installed it and when the copy last changed. For a copy Kiln didn't install, it compares when anything in the copy last changed with when the library version was saved. When that version is a draft you haven't approved, the comparison calls it the library draft throughout.
 
 For a source, the page shows the source in place of the content and keeps the same header and rail, without the Approval and Tests sections (see [Sources](#sources)).
 

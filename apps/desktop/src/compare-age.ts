@@ -11,8 +11,8 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
 export function compareAge(c: Pick<Comparison, 'files' | 'changedAt' | 'savedAt' | 'approved' | 'wrote' | 'same' | 'revision'>, format = when): { newer: 'copy' | 'library'; title: string; detail: string } | null {
   if (!c.files.some(f => f.status !== 'same')) return null;
   const { changedAt, savedAt, wrote, same } = c;
-  const name = c.approved ? 'the approved version' : 'the library version (a draft, not approved yet)';
-  const Name = c.approved ? 'The approved version' : 'The library version';
+  const name = c.approved ? 'the approved version' : 'the library draft (not approved yet)';
+  const Name = c.approved ? 'The approved version' : 'The library draft';
   if (same && same.revision !== c.revision) return { newer: 'library', title: 'The installed copy is an older version.',
     detail: `Its files are the version saved${same.savedAt ? ` ${format(same.savedAt)}` : ' earlier'}${same.approved ? ', approved before' : ''}, `
       + `which stays in this skill’s history, so replacing it loses no file content.` };
