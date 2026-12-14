@@ -63,7 +63,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
     return status('attention', 'Review', 'The current release could not be confirmed.', installed);
   if (here) {
     const waiting = guide.needsReview.find(s => s.itemId === itemId);
-    if (row.missing.length || copies.some(c => c.linked || c.state === 'drifted' || (c.state === 'external' && !c.matchesCurrent)))
+    if (row.missing.length || copies.some(c => c.state === 'drifted' || ((c.linked || c.state === 'external') && !c.matchesCurrent)))
       return status('attention', 'Check copies', 'Review missing, edited or unmanaged copies on this machine.', installed);
     if (waiting) return status('attention', 'Review', waiting.problem || waiting.detail, installed);
     if (!row.included) return status('excluded', 'Paused', 'Sync is paused for this skill here.', installed);

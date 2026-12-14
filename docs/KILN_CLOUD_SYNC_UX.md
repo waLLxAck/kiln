@@ -69,7 +69,9 @@ resolves them. Never silently overwrite local work.
 
 **Q17. Batch new Core installs.** Publish a newly approved Core skill to Cloud immediately. Accumulate
 pending installs by machine until the user chooses **Sync all machines**. Installed copies already
-following the skill receive eligible updates under Q14 without waiting for another batch.
+following the skill receive eligible updates under Q14 without waiting for another batch. With no other
+trusted machine there is nothing to hold: new Core skills are released at once, and machines added later
+install them when they join.
 
 ### Customization, offline work and removal
 

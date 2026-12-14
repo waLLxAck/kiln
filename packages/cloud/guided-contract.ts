@@ -36,6 +36,8 @@ export type GuideBulkPreview = GuidePreview & Pick<GuideState, 'devices' | 'this
 export type GuideReports = Record<string, { seq: number; devices: Record<string, 'current' | 'different' | 'attention'>; revisions?: Record<string, string[]> }>;
 export type GuideState = {
   setup: 'unavailable' | 'offer' | 'later' | 'complete'; busy: boolean; problem: string; writeTrust: boolean;
+  /** Set while a confirmed batch runs: transfers finished so far, out of the batch's total. */
+  progress?: { done: number; total: number } | null;
   devices: { id: string; label: string; online: boolean }[]; thisDeviceId: string;
   settings: GuideSettings; version: number; rules: DistributionMap;
   reports?: GuideReports; readOnly?: boolean;
@@ -65,6 +67,7 @@ export type TransferRequest = {
 export type TransferTicket = { step: GuideStep; opaque: unknown };
 export interface GuideTransfers {
   preview(request: TransferRequest, guard: () => void): Promise<TransferTicket>;
-  apply(ticket: TransferTicket, guard: () => void): Promise<GuideOutcome>;
+  /** A `batch` transfer leaves the per-skill rereads to its caller, which reads the library and its heads once afterwards. */
+  apply(ticket: TransferTicket, guard: () => void, options?: { batch?: boolean }): Promise<GuideOutcome>;
 }
 export type { DistributionMap, DistributionRule };

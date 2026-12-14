@@ -25,7 +25,8 @@ function blocked(row: SyncRow, state: GuideState) {
   if (row.cloud.state !== 'none' && (!row.cloud.current?.readable || row.cloud.problems || row.cloud.state !== 'current'))
     return 'Cloud version couldn’t be verified';
   if (row.local && row.local.revision !== row.local.approved) return 'Review the draft here first';
-  if (row.copies.some(c => c.linked || c.state === 'drifted' || (c.state === 'external' && !c.matchesCurrent)))
+  // Linked and unmanaged folders that already hold the version need nothing (as `holdsVersion` in guided-policy).
+  if (row.copies.some(c => c.state === 'drifted' || (c.linked || c.state === 'external') && !c.matchesCurrent && !(row.cloud.state === 'none' && c.matchesApproved)))
     return 'Edited or unmanaged copy. Review it in Machines.';
   if (row.missing.length) return 'A copy was moved or deleted here';
   if (row.queued) return row.queued.reason || 'Waiting to publish';

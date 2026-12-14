@@ -81,11 +81,14 @@ export class GuidedTransfer implements GuideTransfers {
       let head: Current | null = null, token: string | null = null, name: string, rendered: string;
       if (action === 'publish') {
         check(row.local?.approved === revision && !row.local.approvedReceived, 'Only the current locally approved version can be published.');
-        const preview = await sync.publishPreview(itemId);
+        // Every caller refreshed the catalog and heads just before planning this batch.
+        const preview = await sync.publishPreview(itemId, { cached: true });
         authorize();
         check(preview.ready && preview.current && preview.token && preview.revision === revision, 'Review this version in Publish before sharing it.');
-        check(!preview.findings.length, 'Review likely secrets or personal paths individually.');
-        check(!preview.risk, preview.risk);
+        // The individual path: Publish shows every file and finding, then the published skill can be added to Core.
+        const alone = ' To share it, publish it on its own in Machines, under Skills in Kiln Cloud. Then add it to Core in Sync settings.';
+        check(!preview.findings.length, 'Review likely secrets or personal paths individually.' + alone);
+        check(!preview.risk, preview.risk + alone);
         check(preview.head.state === 'none' || preview.head.state === 'current', 'Resolve the Cloud versions before publishing.');
         if (preview.head.current) {
           head = await sync.guidedCurrent(itemId, preview.head.current.releaseId);
@@ -182,7 +185,7 @@ export class GuidedTransfer implements GuideTransfers {
     return ticket;
   }
 
-  async apply(ticket: TransferTicket, guard: () => void): Promise<GuideOutcome> {
+  async apply(ticket: TransferTicket, guard: () => void, { batch = false }: { batch?: boolean } = {}): Promise<GuideOutcome> {
     const plan = this.plans.get(ticket);
     this.plans.delete(ticket);
     const { itemId, title } = ticket.step;
@@ -215,7 +218,9 @@ export class GuidedTransfer implements GuideTransfers {
         authorize();
         check(action === 'remove' ? isDeepStrictEqual(version, head) : version.revision === revision && version.rendered === rendered && version.name === name);
       };
-      await current();
+      // publishGuided only returns a release the server made current. Reading it back also updates the remembered head,
+      // which a batch does once for all its skills. Received and removed versions are always checked here.
+      if (action !== 'publish' || !batch) await current();
       for (const copy of writes) {
         const target = { itemId, revision, targetId: copy.targetId };
         const guided = { library: scope.library, mapping: copy.mapping, receiptId: copy.receiptId, approvalId, rendered };
@@ -231,7 +236,9 @@ export class GuidedTransfer implements GuideTransfers {
           const install = await this.deps.rpc('cloudLocal.previewInstall', target) as ReturnType<CloudLocal['previewInstall']>;
           authorize();
           check(!install.blocked && install.expectedState === copy.expectedState && install.proposedHash === rendered && install.folder === name);
-          await current();
+          // A received version is installed on the account's authority: check it is still current before each copy.
+          // A publication installs this machine's own approval, which applyInstall checks under the lock.
+          if (action === 'receive') await current();
           authorize();
           const applied = await this.deps.rpc('cloudLocal.applyInstall', {
             ...target, planId: install.planId, expectState: copy.expectedState, guided, confirm: true,
@@ -241,8 +248,8 @@ export class GuidedTransfer implements GuideTransfers {
         completed++;
       }
       authorize();
-      await sync.refreshLocal();
-      authorize();
+      // Reading the library costs over a second on Windows, so a batch reads it once at the end.
+      if (!batch) { await sync.refreshLocal(); authorize(); }
       return result(true, ticket.step.detail);
     } catch (error) {
       guard();

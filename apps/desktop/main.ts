@@ -727,8 +727,14 @@ if (singleInstance) void app.whenReady().then(async () => {
   });
   main = createWindow(false);
   main.webContents.on('did-start-loading', () => destinationChoices.clear());
-  // Skill folders may have been edited outside Kiln while it was in the background.
-  main.on('focus', localChanged);
+  // Skill folders may have been edited outside Kiln while it was in the background. Each check rescans the library and its
+  // installed copies (over a second on a large Windows library), so switching windows back and forth checks at most every 30 s.
+  let focusCheckedAt = 0;
+  main.on('focus', () => {
+    if (Date.now() - focusCheckedAt < 30_000) return;
+    focusCheckedAt = Date.now();
+    localChanged();
+  });
   // macOS menu bar icons are monochrome templates that the system tints; Windows and Linux use the colour logo.
   const icon = process.platform === 'darwin' ? nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kilnTemplate.png')) : nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kiln.png')).resize({ width: 20, height: 20 });
   if (process.platform === 'darwin') icon.setTemplateImage(true);

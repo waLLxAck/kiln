@@ -33,7 +33,7 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
     if (skill.status.kind === 'pending') waiting.add(itemId);
   }
   for (const step of guide.needsReview) {
-    if (step.action === 'receive' && !rows.get(step.itemId)?.copies.some(copy => copy.linked || copy.state === 'drifted' || copy.state === 'external')) updates.add(step.itemId);
+    if (step.action === 'receive' && !rows.get(step.itemId)?.copies.some(copy => copy.state === 'drifted' || ((copy.linked || copy.state === 'external') && !(copy.linked && copy.matchesCurrent)))) updates.add(step.itemId);
     else held.add(step.itemId);
   }
   for (const id of failed.keys()) held.add(id);

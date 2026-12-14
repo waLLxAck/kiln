@@ -52,6 +52,7 @@ const preferences = {
   removals: 'Apply removals requested by trusted machines',
   notifications: 'Notify me when changes are applied',
 };
+const applyingLabel = 'Applying confirmed changes…';
 const inventory = 'Kiln automatically shares an encrypted status report for Cloud-managed skills with your trusted machines. Local only skills and drafts stay private.';
 
 function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOpenItem, onClose }: Props & { connection: Connected; onClose: () => void }) {
@@ -59,6 +60,8 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
   const [join, setJoin] = useState('');
   const [stage, setStage] = useState<Stage>('skills');
   const [preview, setPreview] = useState<GuidePreview>();
+  // The confirmed plan stays on screen while it runs. Its token is spent, so it can't be confirmed again.
+  const [applying, setApplying] = useState<GuidePreview>();
   const [outcome, setOutcome] = useState<GuideState>();
   const [busy, setBusy] = useState('Checking Kiln Cloud…'), [error, setError] = useState('');
   const [expired, setExpired] = useState(false), [deferFailed, setDeferFailed] = useState(false);
@@ -154,17 +157,19 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     setDraft({ ...current, view, items: [...current.items, ...discovered], picks });
     setPreview(plan); setExpired(false); setStage('review');
   });
-  const apply = (plan: GuidePreview) => void run('Applying confirmed changes…', async () => {
+  const apply = (plan: GuidePreview) => void run(applyingLabel, async () => {
     // A token is single use, including after a failed or uncertain reply.
-    setPreview(undefined);
+    setPreview(undefined); setApplying(plan);
     try {
       const result = await api<GuideState>('cloudGuide.apply', { token: plan.token, confirm: true });
       setOutcome(result); setStage('done');
     } finally {
+      setApplying(undefined);
       guideChanged();
       await refresh();
     }
   });
+  const progress = busy === applyingLabel ? cloud.guide?.progress : null;
 
   const done = stage === 'done' && outcome;
   const loading = !draft && !error;
@@ -193,10 +198,11 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
           <p className="guide-note"><ShieldCheck size={16} />{inventory}</p>
           <p className="guide-footnote">Review saves these folders in Kiln and may scan them locally, even if you finish later. Publishing, assignments and installs wait for confirmation.</p>
         </>}
-        {draft && stage === 'review' && preview && <Review draft={draft} plan={preview} />}
+        {draft && stage === 'review' && (preview || applying) && <Review draft={draft} plan={(preview ?? applying)!} />}
         {stage === 'review' && !preview && error && <p>Check again to see which changes were saved before trying another sync.</p>}
       </div>
-      {busy && !loading && <p role="status" className="guide-working"><Loader2 className="spin" size={14} /> {busy}</p>}
+      {busy && !loading && <p role="status" className="guide-working"><Loader2 className="spin" size={14} /> {progress?.total
+        ? `Syncing ${Math.min(progress.done + 1, progress.total)} of ${progress.total} skill${progress.total === 1 ? '' : 's'}…` : busy}</p>}
       {!busy && <InlineError error={error || (!done && problem) || ''} />}
       <div className="modal-actions">
         <button className="button" disabled={Boolean(busy)} onClick={() => leave()}>{done ? 'Done' : deferFailed ? 'Close' : setup ? 'Later' : 'Cancel'}</button>

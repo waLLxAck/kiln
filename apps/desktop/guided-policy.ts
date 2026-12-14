@@ -15,8 +15,10 @@ export function guidedWritesAllowed(trusted: boolean, pilot: boolean, entitlemen
 export function guideBinding(state: CloudState, session: number | undefined, generation: number | undefined,
   entitlement: SyncEntitlement | undefined, canWrite: boolean) {
   if (state.status !== 'connected') return state.status;
+  // Another machine going on or offline, or being renamed, changes no assignment or permission here. The guide reads
+  // names and presence live, so a full check (a library scan) for each presence notice only made Kiln feel busy.
   return JSON.stringify([session, generation, state.online, state.ready,
-    state.machines.map(m => [m.id, m.status, m.name, m.online]), entitlement, canWrite]);
+    state.machines.map(m => [m.id, m.status]), entitlement, canWrite]);
 }
 
 /** A saved general CLI preference cannot approve sending text from an individual conflict. */

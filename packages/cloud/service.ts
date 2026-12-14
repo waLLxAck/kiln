@@ -1314,6 +1314,17 @@ export class CloudService {
   }
   /** Something on this machine may have changed (an install, a focus after editing files): re-read, and share again if sharing. */
   localChanged() {
+    for (const listener of [...this.localListeners]) listener();
+    this.reportSoon();
+  }
+  private readonly localListeners = new Set<() => void>();
+  /** CloudSync rereads its library catalog on local changes (Cloud notices don't change it). */
+  onLocalChange(listener: () => void) {
+    this.localListeners.add(listener);
+    return () => { this.localListeners.delete(listener); };
+  }
+  /** Share this machine's facts again soon, without telling the local-change listeners. */
+  reportSoon() {
     if (!['connected', 'connecting', 'pending', 'confirm'].includes(this.phase)) return;
     // Coming back to Kiln after fixing the clock: ask for a session at once instead of at the next slow retry.
     this.reauthorize(false);

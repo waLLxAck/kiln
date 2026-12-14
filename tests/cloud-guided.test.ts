@@ -10,6 +10,9 @@ import { TestCloud } from './cloud-transport';
 import { approve, desk, edit, publish, skill, type Desk } from './cloud-sync-desk';
 import { selfId, until } from './cloud-machines';
 
+(globalThis as { window?: unknown }).window ??= {};
+const { deviceStatus } = await import('../apps/desktop/src/cloud-overview');
+
 async function pair(t: TestContext) {
   const db = backend(), cloud = new TestCloud(db);
   const desktop = (d: Desk) => {
@@ -323,13 +326,20 @@ test('late work and scoped confirmations expire. Neither filesystem diagnostics 
   await assert.rejects(a.apply(next), { code: 'PREVIEW_STALE' });
   assert.equal(a.sync.libraryId(), null);
   assert.deepEqual(a.reports, []);
-  a.controls.before = async method => { if (method === 'cloudLocal.catalog') throw new Error('private-path-and-data'); };
+  // The guide reads the library through CloudSync's refresh, which calls the worker directly.
+  const route = a.router.call.bind(a.router);
+  const before = (hook: () => void) => {
+    a.router.call = ((method: string, args?: unknown) => { if (method === 'cloudLocal.catalog') hook(); return route(method, args); }) as typeof a.router.call;
+  };
+  before(() => { throw new Error('private-path-and-data'); });
   const failed = await a.refresh();
   assert.ok(failed.problem);
   assert.doesNotMatch(JSON.stringify(failed), /private-path-and-data/);
+  a.router.call = route;
   assert.equal((await a.call('defer')).setup, 'later');
-  a.controls.before = async method => { if (method === 'cloudLocal.catalog') a.guide.libraryChanging(); };
+  before(() => a.guide.libraryChanging());
   await assert.rejects(a.call('preview', { choices: [] }), { code: 'PREVIEW_STALE' });
+  a.router.call = route;
   assert.equal((await a.call('state')).setup, 'unavailable');
   assert.equal(a.writes.length, 0);
 });
@@ -547,4 +557,55 @@ test('a failed bulk assignment reports the published revision and can retry with
   const saved = await a.apply(retry);
   assert.deepEqual(saved.pending.sort(), [fresh, existing].sort());
   assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 2);
+});
+
+test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
+  const { a } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('linked-skill');
+  // Another installer's folder, linked into the agents' skills folder (a junction on Windows).
+  const elsewhere = path.join(a.home, 'installer', 'linked-skill'), link = path.dirname(a.copy('linked-skill'));
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 'SKILL.md'), a.wb.getRevision(id).content);
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(elsewhere, link, 'junction');
+  await a.approved(id, 'core');
+  const state = await a.refresh();
+  assert.ok(a.row(id).copies.some(c => c.linked && c.matchesCurrent));
+  assert.deepEqual(state.needsReview.filter(s => s.itemId === id), []);
+  assert.equal(deviceStatus(state, a.row(id), state.thisDeviceId).kind, 'current');
+});
+
+test('a refused setup choice stays listed after other approvals, and names where to share it', async t => {
+  const { a } = await pair(t);
+  const script = a.wb.create({ title: 'with-script', kind: 'skill', content: skill('with-script', 'Run it.'),
+    files: { 'scripts/run.sh': Buffer.from('#!/bin/sh\necho hi\n').toString('base64') } } as Parameters<typeof a.wb.create>[0]);
+  approve(a.wb, script.id);
+  const plain = a.create('plain-skill');
+  const plan = await a.preview([{ itemId: script.id, action: 'core' }, { itemId: plain, action: 'core' }], true);
+  assert.match(plan.steps.find(s => s.itemId === script.id)!.problem, /scripts.*Machines/s);
+  await a.apply(plan);
+  const later = a.create('approved-later');
+  await a.approved(later, 'core');
+  const state = await a.refresh();
+  assert.deepEqual(state.needsReview.map(s => s.itemId), [script.id]);
+  // Once kept local, it leaves the list.
+  await a.call('afterApproval', { itemId: script.id, revision: a.wb.getItem(script.id).revision, version: state.version, action: 'local', confirm: true });
+  assert.deepEqual((await a.refresh()).needsReview, []);
+});
+
+test('setup reads the library a fixed number of times, however many skills it shares', async t => {
+  const { a } = await pair(t);
+  const ids = Array.from({ length: 8 }, (_, i) => a.create('bulk-' + i));
+  const route = a.router.call.bind(a.router);
+  let reads = 0;
+  a.router.call = ((method: string, args?: unknown) => { if (method === 'cloudLocal.catalog') reads++; return route(method, args); }) as typeof a.router.call;
+  const plan = await a.preview(ids.map(itemId => ({ itemId, action: 'core' as const })), true);
+  assert.ok(reads <= 2, `preview read the library ${reads} times`);
+  reads = 0;
+  const state = await a.apply(plan);
+  assert.deepEqual(state.outcomes.filter(o => !o.ok), []);
+  assert.ok(reads <= 4, `apply read the library ${reads} times`);
+  a.router.call = route;
 });

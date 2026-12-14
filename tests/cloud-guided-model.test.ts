@@ -40,6 +40,19 @@ test('do not publish over local drafts, deleted copies, unverifiable releases, c
   assert.equal(items.filter(i => i.group === 'blocked').length, 6);
 });
 
+test('a linked folder that already holds the shared or approved version needs no review', () => {
+  const state = guideState();
+  const link = { targetId: 'claude', location: 'claude' as const, folder: 'x', state: 'external' as const, linked: true, revision: null, receiptId: null, current: false };
+  const shared = skill('shared', 'Shared', 'both'), first = skill('first', 'Not shared yet'), behind = skill('behind', 'Behind Cloud', 'both');
+  shared.copies.push({ ...link, matchesCurrent: true });
+  first.copies.push({ ...link, matchesApproved: true });
+  // Only the approved files: once a Cloud version exists, a link must hold that one.
+  behind.copies.push({ ...link, matchesApproved: true });
+  const items = guideItems([shared, first, behind], state);
+  assert.deepEqual(items.filter(i => i.group === 'blocked').map(i => i.row.itemId), ['behind']);
+  assert.equal(items.find(i => i.row.itemId === 'shared')!.matching, true);
+});
+
 test('Manage sync preserves previous exclusions and only sends requested local changes', () => {
   const state = guideState();
   state.setup = 'complete';

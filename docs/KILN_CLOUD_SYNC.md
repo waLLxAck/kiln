@@ -1,6 +1,6 @@
 # Kiln Cloud skill sync
 
-The [regular 0.27.0 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
+The [regular 0.27.1 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
 and [manual sync](#manual-sync). The hosted development pilot is invitation-only. Use synthetic,
 non-sensitive data there. Self-managed servers need a [matching deployment](KILN_CLOUD_SETUP.md#2-convex)
 with [`convex/distribution`](../convex/distribution.ts) and its schema. See the [decision log](KILN_CLOUD_SYNC_UX.md)
@@ -106,9 +106,12 @@ and unconfirmed removals directly on the destination.
 Automatic writes require a trusted signed build, active access, allowed server operations and the corresponding
 local permissions. Kiln checks the assignment, exact revision, folder mapping, approval, ownership and current
 files before writing. An empty destination can receive a new installation. Updates require unchanged managed
-copies. Edited, deleted, moved or linked copies, local drafts and conflicting versions need review. Scripts,
+copies. Edited, deleted, moved or linked copies, local drafts and conflicting versions need review. Kiln never
+writes through a linked folder, but one that already holds the version counts as synced. Scripts,
 native programs, sensitive permissions or commands, invocation changes, likely secrets and personal paths can
-block guided publication or receipt. Inspect the full file list and warnings in the [manual flow](#manual-sync).
+block guided publication or receipt. Inspect the full file list and warnings in the [manual flow](#manual-sync):
+publish such a skill there on its own, then add it to Core in Sync settings. Kiln lists a refused choice until
+the skill changes, is shared or is kept local.
 
 ## Edits, conflicts and removal
 
