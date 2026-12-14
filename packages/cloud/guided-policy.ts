@@ -112,8 +112,8 @@ export function bulkProblem(row: SyncRow, rule: DistributionRule | undefined, de
     return 'Compare the customized and shared versions first.';
   if (!variant && row.local && row.cloud.current && row.local.revision !== row.cloud.current.revision)
     return 'Compare the local and shared revisions first.';
-  // A link to another copy listed here holds what that copy holds: only the copy itself is checked.
-  if (row.copies.some(c => c.state === 'drifted' || (c.linked && !c.via || c.state === 'external') && !holdsVersion(row, c)) || row.missing.length)
+  // A link to another copy listed here holds what that copy holds, even with an old receipt of its own: only that copy is checked.
+  if (row.copies.some(c => !(c.linked && c.via) && (c.state === 'drifted' || (c.linked || c.state === 'external') && !holdsVersion(row, c))) || row.missing.length)
     return 'Review the edited, unmanaged or missing copy here first.';
   return '';
 }
@@ -126,8 +126,8 @@ export function stepFor(row: SyncRow, action: GuideStep['action'], detail: strin
 export function destinations(row: SyncRow, defaults: string[], outgoing = false) {
   const chosen = row.placesChosen ? row.places.flatMap(p => p.targetId ? [p.targetId] : []) : defaults;
   const holds = (id: string) => row.copies.some(c => c.targetId === id && c.linked && ((outgoing ? c.matchesApproved : c.matchesCurrent)
-    // A link to another chosen place's copy gets the version when that copy does.
-    || Boolean(c.via) && chosen.some(other => other !== id && row.copies.some(o => o.targetId === other && !o.linked && o.location === c.via))));
+    // A link to the copy in another chosen place gets the version when that copy does.
+    || Boolean(c.via) && c.via !== id && chosen.includes(c.via!)));
   const targetIds = chosen.filter(id => !holds(id));
   return {
     targetIds, linked: chosen.length - targetIds.length,

@@ -639,10 +639,13 @@ test('a link to the Agents copy is not a second copy to resolve, and sync never 
   fs.symlinkSync(real, link, 'junction');
   await a.sync.refresh();
   const row = a.row(id), agents = row.copies.find(c => c.location === 'agents')!;
-  assert.deepEqual(row.copies.map(c => [c.location, c.linked, c.via ?? null]).sort(), [['agents', false, null], ['claude', true, 'agents']]);
+  assert.deepEqual(row.copies.map(c => [c.location, c.linked, c.via ?? null]).sort(), [['agents', false, null], ['claude', true, agents.targetId]]);
   // One copy to resolve: the real one. Resolving it resolves what the link shows.
   assert.deepEqual(copyIssues(row).map(i => [i.kind, i.targetId]), [['different', agents.targetId]]);
   assert.deepEqual(destinations(row, row.copies.map(c => c.targetId)).targetIds, [agents.targetId]);
+  // Only the exact copy it points to covers it: Claude alone still needs its own place.
+  const claude = row.copies.find(c => c.location === 'claude')!.targetId;
+  assert.deepEqual(destinations(row, [claude]).targetIds, [claude]);
 });
 
 test('a refused setup choice stays listed after other approvals, and names where to share it', async t => {

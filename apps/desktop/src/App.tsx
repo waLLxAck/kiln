@@ -46,7 +46,7 @@ import { requestSync, SyncSummary } from './Sync';
 import { activeRun } from '../../../packages/agent/run-notice';
 import type { DuplicateGroup, Installation, Item, ItemDetail, Provider, ProviderId, PublishJob, Snapshot, Trial, UpdateStatus } from '../../../packages/protocol/schema';
 import { api, date, platform, shortHash, variablesIn } from './api';
-import { Badge, ContextMenu, Empty, Field, KilnMark, menuPoint, Modal, PublishesToGitHub, shortcutEntry, statusHelp, type MenuEntry } from './components';
+import { Badge, ContextMenu, Empty, Field, KilnMark, menuPoint, Modal, providerName, PublishesToGitHub, shortcutEntry, statusHelp, type MenuEntry } from './components';
 import { useGlobalKeys } from './keyboard';
 import { useUndoStack } from './UndoStack';
 import { useItemDrag } from './ItemDrag';
@@ -138,7 +138,8 @@ export default function App() {
   useEffect(() => { setBulkIds(current => current.length ? [] : current); }, [query, tokens, collection, stage, section, distribution, snapshot?.root]);
   useEffect(() => { setBulkReview(null); }, [snapshot?.root]);
   const [dialog, setDialog] = useState<Dialog>(null); const [providers, setProviders] = useState<Provider[]>([]);
-  const resolving = useRef<(() => void) | null>(null);
+  // The Resolve… waiting for its copy's dialog to close; `opened` once that dialog is shown, so only its closing settles it.
+  const resolving = useRef<{ done: () => void; opened: boolean } | null>(null);
   const [providerError, setProviderError] = useState('');
   const [models, setModels] = useState<CodexModel[] | null>(null);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
@@ -482,22 +483,27 @@ export default function App() {
   const toggleInstall = (itemId: string, provider: ProviderId, targetId?: string) => { const target = snapshot && (targetId ? snapshot.targets.find(t => t.id === targetId) : personalTarget(snapshot.targets, providers, provider)); if (!target) { navigate('settings'); return; } setDialog({ name: 'skill-install', itemId, provider, targetId: target.id }); };
   // Resolve… opens a copy's dialog over a Cloud sync list or Library. The promise settles when it closes, so the list checks again.
   // It rejects, without opening anything, when the copies can't be read: the dialog would offer the wrong choices.
-  const settleResolve = () => { const done = resolving.current; resolving.current = null; done?.(); };
+  const settleResolve = () => { const pending = resolving.current; resolving.current = null; pending?.done(); };
   const resolveCopy = (itemId: string, targetId: string) => new Promise<void>((done, fail) => {
     const target = snapshot?.targets.find(t => t.id === targetId);
-    if (!target || !snapshot?.items.some(i => i.id === itemId) || !providers.some(p => p.id === target.provider)) { done(); return; }
-    settleResolve(); resolving.current = done;
+    // Not waiting for the agent CLIs to be detected: the dialog needs only the client's name (see `installTarget`).
+    if (!target || !snapshot?.items.some(i => i.id === itemId)) { done(); return; }
+    settleResolve();
+    const pending = { done, opened: false }; resolving.current = pending;
     // The list came from Kiln Cloud's catalog. Read this skill's copies again, so the dialog starts from the files as they are now.
     void api<Installation[]>('deploy.installations', { itemId }, { fresh: true }).then(fresh => {
       setInstallations(all => [...all.filter(copy => copy.itemId !== itemId), ...fresh]);
-      if (resolving.current === done) setDialog({ name: 'skill-install', itemId, provider: target.provider, targetId });
+      if (resolving.current !== pending) return;
+      pending.opened = true;
+      setDialog({ name: 'skill-install', itemId, provider: target.provider, targetId });
     }, cause => {
-      if (resolving.current !== done) return;
+      if (resolving.current !== pending) return;
       resolving.current = null;
       fail(new Error(`Couldn’t read this skill’s copies, so nothing was opened. Try Resolve… again. ${errorText(cause)}`));
     });
   });
-  useEffect(() => { if (dialog?.name !== 'skill-install') settleResolve(); }, [dialog]);
+  // Another dialog change while the copy is still being read must not cancel it: only the copy's own dialog closing settles it.
+  useEffect(() => { if (dialog?.name !== 'skill-install' && resolving.current?.opened) settleResolve(); }, [dialog]);
   const updateLocation = async (provider: Provider, on: boolean, native = false) => {
     const existing = snapshot && personalTarget(snapshot.targets, providers, provider.id, native);
     if (on && !existing) await api('targets.enroll', { name: `${native ? 'Codex-specific' : primarySkillLabel(provider.id)} skills`, root: provider.personalRoot, provider: provider.id, scope: 'personal', profile: 'Personal', ...(native ? { skillFolder: '.codex/skills' } : {}) });
@@ -681,7 +687,8 @@ export default function App() {
     return approvalStatus({ id: item.id, revision }, snapshot);
   };
   const purgeTarget = dialog?.name === 'purge' ? snapshot.items.find(i => i.id === dialog.itemId) : undefined;
-  const installTarget = dialog?.name === 'skill-install' ? { item: snapshot.items.find(i => i.id === dialog.itemId), provider: providers.find(p => p.id === dialog.provider), target: snapshot.targets.find(t => t.id === dialog.targetId) } : null;
+  // Until the agent CLIs are detected (slow on a busy machine), the client's name is enough for the copy's dialog.
+  const installTarget = dialog?.name === 'skill-install' ? { item: snapshot.items.find(i => i.id === dialog.itemId), provider: providers.find(p => p.id === dialog.provider) ?? (dialog.provider ? { id: dialog.provider, label: providerName[dialog.provider] } : undefined), target: snapshot.targets.find(t => t.id === dialog.targetId) } : null;
   // The chat is about the focused item. A video, or an entry distilled from one, brings the transcript along; the video is recognised by the tags prepareVideo adds.
   // Sources carry the material behind their entries; a video captured before sources existed counts as one too.
   const isSource = (i: Item | undefined) => Boolean(i && (i.kind === 'source' || (i.kind === 'link' && i.tags.includes('youtube'))));

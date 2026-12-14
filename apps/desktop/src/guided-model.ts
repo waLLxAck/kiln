@@ -30,8 +30,9 @@ export function copyIssues(row: SyncRow): CopyIssue[] {
   const issue = (targetId: string, kind: CopyIssue['kind'], text: string): CopyIssue => ({ itemId: row.itemId, targetId, kind, text });
   const issues = row.copies.flatMap(c => {
     const where = folderName(c.location);
-    if (c.state === 'drifted') return [issue(c.targetId, 'edited', `Edited in ${where} after Kiln installed it.`)];
+    // Checked first: a folder Kiln once installed that is now such a link keeps its old receipt, and reads as edited.
     if (c.linked && c.via) return [];
+    if (c.state === 'drifted') return [issue(c.targetId, 'edited', `Edited in ${where} after Kiln installed it.`)];
     if (!(c.linked || c.state === 'external') || c.matchesCurrent || (row.cloud.state === 'none' && c.matchesApproved)) return [];
     if (c.linked) return [issue(c.targetId, 'linked', `A link in ${where} points to a copy Kiln doesn’t manage.`)];
     return [c.matchesApproved
