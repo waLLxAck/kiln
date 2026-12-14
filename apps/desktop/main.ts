@@ -729,11 +729,13 @@ if (singleInstance) void app.whenReady().then(async () => {
   main.webContents.on('did-start-loading', () => destinationChoices.clear());
   // Skill folders may have been edited outside Kiln while it was in the background. Each check rescans the library and its
   // installed copies (over a second on a large Windows library), so switching windows back and forth checks at most every 30 s.
-  let focusCheckedAt = 0;
+  // A focus inside that window runs one check when it ends, so a quick return after editing a folder isn't missed.
+  let focusCheckedAt = 0, focusLater: ReturnType<typeof setTimeout> | undefined;
+  const focusCheck = () => { focusLater = undefined; focusCheckedAt = Date.now(); localChanged(); };
   main.on('focus', () => {
-    if (Date.now() - focusCheckedAt < 30_000) return;
-    focusCheckedAt = Date.now();
-    localChanged();
+    const wait = focusCheckedAt + 30_000 - Date.now();
+    if (wait <= 0) focusCheck();
+    else focusLater ??= setTimeout(focusCheck, wait);
   });
   // macOS menu bar icons are monochrome templates that the system tints; Windows and Linux use the colour logo.
   const icon = process.platform === 'darwin' ? nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kilnTemplate.png')) : nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kiln.png')).resize({ width: 20, height: 20 });

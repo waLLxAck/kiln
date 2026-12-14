@@ -451,7 +451,9 @@ export class CloudSync {
     // library, so refresh only for a new session, connection, key, access or set of signers. The feed subscription covers
     // releases, and local changes reread the library on their own (`localChanged`).
     const access = this.deps.cloud.libraryAccess(), trust = access?.trust();
-    const key = JSON.stringify([this.live?.key ?? null, state.ready, state.online, access?.keyGeneration() ?? 0, this.access(),
+    // Which generations it can open too: older keys arrive with the key history, and make more releases readable.
+    const generation = access?.keyGeneration() ?? 0, readable = Array.from({ length: generation }, (_, i) => access?.keys(i + 1) ? 1 : 0).join('');
+    const key = JSON.stringify([this.live?.key ?? null, state.ready, state.online, generation, readable, this.access(),
       trust?.accountId ?? null, (trust?.pins ?? []).map(p => p.deviceId + ':' + p.signingKey).sort(), trust?.removed.length ?? 0]);
     if (key === this.cloudKey) return;
     this.cloudKey = key;
