@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createPackageFromFiles } from '@electron/asar';
 import { parse as parseYaml } from 'yaml';
@@ -49,9 +50,11 @@ function fixture(t: TestContext, platform: string) {
     fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ version, main: 'dist/desktop/main.cjs', ...extra }));
     fs.writeFileSync(path.join(source, 'dist/build-info.json'), JSON.stringify(build));
     fs.writeFileSync(path.join(resources, 'app-update.yml'), 'provider: github\nowner: waLLxAck\nrepo: kiln\nreleaseType: release\n');
-    // Avoid glob expansion of Windows paths in the ASAR library.
-    await createPackageFromFiles(source, path.join(resources, 'app.asar'),
-      ['package.json', 'dist', 'dist/build-info.json'].map(name => path.join(source, name)));
+    // Avoid glob expansion of Windows paths in the ASAR library. It resolves once the last source file is read, with the
+    // archive's stream ended but maybe not written: wait for it, or the verifier (started by spawnSync, which blocks the
+    // writes still queued) can read a short archive as zeros on a slow disk.
+    await finished(await createPackageFromFiles(source, path.join(resources, 'app.asar'),
+      ['package.json', 'dist', 'dist/build-info.json'].map(name => path.join(source, name))));
   };
   const feed = (name: string, urls: string[], extras: string[] = []) => {
     const files = urls.map(url => {
