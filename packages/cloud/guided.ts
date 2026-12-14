@@ -36,9 +36,16 @@ type Plan = {
 type Live = Binding & {
   libraryId: string | null; initialized: boolean; creating: boolean; local: SavedGuide; mappings: SavedGuide['mappings'];
   distribution: DistributionSnapshot; changed: number; stops: (() => void)[]; reported?: string; plan?: Plan;
+  /** Announced assignment changes this session has not read yet. Publications alone don't count. */
+  assignments: number;
   approvals: Map<string, ReturnType<CloudLocal['catalog']>['skills'][number]['approved']>;
   problem: string; outcomes: GuideOutcome[]; review: GuideStep[]; failed: Map<string, { key: string; problem: string }>;
+  /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
+   * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
+  refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
   running?: Promise<unknown>; wake?: boolean; client: DistributionClient;
+  /** Transfers finished in the batch being applied now, for the setup dialog's progress line. */
+  progress?: { done: number; total: number };
 };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stale = () => new SyncError('PREVIEW_STALE', 'Kiln Cloud or this library changed. Review the latest changes and try again.');
@@ -62,8 +69,11 @@ const result = (step: GuideStep, ok: boolean, detail = step.problem || step.deta
 const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {} });
 const joinRequired = (view: SyncView) => !view.library.identity && Boolean(view.library.adoptable.length || view.library.unavailable);
 const joinMessage = 'Join your existing Cloud library in Machines before sharing more skills.';
-const interval = 60_000;
+// A fallback only: assignment and release subscriptions, local changes and window focus start checks as needed.
+const interval = 5 * 60_000;
 const maxAutomaticBatch = 20;
+// Below RELEASE_LIMITS.maxOpenUploads, which other machines of the account share.
+const PARALLEL_TRANSFERS = 3;
 
 export class GuidedSync {
   private live?: Live;
@@ -94,7 +104,7 @@ export class GuidedSync {
     if (!this.live) {
       this.live = {
         ...binding, libraryId: null, initialized: false, creating: false, local: initialGuide(), mappings: {},
-        distribution: emptySnapshot(), approvals: new Map(), changed: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(),
+        distribution: emptySnapshot(), approvals: new Map(), changed: 0, assignments: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(),
         client: new DistributionClient(this.deps),
       };
       this.periodic = setInterval(() => this.schedule(), interval);
@@ -197,7 +207,11 @@ export class GuidedSync {
       live.stops.push(live.transport.watch('releases:libraries', {}, changed, changed));
       return;
     }
-    live.stops.push(live.client.watch(live.libraryId, changed));
+    live.stops.push(live.client.watch(live.libraryId, announced => {
+      if (this.live !== live) return;
+      if (announced === undefined || announced !== live.distribution.version) live.assignments++;
+      changed();
+    }));
     // A publication to an existing skill need not change its assignment.
     live.stops.push(live.transport.watch('releases:feed', { library: live.libraryId }, changed, changed));
   }
@@ -210,6 +224,10 @@ export class GuidedSync {
   }
   private async write(live: Live, rules: DistributionMap) {
     this.guard(live, true);
+    // With no other trusted machine there is no batch to hold for Sync all machines. Machines added later receive Core skills.
+    const devices = this.devices();
+    if (devices.length && devices.every(d => d.id === live.device))
+      rules = Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule]));
     if (hash(live.distribution.rules) === hash(rules)) return;
     if (!live.libraryId) throw stale();
     const updated = await live.client.write(live.libraryId, live.distribution.version, rules);
@@ -237,9 +255,9 @@ export class GuidedSync {
       if (Array.isArray(libraries) && libraries.length && !libraries.some(l => l?.library === live.libraryId))
         throw new SyncError('LIBRARY_MISMATCH', 'This folder belongs to a different library. Open your original library or join the Cloud library from a new folder.');
     }
-    const catalog = await this.deps.rpc('cloudLocal.catalog', {}) as ReturnType<CloudLocal['catalog']>;
-    this.guard(live);
-    if (catalog.library !== view.library.identity) throw stale();
+    // The refresh above just read the catalog. Scanning the library again doubled every check (about 1.3 s each on Windows).
+    const catalog = this.deps.sync.catalogSnapshot();
+    if (!catalog || catalog.library !== view.library.identity) throw stale();
     live.mappings = Object.fromEntries(catalog.targets.map(t => [t.targetId, t.mapping]));
     live.approvals = new Map(catalog.skills.map(skill => [skill.itemId, skill.approved]));
     await this.report(live);
@@ -259,7 +277,7 @@ export class GuidedSync {
     const setup = view && local.setup === 'complete' && joinRequired(view) ? 'offer' : local.setup;
     return structuredClone({
       setup: live?.initialized ? setup : 'unavailable', readOnly: view?.readOnly ?? true,
-      busy: Boolean(live?.running), problem: live?.problem ?? '',
+      busy: Boolean(live?.running), progress: live?.progress ?? null, problem: live?.problem ?? '',
       devices, thisDeviceId: live?.device ?? '', writeTrust: this.deps.writeTrust(),
       reports: live && view ? guidedDelivery(this.deps.cloud, view, live, devices, this.now()) : {},
       settings: local.settings, version, rules, localOnly: Object.keys(local.privateIds),
@@ -302,6 +320,7 @@ export class GuidedSync {
     } finally {
       // Even a failed refresh while confirming consumes the review.
       if (method === 'cloudGuide.apply') live.plan = undefined;
+      live.progress = undefined;
       if (held !== live.plan) held?.release?.();
       live.running = undefined;
       if (this.live === live && live.wake) { live.wake = false; this.schedule(); }
@@ -541,7 +560,7 @@ export class GuidedSync {
       return block('Compare the local and Cloud revisions before replacing local changes.');
     if (remove && !local?.active) return assign('Change the assignment and keep unmanaged copies.');
     if (remove && local.revision !== row.local?.approved) return block('Review the changed local skill before removing copies.');
-    const places = destinations(row, targets);
+    const places = destinations(row, targets, outgoing);
     if (!publishing && places.problem && (remove || assigned(rule, live.device))) return block(places.problem);
     const request: TransferRequest = {
       itemId, automatic: false, action: outgoing ? 'publish' : remove ? 'remove' : 'receive',
@@ -593,6 +612,10 @@ export class GuidedSync {
     this.watch(live);
     await this.read(live, 0);
   }
+  private progress(live: Live, done: number, total: number) {
+    live.progress = total ? { done, total } : undefined;
+    if (total) this.deps.onChange?.();
+  }
   private remember(local: SavedGuide, step: GuideStep, active: boolean) {
     const { itemId, revision, targetIds } = step;
     if (!revision) throw stale();
@@ -605,7 +628,7 @@ export class GuidedSync {
     if (!item.ticket) return result(item.step, true);
     try {
       guard();
-      return await this.transfers.apply(item.ticket, guard);
+      return await this.transfers.apply(item.ticket, guard, { batch: true });
     } catch (error) {
       guard();
       return result(item.step, false, publicError(error).message);
@@ -631,33 +654,51 @@ export class GuidedSync {
     }
     this.guard(live, true);
     const rules = { ...live.distribution.rules };
+    // By item index. An interrupted batch leaves the items it never started without an outcome.
     const outcomes: GuideOutcome[] = [];
-    let interrupted = '';
-    for (const item of items) {
-      const { choice, step, rule } = item;
-      const { itemId } = choice;
-      if (item.ticket && !step.problem) {
+    const changes = live.assignments, transfers = items.filter(item => item.ticket && !item.step.problem).length;
+    const failures: unknown[] = [];
+    let interrupted = '', done = 0, next = 0;
+    this.progress(live, 0, transfers);
+    const perform = async (index: number) => {
+      const item = items[index], { step } = item;
+      // Receiving or removing acts on the shared assignment, so re-read it first. Publishing this machine's own approval does
+      // not depend on it: read it only if the live subscription reported a change. The final write is compare-and-set.
+      if (item.ticket && !step.problem && (step.action !== 'publish' || live.assignments !== changes)) {
         try { await this.read(live, input.version); }
         catch (error) {
           if (!plan.bulk) throw error;
           this.guard(live, true);
-          interrupted = publicError(error).message;
-          break;
+          interrupted ||= publicError(error).message;
+          return;
         }
       }
-      const outcome = await this.perform(live, item);
+      outcomes[index] = await this.perform(live, item);
       this.guard(live, true);
-      outcomes.push(outcome);
-      if (!outcome.ok) continue;
+      if (item.ticket && !step.problem) this.progress(live, ++done, transfers);
+    };
+    const more = () => next < items.length && !interrupted && !failures.length;
+    // The first publication may create this library's Cloud identity. Once it exists, transfers share it and run a few at a
+    // time: each one waits on several round trips, and the server accepts up to RELEASE_LIMITS.maxOpenUploads at once.
+    while (more() && !this.deps.sync.catalogSnapshot()?.library) await perform(next++);
+    await Promise.all(Array.from({ length: PARALLEL_TRANSFERS }, async () => {
+      while (more()) await perform(next++).catch(error => { failures.push(error); });
+    }));
+    if (failures.length) throw failures[0];
+    for (const [index, { choice, step, rule, ticket }] of items.entries()) {
+      const { itemId } = choice;
+      if (!outcomes[index]?.ok) continue;
       if (rule) rules[itemId] = rule;
       if (choice.action === 'skip') {
         if (plan.bulk === 'local' || (!rule && view.rows.some(row => row.itemId === itemId && row.local))) local.privateIds[itemId] = true;
         delete local.managed[itemId];
-      } else if (item.ticket && rule) {
+      } else if (ticket && rule) {
         this.remember(local, step, assigned(rule, live.device));
         for (const id of step.targetIds) local.mappings[id] = live.mappings[id];
       } else if (rule && assigned(rule, live.device)) delete local.privateIds[itemId];
     }
+    // Batch transfers don't reread the library or their releases one by one. Read both once to show the new copies and versions.
+    if (done) { await this.deps.sync.refresh().catch(() => {}); this.guard(live, true); }
     // Keep the local restriction even if a concurrent assignment prevents writing the exclusion.
     if (plan.bulk === 'local') this.save(live, local);
     if (!interrupted) {
@@ -685,6 +726,13 @@ export class GuidedSync {
       this.save(live, local);
     }
     live.outcomes = outcomes;
+    for (const { step, choice } of items) {
+      const row = view.rows.find(r => r.itemId === step.itemId);
+      if (step.problem && choice.action !== 'skip' && !rules[step.itemId] && row?.local) live.refused.set(step.itemId, {
+        step, approved: row.local.approved, release: row.cloud.current?.releaseId ?? null,
+      });
+      else live.refused.delete(step.itemId);
+    }
     if (plan.bulk) {
       const saved = new Set(outcomes.filter(o => o.ok).map(o => o.itemId));
       for (const id of saved) live.failed.delete(id);
@@ -787,6 +835,12 @@ export class GuidedSync {
       if (step.problem) review.push(step);
       else ready.push({ ...task, key });
     }
+    for (const [itemId, refused] of live.refused) {
+      const row = view.rows.find(r => r.itemId === itemId);
+      if (!row?.local || row.local.deleted || rules[itemId] || live.local.privateIds[itemId] ||
+        row.local.approved !== refused.approved || (row.cloud.current?.releaseId ?? null) !== refused.release) live.refused.delete(itemId);
+      else if (!review.some(step => step.itemId === itemId)) review.push(refused.step);
+    }
     // Collect all review items even if a live change interrupts the first transfer.
     live.review = review;
     if (ready.length > maxAutomaticBatch) this.schedule();
@@ -812,7 +866,7 @@ export class GuidedSync {
             guard();
             if (request.targetIds.some(id => catalog.targets.find(t => t.targetId === id)?.mapping !== live.local.mappings[id])) throw stale();
           }
-          outcome = await this.transfers.apply(ticket, guard);
+          outcome = await this.transfers.apply(ticket, guard, { batch: true });
         }
       } catch (error) {
         this.guard(live);
@@ -834,6 +888,7 @@ export class GuidedSync {
     this.guard(live);
     if (outcomes.length) live.outcomes = outcomes;
     const count = outcomes.filter(o => o.ok).length;
+    if (count) { await this.deps.sync.refreshLocal().catch(() => {}); this.guard(live); }
     if (count) {
       await this.report(live);
       this.guard(live);

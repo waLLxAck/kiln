@@ -95,6 +95,9 @@ export function localProblem(row: SyncRow) {
   if (row.local && row.local.approved !== row.local.revision) return 'Review local drafts and approve the exact revision first.';
   return '';
 }
+/** An unmanaged or linked copy that already has the files to share: the Cloud version, or the approved one before the first publication. */
+export const holdsVersion = (row: SyncRow, copy: SyncRow['copies'][number]) =>
+  Boolean(copy.matchesCurrent || (row.cloud.state === 'none' && copy.matchesApproved));
 /** Reassigning a release must never substitute an unpublished revision or settle a conflict. */
 export function bulkProblem(row: SyncRow, rule: DistributionRule | undefined, device: string) {
   if (row.queued) return 'Review the queued publication in Machines first.';
@@ -109,19 +112,23 @@ export function bulkProblem(row: SyncRow, rule: DistributionRule | undefined, de
     return 'Compare the customized and shared versions first.';
   if (!variant && row.local && row.cloud.current && row.local.revision !== row.cloud.current.revision)
     return 'Compare the local and shared revisions first.';
-  if (row.copies.some(c => c.linked || c.state === 'drifted' || c.state === 'external' && !c.matchesCurrent) || row.missing.length)
+  if (row.copies.some(c => c.state === 'drifted' || (c.linked || c.state === 'external') && !holdsVersion(row, c)) || row.missing.length)
     return 'Review the edited, unmanaged or missing copy here first.';
   return '';
 }
 export function stepFor(row: SyncRow, action: GuideStep['action'], detail: string, problem = ''): GuideStep {
   return { itemId: row.itemId, title: row.title, action, detail, problem, targetIds: [], revision: row.cloud.current?.revision ?? null };
 }
-/** An explicit choice of no places is also an override. Never fall back from a missing target to a default. */
-export function destinations(row: SyncRow, defaults: string[]) {
-  if (!row.placesChosen) return { targetIds: defaults, problem: '' };
+/** An explicit choice of no places is also an override. Never fall back from a missing target to a default.
+ * Kiln never writes through a link: a linked folder that already holds the version (the approved one, when
+ * publishing) is left as it is, and counted in `linked`. */
+export function destinations(row: SyncRow, defaults: string[], outgoing = false) {
+  const chosen = row.placesChosen ? row.places.flatMap(p => p.targetId ? [p.targetId] : []) : defaults;
+  const holds = (id: string) => row.copies.some(c => c.targetId === id && c.linked && (outgoing ? c.matchesApproved : c.matchesCurrent));
+  const targetIds = chosen.filter(id => !holds(id));
   return {
-    targetIds: row.places.flatMap(p => p.targetId ? [p.targetId] : []),
-    problem: row.places.find(p => p.problem)?.reason ?? '',
+    targetIds, linked: chosen.length - targetIds.length,
+    problem: row.placesChosen ? row.places.find(p => p.problem)?.reason ?? '' : '',
   };
 }
 
@@ -136,6 +143,8 @@ export function proposedTask(row: SyncRow, rule: DistributionRule, device: strin
   const revision = remove ? previous.revision : row.cloud.current?.revision;
   const places = destinations(row, local.settings.targetIds);
   const targetIds = remove ? previous.targetIds : places.targetIds;
+  // Every chosen place is a linked folder that already holds this version: nothing to write here.
+  if (!remove && !targetIds.length && places.linked && !places.problem && !localProblem(row)) return null;
   const copies = row.copies.filter(c => targetIds.includes(c.targetId));
   const newInstall = !previous?.active || targetIds.some(id => !copies.some(c => c.targetId === id));
   const update = Boolean(row.local && row.local.approved !== revision) || copies.some(c => !c.current && !c.matchesCurrent);

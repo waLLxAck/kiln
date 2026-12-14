@@ -161,10 +161,17 @@ export function useSkillApproval(item?: Revision, busy = false) {
     if (!key || !item) { setLoaded(undefined); return; }
     let live = true;
     const load = async () => {
-      const guide = await api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 20_000 });
-      const view = await api<SyncView>('cloudSync.state');
+      // Background checks keep the guide current. A full check rescans the library (seconds on a large one), so only run it
+      // when the last result doesn't know this revision yet. Approving checks again before anything is published.
+      const read = async (method: 'cloudGuide.state' | 'cloudGuide.refresh') => {
+        const guide = await api<GuideState>(method, {}, { timeoutMs: 20_000 });
+        const view = await api<SyncView>('cloudSync.state');
+        return { guide, view, row: view.rows.find(r => r.itemId === item.id) };
+      };
+      let { guide, view, row } = await read('cloudGuide.state');
       if (!live) return;
-      const row = view.rows.find(r => r.itemId === item.id);
+      if (guide.setup === 'unavailable' || guideProblem(guide, view) || row?.local?.revision !== item.revision) ({ guide, view, row } = await read('cloudGuide.refresh'));
+      if (!live) return;
       const problem = guideProblem(guide, view) || (!row || row.local?.revision !== item.revision ? stale : '');
       const displayed = row && !problem ? { guide, row, library: view.library.identity } : null;
       setLoaded({ key, displayed, problem, choice: { action: defaultAction(guide, item.id), ids: [guide.thisDeviceId] } });

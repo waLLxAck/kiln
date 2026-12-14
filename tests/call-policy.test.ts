@@ -168,6 +168,8 @@ test('reporting and heartbeat notices do not wake guided sync, while a changed t
   state.machines[0].sharing = { locations: ['agents'], reportedAt: 2, complete: true };
   state.sharing.status = 'shared'; state.sharing.sharedAt = 2;
   assert.equal(guideBinding(state, 1, 1, 'active', true), first);
+  // Presence and renames are read live. Each wake used to rescan the whole library.
+  assert.equal(guideBinding({ ...state, machines: state.machines.map(m => ({ ...m, online: false, name: 'Renamed' })) }, 1, 1, 'active', true), first);
   assert.notEqual(guideBinding(state, 2, 1, 'active', true), first);
   assert.notEqual(guideBinding(state, 1, 2, 'active', true), first);
   assert.notEqual(guideBinding(state, 1, 1, 'active', false), first);

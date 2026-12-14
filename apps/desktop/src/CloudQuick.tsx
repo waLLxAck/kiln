@@ -43,7 +43,9 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
   const issue = error || state.error || guide?.problem || view?.error;
   const readOnly = guide?.readOnly || view?.readOnly;
   const managed = guide?.setup === 'complete';
-  const reviewing = busy || guide?.busy;
+  // Background checks run after focus, library changes and Cloud notices. Keep showing the last result while they run;
+  // only a check started here, or the very first one, says it is checking.
+  const reviewing = busy || (guide?.busy && !activity);
   const summary = state.status === 'pending' || state.status === 'confirm' ? 'Finish linking this machine'
     : state.status === 'connecting' ? 'Connecting…' : !state.online ? 'Offline'
     : issue ? 'Needs attention' : !ready ? 'Waiting for trust' : reviewing ? 'Checking changes…'
@@ -73,14 +75,16 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
   const list = (ids: Set<string>, action: 'send' | 'review' | 'conflict' | 'wait') =>
     [...ids].map(id => {
       const item = rows.get(id);
-      const detail = activity?.failed.get(id) || guide?.needsReview.find(step => step.itemId === id)?.problem;
+      const step = guide?.needsReview.find(s => s.itemId === id), detail = activity?.failed.get(id) || step?.problem;
       const compareHere = action === 'conflict' && item && guide && view && canCompareSkill(guide, view, item);
+      // A refused choice without an assignment (scripts, say) is shared on its own from Machines, not from setup.
+      const elsewhere = action === 'conflict' || readOnly || Boolean(step && guide && !guide.rules[id]);
       const Icon = { send: ArrowUp, review: ArrowDown, conflict: GitCompareArrows, wait: RefreshCw }[action];
       return <li key={id}><Icon size={15} /><div><bdi>{item?.title ?? 'Shared skill'}</bdi>
         {detail && <small>{detail}</small>}</div>
         {action === 'send' ? <small>New Core skill</small> : action === 'wait' ? <small>{item?.queued ? 'Queued' : 'Awaiting report'}</small> :
-          <button className="text-button" disabled={!online || busy} onClick={() => compareHere ? compare(id) : action === 'conflict' || readOnly ? manage() : settings()}>
-            {compareHere ? 'Compare…' : action === 'conflict' || readOnly ? 'Machines' : 'Review…'}
+          <button className="text-button" disabled={!online || busy} onClick={() => compareHere ? compare(id) : elsewhere ? manage() : settings()}>
+            {compareHere ? 'Compare…' : elsewhere ? 'Machines' : 'Review…'}
           </button>}
       </li>;
     });
@@ -120,7 +124,9 @@ export function CloudQuick({ state, error, machines, onSaved }: Props) {
             </li>;
           })}</ul>
         </section>}
-        {online && activity && activity.pending.size > 0 && <p>Send the listed Core skills to assigned machines. Offline machines check when they reconnect. Local confirmation may be required.</p>}
+        {online && activity && activity.pending.size > 0 && <p>{guide?.devices.every(d => d.id === guide.thisDeviceId)
+          ? 'Only this machine is connected, so nothing changes here. Sync all machines releases these Core skills to machines you add later.'
+          : 'Send the listed Core skills to assigned machines. Offline machines check when they reconnect. Local confirmation may be required.'}</p>}
         {notice && <p role="status">{notice}</p>}
         <InlineError error={problem || issue || ''} />
       </div>

@@ -396,6 +396,8 @@ export type DownloadedRelease = {
 
 export class ReleaseClient {
   private readonly now: () => number;
+  /** When this client began its recent uploads. */
+  private begun: number[] = [];
   constructor(private options: ReleaseClientOptions) { this.now = options.now ?? Date.now; }
 
   /**
@@ -442,6 +444,7 @@ export class ReleaseClient {
     const keySignature = signRelease(device.signing, 'release.key', keyStatement(manifest, prepared.keyGeneration, wrapped, device.deviceId));
 
     guard?.();
+    await this.pace(guard);
     const { uploadId } = beginAnswer.parse(await this.mutate('releases:begin', { library: scope.library, itemKey: scope.itemKey, releaseId: scope.releaseId, keyGeneration: scope.keyGeneration, size: manifest.size, parts, digest: manifest.digest }));
     try {
       for (const [index, chunk] of chunks.entries()) await this.transfer({ method: 'PUT', path: '/releases/part', query: { upload: uploadId, index: String(index) }, body: chunk }, guard);
@@ -734,6 +737,17 @@ export class ReleaseClient {
       const parsed = releaseRevisionSchema.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain)));
       return parsed.success && revisionBound(parsed.data, m) ? parsed.data : null;
     } catch { return null; }
+  }
+  /** The server refuses a device more than `beginsPerMinute` uploads a minute (in fixed windows), so a long batch
+   * waits for room rather than failing its remaining skills. The margin covers uploads begun by other clients of the device. */
+  private async pace(guard?: () => void) {
+    for (;;) {
+      const now = Date.now();
+      this.begun = this.begun.filter(at => now - at < 60_000);
+      if (this.begun.length < RELEASE_LIMITS.beginsPerMinute - 5) { this.begun.push(now); return; }
+      await new Promise(resolve => setTimeout(resolve, this.begun[0] + 60_000 - now + 100));
+      guard?.();
+    }
   }
   private async read(name: string, args: Record<string, unknown>) {
     try { return await this.options.transport.query(name, args); } catch (error) { throw asReleaseError(error); }

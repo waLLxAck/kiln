@@ -197,15 +197,17 @@ export class DistributionClient {
   }
 
   /** Invalidations carry no authority. The owner must call read again before using any choice. */
-  watch(libraryId: string, changed: () => void): () => void {
+  /** `changed` gets the version the server announced, unverified: only a hint to read the signed assignments again. */
+  watch(libraryId: string, changed: (announced?: number) => void): () => void {
     try {
       if (!isHex64(libraryId)) return fail('INVALID_INPUT');
       const { session } = this.session();
       let active = true;
-      const invalidate = () => {
+      const invalidate = (value?: unknown) => {
         if (!active) return;
         try { this.session(session); } catch { return; }
-        changed();
+        const announced = (value as { version?: unknown } | null)?.version;
+        changed(typeof announced === 'number' ? announced : undefined);
       };
       const stop = session.transport.watch('distribution:version', { libraryId }, invalidate, invalidate);
       return () => { active = false; stop(); };

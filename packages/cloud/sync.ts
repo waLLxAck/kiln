@@ -84,7 +84,13 @@ export type SyncDeps = {
   /** The backend worker's RPC (`cloudLocal.*`). */
   rpc: (method: string, args: unknown) => Promise<unknown>;
   /** The Cloud service: its state, its live session while connected, and the library keys and trust while it holds them. */
-  cloud: { state(): CloudState; ownerSession(): OwnerSession | null; libraryAccess(): LibraryAccess | null };
+  cloud: {
+    state(): CloudState; ownerSession(): OwnerSession | null; libraryAccess(): LibraryAccess | null;
+    /** Told when this machine's library or installed copies may have changed (CloudService `localChanged`). */
+    onLocalChange?(listener: () => void): () => void;
+    /** Shares this machine's facts again soon, without telling the local-change listeners. */
+    reportSoon?(): void;
+  };
   /** This machine's private Kiln Cloud folder (beside the device keys). */
   folder: string;
   /** The library in use (its folder), for binding consent. */
@@ -214,8 +220,9 @@ class SyncStore implements HeadMemory {
 // ---------------------------------------------------------------------------------------------------------------------------
 // What the renderer sees
 
-/** `current`: a copy Kiln wrote, unchanged since, that holds exactly the files of the revision current in Kiln Cloud (also when only its title or description differ). */
-export type CopyView = { targetId: string; location: SyncLocation; folder: string; state: 'installed' | 'outdated' | 'drifted' | 'external'; linked: boolean; revision: string | null; receiptId: string | null; current: boolean; matchesCurrent?: boolean };
+/** `current`: a copy Kiln wrote, unchanged since, that holds exactly the files of the revision current in Kiln Cloud (also when only its title or description differ).
+ * `matchesCurrent` and `matchesApproved`: any copy, linked folders included, with the files of the Cloud version or of this machine's approved revision. */
+export type CopyView = { targetId: string; location: SyncLocation; folder: string; state: 'installed' | 'outdated' | 'drifted' | 'external'; linked: boolean; revision: string | null; receiptId: string | null; current: boolean; matchesCurrent?: boolean; matchesApproved?: boolean };
 /**
  * One personal location on this machine (an enrolled target). Several can install into the same kind of location (two homes):
  * `label` tells them apart (by profile, else name, else folder), `shared` says another target installs into the same kind, and
@@ -355,7 +362,25 @@ export class CloudSync {
   /** The refresh running now and the lifecycle it runs under; one asked for meanwhile follows it, or replaces a stale one. */
   private pass: { epoch: number; again: boolean; done: Promise<void> } | null = null;
 
-  constructor(private deps: SyncDeps) {}
+  constructor(private deps: SyncDeps) { this.stopLocal = deps.cloud.onLocalChange?.(() => this.localChanged()) ?? null; }
+  private stopLocal: (() => void) | null;
+  private localTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Local changes so far, and how many of them the last completed catalog read began after. */
+  private localSeq = 0;
+  private readSeq = 0;
+  /** Cloud notices no longer reread the library, so local changes do: once things are quiet, and only if no read began since
+   * (a guided batch installs many skills, then reads once). */
+  private localChanged() {
+    if (this.closed) return;
+    this.localSeq++;
+    if (this.localTimer) clearTimeout(this.localTimer);
+    this.localTimer = setTimeout(() => {
+      this.localTimer = null;
+      if (this.closed || !this.session() || this.readSeq >= this.localSeq) return;
+      void this.refreshLocal().catch(() => {});
+    }, 750);
+    this.localTimer.unref?.();
+  }
   private now() { return (this.deps.now ?? Date.now)(); }
   private log(event: string, fields?: Record<string, unknown>) { this.deps.log?.(`cloud.sync.${event}`, fields); }
   private changed() { this.deps.onChange?.(); }
@@ -416,18 +441,34 @@ export class CloudSync {
    */
   cloudChanged() {
     if (this.closed) return;
-    const status = this.deps.cloud.state().status;
+    const state = this.deps.cloud.state(), status = state.status;
     if (status === 'signedOut') { this.reset(); this.forgetBound(); }
     else if (status === 'unconfigured') this.reset();
     // Ends a session that is gone or changed (and makes the next one): its work stops before its next step.
     else this.session();
-    if (status === 'connected') void this.refresh().catch(() => {});
+    if (status !== 'connected') { this.cloudKey = ''; return; }
+    // Presence, machine names and shared reports change constantly and nothing this view reads. Each refresh rescans the whole
+    // library, so refresh only for a new session, connection, key, access or set of signers. The feed subscription covers
+    // releases, and local changes reread the library on their own (`localChanged`).
+    const access = this.deps.cloud.libraryAccess(), trust = access?.trust();
+    const key = JSON.stringify([this.live?.key ?? null, state.ready, state.online, access?.keyGeneration() ?? 0, this.access(),
+      trust?.accountId ?? null, (trust?.pins ?? []).map(p => p.deviceId + ':' + p.signingKey).sort(), trust?.removed.length ?? 0]);
+    if (key === this.cloudKey) return;
+    this.cloudKey = key;
+    void this.refresh().catch(() => {});
   }
+  /** What the last refresh started by a Cloud notice saw. Cleared by failures, so the next notice tries again. */
+  private cloudKey = '';
   /** main.ts, before attaching another library: work and consent for the library in use stop. */
   libraryChanging() { this.leaveLibrary(); }
   /** main.ts, once another library is in use: whatever started during the switch stops too, then this library is read. */
   libraryChanged() { this.leaveLibrary(); void this.refresh().catch(() => {}); }
-  close() { this.closed = true; this.libraryEpoch++; this.reset(); }
+  close() {
+    this.closed = true; this.libraryEpoch++; this.reset();
+    this.stopLocal?.(); this.stopLocal = null;
+    if (this.localTimer) clearTimeout(this.localTimer);
+    this.localTimer = null;
+  }
   private leaveLibrary() {
     this.epoch++; this.libraryEpoch++;
     this.reviewing = undefined; this.localChoices.clear();
@@ -492,13 +533,24 @@ export class CloudSync {
    * session. Without `work`, the read is bound to what is current when it starts.
    */
   private async readCatalog(work: Work | LocalWork = this.live ? this.begin(this.live) : this.local()) {
+    const seq = this.localSeq, previous = this.catalog;
     const catalog = await this.deps.rpc('cloudLocal.catalog', {}) as Catalog;
     this.check(work);
     this.catalog = catalog;
+    this.readSeq = Math.max(this.readSeq, seq);
+    // Facts shared from these rows (remote install preferences, owned copies) go out again when the library changed.
+    if (previous && JSON.stringify(previous) !== JSON.stringify(catalog)) this.deps.cloud.reportSoon?.();
     return catalog;
   }
   private libraryIdOf(live: Live, catalog: Catalog) { return catalog.library ? releaseLibraryId(live.accountId, catalog.library) : null; }
   private itemKeyOf(live: Live, library: string, itemId: string) { return releaseItemKey(live.accountId, library, itemId); }
+
+  /**
+   * The catalog the last refresh or local read returned, for the main process only. A guided step reads it right after its own
+   * refresh instead of scanning the library again: each scan rereads every skill and installed copy (over a second on a large
+   * Windows library). Writes still check the live library and destinations under the worker's lock.
+   */
+  catalogSnapshot(): Catalog | null { return this.session() ? this.catalog : null; }
 
   /** Main process only. The distribution rules and releases use this same opaque account-scoped ID. */
   libraryId(): string | null {
@@ -601,6 +653,7 @@ export class CloudSync {
       // An ended session or library says nothing about the current one.
       if (error instanceof Stopped || !this.current(work)) return;
       this.choices = [];
+      this.cloudKey = '';
       this.error = message(asReleaseError(error));
       this.log('refresh.failed', { code: String(codeOf(asReleaseError(error)) ?? 'error') });
     } finally { this.changed(); }
@@ -698,7 +751,9 @@ export class CloudSync {
         places: places.map(p => ({ location: p.location as SyncLocation, targetId: p.targetId, problem: p.problem, reason: placeProblem(p), choices: p.choices })),
         copies: (skill?.copies ?? []).map(({ written, ...copy }) => ({
           ...copy, location: copy.location as SyncLocation,
-          matchesCurrent: !copy.linked && copy.matches && Boolean(current?.rendered) && skill?.rendered === current?.rendered,
+          // A linked folder (often another installer's) is never written through, but it can already hold the version.
+          matchesCurrent: copy.matches && Boolean(current?.rendered) && skill?.rendered === current?.rendered,
+          matchesApproved: copy.matches && Boolean(approved?.rendered) && skill?.rendered === approved?.rendered,
           current: (copy.state === 'installed' || copy.state === 'outdated') && !copy.linked && Boolean(current?.revision) && (copy.revision === current!.revision || (written !== null && written === current!.rendered)),
         })), missing: (skill?.missing ?? []) as SyncRow['missing'],
         queued: queued ? { id: queued.id, state: queued.state, reason: queued.reason, revision: queued.revision } : null,
@@ -787,14 +842,20 @@ export class CloudSync {
     if (access !== 'active' && !(choose && access === 'paused')) refuse('READ_ONLY', access === 'paused' ? 'Kiln Cloud uploads are paused.' : 'Publishing is unavailable. Check your Kiln Cloud access on Machines.');
   }
 
-  async publishPreview(itemId: string) {
-    const live = this.require(), work = this.begin(live), catalog = await this.readCatalog(work);
+  /**
+   * `cached`: a guided batch that has just refreshed reuses that catalog and those verified heads for each skill. Publishing
+   * still reads the head again and freezes under the library lock against this preview's digest and prior release.
+   */
+  async publishPreview(itemId: string, { cached = false }: { cached?: boolean } = {}) {
+    const live = this.require(), work = this.begin(live);
+    const catalog = cached && this.catalog ? this.catalog : await this.readCatalog(work);
     const skill = catalog.skills.find(s => s.itemId === itemId) ?? refuse('ITEM_NOT_FOUND', 'This skill isn’t in this library.');
     const approved = skill.approved ?? refuse('APPROVAL_REQUIRED', 'Approve a revision of this skill on this machine first.');
     const preview = await this.deps.rpc('cloudLocal.previewFreeze', { itemId, revision: approved.revision }) as FreezePreview;
     this.check(work);
     const libraryId = this.libraryIdOf(live, catalog);
-    const head = libraryId && catalog.library ? await this.freshHead(work, libraryId, this.itemKeyOf(live, catalog.library, itemId)) : null;
+    const itemKey = libraryId && catalog.library ? this.itemKeyOf(live, catalog.library, itemId) : null;
+    const head = !libraryId || !itemKey ? null : cached ? this.heads.get(itemKey) ?? null : await this.freshHead(work, libraryId, itemKey);
     const prior = priorOf(head);
     const blocked = [...preview.blocked.map(b => b.message)];
     if (preview.received) blocked.push('This exact revision came from Kiln Cloud: publishing it would only send it back.');
