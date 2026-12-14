@@ -731,7 +731,7 @@ if (singleInstance) void app.whenReady().then(async () => {
   // installed copies (over a second on a large Windows library), so switching windows back and forth checks at most every 30 s.
   // A focus inside that window runs one check when it ends, so a quick return after editing a folder isn't missed.
   let focusCheckedAt = 0, focusLater: ReturnType<typeof setTimeout> | undefined;
-  const focusCheck = () => { focusLater = undefined; focusCheckedAt = Date.now(); localChanged(); };
+  const focusCheck = () => { clearTimeout(focusLater); focusLater = undefined; focusCheckedAt = Date.now(); localChanged(); };
   main.on('focus', () => {
     const wait = focusCheckedAt + 30_000 - Date.now();
     if (wait <= 0) focusCheck();
