@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GuidedSync } from '../packages/cloud/guided';
+import { destinations } from '../packages/cloud/guided-policy';
 import type { GuideApprovalInput, GuideBulkPreview, GuideChoice, GuidePreview, GuideSettings, GuideState } from '../packages/cloud/guided-contract';
 import { backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
@@ -12,6 +13,7 @@ import { selfId, until } from './cloud-machines';
 
 (globalThis as { window?: unknown }).window ??= {};
 const { deviceStatus } = await import('../apps/desktop/src/cloud-overview');
+const { copyIssues } = await import('../apps/desktop/src/guided-model');
 
 async function pair(t: TestContext) {
   const db = backend(), cloud = new TestCloud(db);
@@ -622,6 +624,25 @@ test('a linked folder that already holds the approved version stays synced after
   assert.ok(a.row(id).copies.some(c => c.linked && c.matchesCurrent));
   assert.deepEqual(state.needsReview.filter(s => s.itemId === id), []);
   assert.equal(deviceStatus(state, a.row(id), state.thisDeviceId).kind, 'current');
+});
+
+test('a link to the Agents copy is not a second copy to resolve, and sync never needs to write through it', async t => {
+  const { a } = await pair(t);
+  await a.choose([], true);
+  const id = a.create('layered');
+  a.wb.enroll({ name: 'Claude', root: a.home, provider: 'claude', scope: 'personal', profile: 'Local' });
+  // Another installer's layout: the copy in the Agents folder, and Claude's folder linking to it (a junction on Windows).
+  const real = path.dirname(a.copy('layered')), link = path.join(a.home, '.claude', 'skills', 'layered');
+  fs.mkdirSync(real, { recursive: true });
+  fs.writeFileSync(path.join(real, 'SKILL.md'), a.wb.getRevision(id).content + '\nA newer upstream line.\n');
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(real, link, 'junction');
+  await a.sync.refresh();
+  const row = a.row(id), agents = row.copies.find(c => c.location === 'agents')!;
+  assert.deepEqual(row.copies.map(c => [c.location, c.linked, c.via ?? null]).sort(), [['agents', false, null], ['claude', true, 'agents']]);
+  // One copy to resolve: the real one. Resolving it resolves what the link shows.
+  assert.deepEqual(copyIssues(row).map(i => [i.kind, i.targetId]), [['different', agents.targetId]]);
+  assert.deepEqual(destinations(row, row.copies.map(c => c.targetId)).targetIds, [agents.targetId]);
 });
 
 test('a refused setup choice stays listed after other approvals, and names where to share it', async t => {

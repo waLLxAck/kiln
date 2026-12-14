@@ -632,6 +632,8 @@ button.collection-toggle:hover { color: var(--text); background: var(--subtle-2)
 .compare { margin: 12px 0 4px; }
 .compare-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; margin-bottom: 8px; color: var(--text-2); }
 .compare-summary b { color: var(--text); }
+.compare-age { font-size: 13px; line-height: 1.55; color: var(--text-2); margin: 0 0 10px; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--subtle); }
+.compare-age b { color: var(--text); }
 .compare-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
 .compare-legend span.removed, .compare-legend span.added { padding: 1px 8px; border-radius: 999px; font-weight: 600; }
 .compare-legend span.removed { color: var(--bad); background: var(--bad-bg); }

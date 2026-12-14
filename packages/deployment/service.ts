@@ -16,7 +16,7 @@ import { invariant } from '../domain/errors';
 import { isTextFile, skillName, validateContent } from '../domain/content';
 import type { LocalInventory } from '../cloud/schemas';
 import { hashSchema, idSchema, type Approval, type Installation, type Item, type Plan, type ProviderId, type Receipt, type Revision, type Snapshot, type Target } from '../protocol/schema';
-import { contained, digest, noLinks, now, readJson, readRecords, safeRelative, withLock, writeJson } from '../storage/files';
+import { contained, digest, noLinks, now, readJson, readRecords, safeRelative, underLock, withLock, writeJson } from '../storage/files';
 
 export function readDestination(destination: string): Record<string, string> | null {
   noLinks(destination);
@@ -43,7 +43,25 @@ const stateHash = (files: Record<string, string> | null) => files === null ? nul
 const COMPARE_TEXT_LIMIT = 200_000;
 /** One path present in the library revision, the installed folder, or both. `library`/`installed` hold decoded text for text files, null otherwise. */
 export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null };
-export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[] };
+/**
+ * `changedAt`: when the copy's newest file last changed. `savedAt`: when the compared revision was saved. `wrote`: the revision
+ * Kiln installed here, when it was saved and when Kiln wrote it, if Kiln wrote the copy. `same`: the revision of this item the
+ * copy holds exactly, if it holds one (then it is an older version, not an edit). Together they say which side is newer.
+ */
+export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[];
+  changedAt: string | null; savedAt: string | null; wrote: { revision: string; savedAt: string | null; at: string } | null;
+  same: { revision: string; savedAt: string | null; approved: boolean } | null };
+/** When anything in a copy last changed: its newest file's modification time. */
+function newestChange(destination: string): string | null {
+  let newest = 0;
+  const visit = (file: string) => {
+    const stat = fs.statSync(file);
+    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) visit(path.join(file, name));
+    else newest = Math.max(newest, stat.mtimeMs);
+  };
+  try { visit(fs.realpathSync(destination)); } catch { return null; }
+  return newest ? new Date(newest).toISOString() : null;
+}
 export type RemovalEntry = { itemId: string; title: string; destination: string; fingerprint: string; method: 'delete' | 'unlink' | 'backup' | 'blocked'; reason: string; result?: string; error?: string };
 export type RemovalPlan = { id: string; itemIds: string[]; entries: RemovalEntry[]; createdAt: string; complete?: boolean };
 
@@ -323,7 +341,20 @@ export class DeploymentService {
       const status: ComparedFile['status'] = a === undefined ? 'only_installed' : b === undefined ? 'only_library' : a === b ? 'same' : 'changed';
       return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b) };
     });
-    return { destination, revision: revision.hash, exists: installed !== null, files };
+    const savedAt = (hash: string) => { try { return this.wb.getRevision(item.id, hash).createdAt; } catch { return null; } };
+    const owner = this.latest(destination), wrote = this.owns(owner, item.id) ? { revision: owner.revision, savedAt: savedAt(owner.revision), at: owner.createdAt } : null;
+    // The copy may be an earlier revision of this item, put back by another tool or never updated: then nothing in it is an edit.
+    let same: Comparison['same'] = null;
+    if (installed) {
+      const hash = stateHash(installed), approved = new Set(this.wb.approvals().filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt).map(a => a.revision));
+      for (let at: string | null = item.revision, steps = 0; at && steps < 500; steps++) {
+        let facts: RevisionFacts; try { facts = this.facts.get(item, at); } catch { break; }
+        if (facts.rendered === hash) { same = { revision: at, savedAt: savedAt(at), approved: approved.has(at) }; break; }
+        at = facts.parent;
+      }
+      this.facts.save();
+    }
+    return { destination, revision: revision.hash, exists: installed !== null, files, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, wrote, same };
   }
   /** `folderName` from a revision's facts, so scans need not read the revision. */
   private nameOf(item: Item, facts: RevisionFacts | null) {
@@ -444,9 +475,10 @@ export class DeploymentService {
       let approved: { hash: string; facts: RevisionFacts } | null | undefined;
       for (const { target, location, destination, linked } of copies) {
         const last = latest.get(destination);
-        const owned = last?.status === 'applied' && this.owns(last, item.id) ? last : undefined;
+        let owned = last?.status === 'applied' && this.owns(last, item.id) ? last : undefined;
         // A link is hashed where it points, but never walked into a checkout's dependencies (see CopyStates).
         const current = this.states.hash(destination, linked); hashed.add(destination);
+        if (owned && !linked && current !== null && current !== owned.hash) owned = this.settle(item, target, destination, owned, current, approvals) ?? owned;
         const state: Installation['state'] = owned ? (current === owned.hash ? 'installed' : 'drifted') : 'external';
         const outdated = owned && state === 'installed' && this.behindFacts(item, target, destination, owned, approved === undefined ? approved = this.approvedFacts(item, approvals) : approved);
         result.push({ itemId: item.id, targetId: target.id, provider: target.provider, location: revision.kind === 'skill' ? location : undefined, scope: target.scope, destination, state, linked, matches: current !== null && current === revision.rendered, receiptId: owned?.id ?? null, ...(outdated ? { outdated: true as const } : {}) });
@@ -613,6 +645,27 @@ export class DeploymentService {
       this.wb.record('uninstalled', present ? `Set aside the edited copy in ${target.name}; kept under ${backup}` : `Closed the copy in ${target.name} that was deleted outside Kiln`, owner.itemId, owner.revision);
     }
     return present || !missingOk ? backup : null;
+  }
+  /**
+   * A copy Kiln wrote that changed since, but now holds exactly a revision approved here: approved after the copy was edited (on
+   * another machine, or without Keep these changes), or written back by another tool. There is nothing to decide, so it is recorded
+   * as that revision, as Update would, and reads as installed (or outdated, for an older approval) instead of edited. Nothing on
+   * disk changes. Skipped while another process holds the library lock; the next read records it.
+   */
+  private settle(item: Item, target: Target, destination: string, owned: Receipt, current: string, approvals: Approval[]): Receipt | undefined {
+    const revisions = [...new Set(approvals.filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(a => a.revision))];
+    const revision = revisions.find(hash => { try { return this.facts.get(item, hash).rendered === current; } catch { return false; } });
+    if (!revision) return undefined;
+    try {
+      return underLock(this.wb.canonical, () => {
+        if (this.latest(destination)?.id !== owned.id) return undefined;
+        const receipt: Receipt = { id: randomUUID(), planId: `adopt-${randomUUID()}`, itemId: item.id, revision, targetId: target.id, destination, hash: current, previousHash: null, previousFiles: null, previousRevision: null, status: 'applied', createdAt: now(), newSessionRequired: true };
+        this.writeReceipt(receipt);
+        this.wb.record('adopted', `The copy in ${target.name} already held an approved version, so Kiln recorded it as installed`, item.id, revision);
+        return receipt;
+      });
+    } catch { return undefined; }
   }
   /** Records Kiln ownership of a folder whose bytes already equal the revision, so it can later be updated or removed like any install. */
   private adopt(target: Target, item: Item, revision: Revision, destination: string) {

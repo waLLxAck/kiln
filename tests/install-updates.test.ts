@@ -240,3 +240,51 @@ test('a copy deleted outside Kiln can be installed again or forgotten', () => {
     assert.ok(!fs.existsSync(f.claudeCopy));
   } finally { f.close(); }
 });
+
+test('a copy Kiln wrote that already holds an approved version is recorded as it, with nothing to decide', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.') });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    const one = fs.readFileSync(path.join(f.agents, 'SKILL.md'), 'utf8');
+    // Edited in place, and that edit approved without Keep these changes (or on another machine): the copy is the approved version.
+    fs.writeFileSync(path.join(f.agents, 'SKILL.md'), skill('Version two.'));
+    edit(f.wb, item.id, skill('Version two.'));
+    assert.equal(copy(f, item.id, f.agents)?.state, 'drifted', 'not approved yet: still an edit');
+    approve(f.wb, item.id);
+    const settled = copy(f, item.id, f.agents)!;
+    assert.equal(settled.state, 'installed');
+    assert.equal(settled.outdated, undefined);
+    assert.equal(f.deployment.receipts().filter(r => r.destination === f.agents).at(-1)?.revision, f.wb.getItem(item.id).revision);
+    // Put back to the first approved version by another tool: recorded as that one, so it is simply outdated.
+    fs.writeFileSync(path.join(f.agents, 'SKILL.md'), one);
+    const older = copy(f, item.id, f.agents)!;
+    assert.equal(older.state, 'installed');
+    assert.equal(older.outdated, true);
+    // An edit that matches no approved version stays an edit.
+    fs.appendFileSync(path.join(f.agents, 'SKILL.md'), 'Local note.\n');
+    assert.equal(copy(f, item.id, f.agents)?.state, 'drifted');
+  } finally { f.close(); }
+});
+
+test('a comparison says what Kiln installed, when the copy last changed and which earlier version it holds', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.') });
+    const first = f.wb.getItem(item.id).revision;
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    const one = fs.readFileSync(path.join(f.agents, 'SKILL.md'), 'utf8');
+    fs.appendFileSync(path.join(f.agents, 'SKILL.md'), 'Local note.\n');
+    const edited = f.deployment.compare({ itemId: item.id, targetId: f.codex.id });
+    assert.equal(edited.wrote?.revision, first);
+    assert.ok(edited.wrote!.at && edited.savedAt && edited.changedAt);
+    assert.ok(Date.parse(edited.changedAt!) >= Date.parse(edited.wrote!.at) - 1000);
+    assert.equal(edited.same, null, 'an edit is no revision');
+    // A newer version is saved; the copy goes back to the first one: it is that older revision, not an edit.
+    edit(f.wb, item.id, skill('Version two.'));
+    fs.writeFileSync(path.join(f.agents, 'SKILL.md'), one);
+    const older = f.deployment.compare({ itemId: item.id, targetId: f.codex.id });
+    assert.deepEqual(older.same && { revision: older.same.revision, approved: older.same.approved }, { revision: first, approved: true });
+    assert.equal(older.revision, f.wb.getItem(item.id).revision);
+  } finally { f.close(); }
+});

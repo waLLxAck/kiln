@@ -122,6 +122,10 @@ function clearStaleLock(file: string) {
     retryBusy(() => fs.unlinkSync(file), 3); return true;
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
 }
+/** `withLock`, or `action` straight away when this thread already holds the lock: a read that may record something, called from inside a mutation. */
+export function underLock<T>(root: string, action: () => T): T {
+  return held.has(path.join(root, '.mutation.lock')) ? action() : withLock(root, action);
+}
 export function withLock<T>(root: string, action: () => T): T {
   fs.mkdirSync(root, { recursive: true }); noLinks(root);
   const file = path.join(root, '.mutation.lock'), token = randomUUID();
