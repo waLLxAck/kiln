@@ -8,7 +8,7 @@
  * cache). The worker runs them beside its ordered queue, so they never wait behind a mutation that is waiting on Git or the
  * network, and answers identical ones that arrive together with one result.
  */
-export const pureReads = new Set(['paths', 'settings', 'snapshot', 'getRevision', 'referencePath', 'items.read', 'items.revision', 'items.list', 'items.search', 'items.origins', 'items.duplicates', 'deploy.installations', 'cloudLocal.inventory', 'cloudLocal.catalog', 'cloudLocal.previewFreeze', 'cloudLocal.previewIncoming', 'cloudLocal.verify', 'targets.list', 'observations.list', 'context.sessionStart', 'publish.jobs']);
+export const pureReads = new Set(['paths', 'settings', 'snapshot', 'getRevision', 'referencePath', 'items.read', 'items.revision', 'items.list', 'items.search', 'items.origins', 'items.duplicates', 'deploy.installations', 'cloudLocal.inventory', 'cloudLocal.catalog', 'cloudLocal.previewFreeze', 'cloudLocal.previewIncoming', 'cloudLocal.verify', 'targets.list', 'targets.checkDestination', 'observations.list', 'context.sessionStart', 'publish.jobs']);
 /** Calls that legitimately take minutes (clones, pushes, pulls, waiting for the Git queue, whole-library imports): no deadline. */
 export const longCalls = new Set(['providers.install', 'attach', 'importLibrary', 'exportLibrary', 'repos.import', 'repos.source', 'github.clone', 'github.publish', 'github.login', 'git.sync', 'git.merge', 'git.finishMerge', 'sync.pull', 'sync.push', 'sync.fetch', 'skills.sync', 'repository.create', 'repository.migrate', 'repository.upgrade', 'usage.scan', 'cloudLocal.export']);
 export const READ_DEADLINE_MS = 30_000;

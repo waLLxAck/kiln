@@ -6,7 +6,7 @@
 
 Kiln is a free, open-source desktop app and CLI for keeping, testing and installing coding-agent prompts, skills and agents for Claude Code, Codex and GitHub Copilot. Test an exact revision on your own project, approve it, and install that approved copy wherever your agents look. Keep your library on this machine or sync approvals through GitHub. Kiln runs on Windows, macOS and Linux.
 
-**[Website](https://wallxack.github.io/kiln/)** · **Download: [Windows](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-Setup-0.26.1.exe) · [macOS](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-arm64.dmg) · [Linux](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-x86_64.AppImage)** · [All releases](https://github.com/waLLxAck/kiln/releases) · [Report an issue](https://github.com/waLLxAck/kiln/issues) · **[❤️ Sponsor](https://ko-fi.com/wallxack)**
+**[Website](https://wallxack.github.io/kiln/)** · **Download: [Windows](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-Setup-0.27.0.exe) · [macOS](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-arm64.dmg) · [Linux](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-x86_64.AppImage)** · [All releases](https://github.com/waLLxAck/kiln/releases) · [Report an issue](https://github.com/waLLxAck/kiln/issues) · **[❤️ Sponsor](https://ko-fi.com/wallxack)**
 
 ## Screenshots
 
@@ -29,7 +29,7 @@ Screenshots of Kiln on Windows with a made-up library; the agent's replies in th
 - **An install switch per location** (personal folders and any project folder) for each skill, with every copy shown, including ones edited outside Kiln, and a line-by-line comparison against the approved version.
 - **Capture** text, links, images and files, and **distill a YouTube video** into prompts, techniques, insights and tools, each linked to its minute.
 - **Experiments**: run an exact revision read-only on your own project with Codex or Claude Code, and keep the output and the agent's pass/fail/uncertain verdict with that revision. Add your own verdict beside it, re-test after an edit, or ask the agent to improve the item from a result.
-- **Approval** pins an exact revision. In a GitHub library, Kiln publishes your approvals to your repository. In a local library, approvals stay on this machine. New edits become drafts.
+- **Approval** pins an exact revision. Your own approvals stay local by default or publish to your repository in a GitHub library. New edits become drafts.
 - **Config files**: agent instructions, permissions, MCP settings, hooks and shell profiles in one editor, with syntax checks and previous versions.
 - **A CLI** (`kiln`, from a source build) with JSON results, using the same library and approval rules as the desktop app.
 - **`kiln sync`** pulls your library from GitHub and installs newly approved and listed skills, leaving copies edited on this machine alone unless you pass `--force`.
@@ -39,22 +39,22 @@ The [user guide](docs/GUIDE.md) covers every feature in detail, along with limit
 
 ## Download
 
-[Kiln 0.26.1](https://github.com/waLLxAck/kiln/releases/tag/v0.26.1) is a stable update for everyone through the usual [GitHub updater](docs/GUIDE.md#updating-the-installed-app). Only the hosted [Kiln Cloud pilot](#free-and-kiln-cloud) needs an invitation. See [what changed in 0.26.1](docs/releases/0.26.1.md).
+[Kiln 0.27.0](https://github.com/waLLxAck/kiln/releases/tag/v0.27.0) is a stable update for everyone through the usual [GitHub updater](docs/GUIDE.md#updating-the-installed-app). Only the hosted [Kiln Cloud pilot](#free-and-kiln-cloud) needs an invitation. See [what changed in 0.27.0](docs/releases/0.27.0.md).
 
 | Platform | File | Status |
 | --- | --- | --- |
-| Windows (x64) | [`Kiln-Setup-0.26.1.exe`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-Setup-0.26.1.exe) | Supported |
-| macOS, Apple silicon | [`Kiln-0.26.1-arm64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-arm64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-arm64.zip)) | New, untested |
-| macOS, Intel | [`Kiln-0.26.1-x64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-x64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-x64.zip)) | New, untested |
-| Linux (x64) | [`Kiln-0.26.1-x86_64.AppImage`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-x86_64.AppImage), [`kiln_0.26.1_amd64.deb`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/kiln_0.26.1_amd64.deb) or [`Kiln-0.26.1-x64.tar.gz`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/Kiln-0.26.1-x64.tar.gz) | New, tried on one Arch desktop |
+| Windows (x64) | [`Kiln-Setup-0.27.0.exe`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-Setup-0.27.0.exe) | Supported |
+| macOS, Apple silicon | [`Kiln-0.27.0-arm64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-arm64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-arm64.zip)) | New, untested |
+| macOS, Intel | [`Kiln-0.27.0-x64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-x64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-x64.zip)) | New, untested |
+| Linux (x64) | [`Kiln-0.27.0-x86_64.AppImage`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-x86_64.AppImage), [`kiln_0.27.0_amd64.deb`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/kiln_0.27.0_amd64.deb) or [`Kiln-0.27.0-x64.tar.gz`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/Kiln-0.27.0-x64.tar.gz) | New, tried on one Arch desktop |
 
-Before opening a manual download, compare its SHA-256 checksum with [`SHA256SUMS.txt`](https://github.com/waLLxAck/kiln/releases/download/v0.26.1/SHA256SUMS.txt). If it differs, don’t run the file.
+Before opening a manual download, compare its SHA-256 checksum with [`SHA256SUMS.txt`](https://github.com/waLLxAck/kiln/releases/download/v0.27.0/SHA256SUMS.txt). If it differs, don’t run the file.
 
 The macOS builds have only been started on CI runners; the Linux build has been tried on one Arch Linux desktop. Please [report what breaks](https://github.com/waLLxAck/kiln/issues), or [build from source](#build-from-source).
 
 - **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher.
 - **macOS.** Drag Kiln to Applications. The app is ad-hoc signed and isn’t notarized by Apple. Gatekeeper may block it.
-- **Linux.** Run `chmod +x Kiln-0.26.1-x86_64.AppImage` and open the AppImage. It needs FUSE 2. Alternatively, unpack the tar.gz and run `kiln-workbench`, or install the Debian package with `sudo apt install ./kiln_0.26.1_amd64.deb`.
+- **Linux.** Run `chmod +x Kiln-0.27.0-x86_64.AppImage` and open the AppImage. It needs FUSE 2. Alternatively, unpack the tar.gz and run `kiln-workbench`, or install the Debian package with `sudo apt install ./kiln_0.27.0_amd64.deb`.
 
 On first launch, choose **Start with a local library** to work without GitHub. There’s no automatic backup, so export a copy to keep elsewhere. You can connect GitHub later. To use a GitHub library, install Git and sign in with the [GitHub CLI](https://cli.github.com/) (`gh`). Agent runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH. [Full install notes](docs/GUIDE.md#installing).
 
@@ -65,6 +65,10 @@ The desktop app, CLI, local libraries, GitHub publishing, Git-based machine repo
 **Hosted Kiln Cloud is an optional, invitation-only development pilot.** Use only synthetic, non-sensitive test data. There’s no public signup or payment. The pilot supports personal, expiring links to one approved skill. Anyone with the link can open it. Email-restricted links are disabled and remote requests are paused.
 
 If you’re invited, choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running and sign in with Google through Clerk in your system browser if prompted. The browser returns you to Kiln on the same computer. Check the account and choose **Add this machine**. No server setup or code entry is needed by default. [Compare fingerprints before trusting a second machine](docs/GUIDE.md#link-two-machines).
+
+**New in 0.27.0.** [Guided sync](docs/GUIDE.md#set-up-cloud-sync) lets you share approved skills with all trusted machines (**Core**), choose **Selected machines** or keep a skill **Local only**. Review the skills and folders before **Confirm and sync**, or choose **Later** to keep using [manual sync](docs/GUIDE.md#publish-approve-and-sync-here). Signing in alone uploads no skills.
+
+Click the sidebar Cloud status to review pending changes. Filter **Library** by scope, review several assignments together and compare machines in **Machines**. The hosted pilot requires local confirmation for every install, update and removal. Publishing a received Cloud revision to GitHub requires [separate consent](docs/KILN_CLOUD_GITHUB_HOLD.md).
 
 **Self-hosting** is available in the same download. Kiln keeps your saved server choice. To [run your own server](docs/KILN_SELF_HOST.md), use the MIT-licensed server, account and guest sites with your own Clerk, Convex and hosting accounts. You manage access and cover any provider costs. No Kiln subscription is required.
 

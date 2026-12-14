@@ -70,7 +70,7 @@ const copyState = z.enum(['installed', 'outdated', 'changed', 'external']);
 const libraryRef = z.string().regex(/^[a-f0-9]{32}$/);
 /** A library item's stable ID: the same in every clone of the library. */
 const itemId = z.string().uuid();
-const copySchema = z.strictObject({ location: locationSchema, state: copyState, digest: digest.nullable() });
+const copySchema = z.strictObject({ location: locationSchema, state: copyState, digest: digest.nullable(), revision: digest.optional() });
 /**
  * What a device shares about its personal skill locations: which of them it shares, whether it left anything in them out, and
  * per shared skill its folder name, stable identity (library and item, when its library has one), title (only when the
@@ -85,7 +85,9 @@ export const inventorySchema = z.strictObject({
   /** False when the person left some skills in these locations out: absent then means "not shared", never "missing". */
   complete: z.boolean(),
   skills: z.array(z.strictObject({
-    item: itemId.nullable(),
+    // Manual reports carry a library UUID. Guided reports carry the account-bound release item key.
+    // This does not change the UUID-only schema for remote install facts below.
+    item: itemId.or(digest).nullable(),
     name: z.string().min(1).max(100),
     title: z.string().max(200),
     approved: digest.nullable(),
@@ -118,7 +120,7 @@ export const localInventorySchema = z.strictObject({
   scope: digest,
   library: libraryRef.nullable(),
   locations: z.array(locationSchema).max(4),
-  copies: z.array(z.strictObject({ item: itemId, name: z.string().min(1).max(100), title: z.string().max(200), location: locationSchema, state: copyState, digest: digest.nullable(), approved: digest.nullable() })),
+  copies: z.array(z.strictObject({ item: itemId, name: z.string().min(1).max(100), title: z.string().max(200), location: locationSchema, state: copyState, digest: digest.nullable(), revision: digest.optional(), approved: digest.nullable() })),
   /** Every skill in this machine's library with the digest of its approved revision: what "in this library" means. Never sent. */
   skills: z.array(z.strictObject({ item: itemId, name: z.string().min(1).max(100), title: z.string().max(200), approved: digest.nullable() })),
 });

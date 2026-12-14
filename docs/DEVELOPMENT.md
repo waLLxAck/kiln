@@ -114,9 +114,11 @@ Verification: `npm test`, `npm run build`, and `npx playwright test tests/deskto
 
 ## Kiln Cloud
 
-The stable 0.26.1 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
+The stable 0.27.0 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
 
 Hosted [sign-in](GUIDE.md#link-two-machines) returns from the system browser to the running desktop on the same computer for confirmation. **Use a code instead** starts a separate request. Saved servers take precedence over the release default and keep using codes, as does Kiln 0.26.0.
+
+[Guided sync](KILN_CLOUD_SYNC.md) needs the matching [Convex functions and schema](KILN_CLOUD_SETUP.md#2-convex). Test both **Later** for manual sync and **Confirm and sync** for guided setup. Unsigned builds and the hosted pilot require local confirmation for installs, updates and removals.
 
 The public repository contains a [free self-managed deployment template](KILN_SELF_HOST.md) with the server, account and guest sites and desktop integration. Operators supply Clerk, Convex and hosting. Managed deployment and payment processing are private. Local libraries, GitHub and `kiln sync` remain independent. See the [support notes](KILN_CLOUD_SUPPORT.md) and [design history](KILN_CLOUD_PLAN.md).
 

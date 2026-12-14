@@ -24,6 +24,8 @@ export type CloudMachine = {
 };
 export type CloudSharing = {
   enabled: boolean;
+  /** Confirmed Cloud sync setup manages this report instead of the manual sharing dialog. */
+  guided?: true;
   locations: SkillLocation[];
   /** Display labels only. Use the current preview's keys to change the choice. */
   skills: string[]; excluded: string[]; later: boolean;

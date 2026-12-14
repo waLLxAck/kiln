@@ -1,0 +1,550 @@
+/** Two actual trusted desktops, worker routers and release HTTP routes on disposable storage and in-memory Convex. */
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { GuidedSync } from '../packages/cloud/guided';
+import type { GuideApprovalInput, GuideBulkPreview, GuideChoice, GuidePreview, GuideSettings, GuideState } from '../packages/cloud/guided-contract';
+import { backend } from './cloud-fixture';
+import { TestCloud } from './cloud-transport';
+import { approve, desk, edit, publish, skill, type Desk } from './cloud-sync-desk';
+import { selfId, until } from './cloud-machines';
+
+async function pair(t: TestContext) {
+  const db = backend(), cloud = new TestCloud(db);
+  const desktop = (d: Desk) => {
+    const { wb, sync, m, home } = d, folder = m.folder;
+    const notices: string[] = [], reports: (string[] | null)[] = [], writes: string[] = [];
+    const controls = { signed: true, now: Date.now(), before: async (_method: string) => {} };
+    const start = () => new GuidedSync({
+      sync, cloud: m.service, folder, library: () => wb.canonical, entitlement: () => 'active',
+      writeTrust: () => controls.signed, notify: text => notices.push(text), now: () => controls.now,
+      report: ids => { reports.push(ids); m.service.reportGuided(ids); },
+      rpc: async (method, args) => {
+        if (['cloudLocal.applyInstall', 'cloudLocal.guidedRemove'].includes(method)) writes.push(method);
+        await controls.before(method);
+        return d.router.call(method, args);
+      },
+    });
+    let guide = start();
+    t.after(() => { guide.close(); d.close(); });
+    const call = <T = GuideState>(method: string, input = {}) => guide.call('cloudGuide.' + method, input) as Promise<T>;
+    const refresh = () => call('refresh');
+    async function preview(choices: GuideChoice[], setup = false, overrides: Partial<GuideSettings> = {}) {
+      const state = await refresh();
+      assert.equal(state.problem, '');
+      const targetIds = setup ? sync.view().targets.map(x => x.targetId) : state.settings.targetIds;
+      return call<GuidePreview>('preview', { version: state.version, setup, choices, settings: { ...state.settings, targetIds, ...overrides } });
+    }
+    const apply = (plan: GuidePreview) => call('apply', { token: plan.token, confirm: true });
+    async function choose(choices: GuideChoice[], setup = false, overrides?: Partial<GuideSettings>) {
+      const plan = await preview(choices, setup, overrides);
+      assert.deepEqual(plan.steps.filter(s => s.problem), []);
+      const state = await apply(plan);
+      assert.deepEqual(state.outcomes.filter(s => !s.ok), []);
+      return state;
+    }
+    function create(name: string, approved = true) {
+      const item = wb.create({ title: name, kind: 'skill', content: skill(name, 'Read the entire file.') });
+      if (approved) approve(wb, item.id);
+      return item.id;
+    }
+    function change(itemId: string, text: string) {
+      edit(wb, itemId, v => { v.content += '\n' + text + '\n'; });
+      approve(wb, itemId);
+      return wb.getItem(itemId).revision;
+    }
+    async function approved(itemId: string, action: GuideApprovalInput['action'], deviceIds?: string[]) {
+      const state = await call('state');
+      const result = await call('afterApproval', { itemId, revision: wb.getItem(itemId).revision, version: state.version, action, deviceIds, confirm: true });
+      assert.deepEqual(result.outcomes.filter(s => !s.ok), []);
+      return result;
+    }
+    async function join() {
+      await sync.refresh();
+      const [library] = sync.view().library.adoptable;
+      assert.ok(library);
+      await sync.call('cloudSync.adopt', { library: library.library, confirm: true });
+      return refresh();
+    }
+    return {
+      ...d, call, controls, notices, reports, writes, refresh, preview, apply, choose, create, change, approved, join,
+      id: () => selfId(m), publish: (id: string) => publish(d, id),
+      get guide() { return guide; }, restart() { guide.close(); guide = start(); },
+      copy: (name: string) => path.join(home, '.agents', 'skills', name, 'SKILL.md'),
+      row: (itemId: string) => sync.view().rows.find(r => r.itemId === itemId)!,
+    };
+  };
+  const a = desktop(await desk(() => {}, db, cloud));
+  const b = desktop(await desk(() => {}, db, cloud, a.m));
+  return { a, b, cloud };
+}
+
+test('existing connected desktop gets one offer, exact one-use setup publishes only chosen approvals, private decisions survive restarts', async t => {
+  const { a } = await pair(t);
+  const one = a.create('approved-one'), two = a.create('approved-two'), draft = a.create('draft-only', false), secret = a.create('private-skill');
+  assert.equal((await a.call('state')).setup, 'offer');
+  assert.equal((await a.call('defer')).setup, 'later');
+  a.restart();
+  assert.equal((await a.refresh()).setup, 'later');
+  const choices: GuideChoice[] = [{ itemId: one, action: 'core' }, { itemId: two, action: 'selected', deviceIds: [a.id()] },
+    { itemId: secret, action: 'skip' }, { itemId: draft, action: 'core' }];
+  const stale = await a.preview(choices, true);
+  assert.ok(stale.steps.find(s => s.itemId === draft)?.problem);
+  assert.equal(a.sync.libraryId(), null);
+  assert.deepEqual(a.reports, []);
+  a.change(one, 'Approval changed after preview.');
+  await assert.rejects(a.apply(stale), { code: 'PREVIEW_STALE' });
+  const plan = await a.preview(choices, true);
+  assert.equal(plan.rules[one].pending, true);
+  assert.equal(plan.rules[two].pending, false);
+  assert.deepEqual(Object.keys(plan.rules).sort(), [one, two].sort());
+  plan.rules[secret] = plan.rules[one];
+  plan.settings.targetIds = [];
+  const state = await a.apply(plan);
+  assert.equal(state.setup, 'complete');
+  assert.deepEqual(state.pending, [one]);
+  assert.equal(a.row(secret).cloud.state, 'none');
+  assert.equal(a.row(draft).cloud.state, 'none');
+  assert.equal(a.row(one).relation, 'same');
+  assert.equal(a.row(two).relation, 'same');
+  assert.deepEqual(a.reports, [[], [one, two].sort()]);
+  assert.ok(fs.existsSync(a.copy('approved-one')));
+  assert.ok(fs.existsSync(a.copy('approved-two')));
+  await assert.rejects(a.apply(plan), { code: 'PREVIEW_STALE' });
+  a.restart();
+  const saved = await a.refresh();
+  assert.equal(saved.setup, 'complete');
+  assert.deepEqual(saved.localOnly, [secret]);
+  assert.equal(saved.settings.targetIds.length, 1);
+  assert.equal(a.writes.length, 2);
+});
+
+test('Core waits for dispatch. A peer reconnects, receives exactly once, updates in either direction, and keeps GitHub holds', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true);
+  const id = a.create('portable');
+  const pending = await a.approved(id, 'core');
+  assert.deepEqual(pending.pending, [id]);
+  a.restart();
+  assert.equal((await a.refresh()).settings.targetIds.length, 1);
+  const offered = await b.join();
+  assert.deepEqual(offered.pending, [id]);
+  await b.choose([], true);
+  await b.refresh();
+  assert.equal(b.row(id).local, null);
+  await b.m.transport()!.setOnline(false);
+  b.guide.cloudChanged();
+  await a.call('dispatch', { version: pending.version, confirm: true });
+  assert.ok(!fs.existsSync(b.copy('portable')));
+  await b.m.transport()!.setOnline(true);
+  b.guide.cloudChanged();
+  await until(cloud, () => b.notices.length === 1, 'offline peer to install after reconnect', 8000);
+  assert.ok(fs.existsSync(b.copy('portable')));
+  assert.equal(b.row(id).local?.heldFromGitHub, true);
+  assert.deepEqual(b.reports.at(-1), [id]);
+  await b.refresh(); await b.refresh();
+  assert.equal(b.notices.length, 1);
+  assert.equal(b.writes.length, 1);
+  const update = a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  await until(cloud, () => b.notices.length === 2, 'release feed to update the second desktop', 8000);
+  assert.equal(b.wb.getItem(id).revision, update);
+  assert.match(fs.readFileSync(b.copy('portable'), 'utf8'), /Second edition/);
+  const fromB = b.change(id, 'Third edition.');
+  await b.approved(id, 'publish');
+  await a.refresh();
+  assert.equal(a.wb.getItem(id).revision, fromB);
+  assert.match(fs.readFileSync(a.copy('portable'), 'utf8'), /Third edition/);
+});
+
+test('unsigned build requires a local review. Local customizations never echo or get replaced and can return to the shared version', async t => {
+  const { a, b } = await pair(t);
+  const id = a.create('custom-skill');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await b.join();
+  b.controls.signed = false;
+  await b.choose([], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  const review = await b.refresh();
+  assert.match(review.needsReview[0]?.problem, /local review/);
+  assert.equal(b.row(id).local, null);
+  await b.choose([{ itemId: id, action: 'receive' }]);
+  const base = b.wb.getItem(id).revision, mine = b.change(id, 'Only on this machine.');
+  const customized = await b.approved(id, 'customize');
+  assert.deepEqual(customized.rules[id].variants[b.id()], { base, revision: mine });
+  assert.ok(!customized.conflicts.includes(id));
+  await a.refresh();
+  assert.equal(a.row(id).cloud.current?.revision, base);
+  const update = a.change(id, 'Shared improvement.');
+  await a.approved(id, 'publish');
+  b.controls.signed = true;
+  b.restart();
+  const state = await b.refresh();
+  assert.ok(state.conflicts.includes(id));
+  assert.equal(b.wb.getItem(id).revision, mine);
+  assert.equal(b.row(id).cloud.current?.revision, update);
+  const returned = await b.choose([{ itemId: id, action: 'returnCore' }]);
+  assert.deepEqual(returned.rules[id].variants, {});
+  assert.equal(b.wb.getItem(id).revision, update);
+  assert.match(fs.readFileSync(b.copy('custom-skill'), 'utf8'), /Shared improvement/);
+});
+
+test('Later survives a legacy publish or adoption. Per-skill locations override defaults and legacy follow stops at setup', async t => {
+  const { a, b, cloud } = await pair(t);
+  const id = a.create('previously-shared');
+  await a.call('defer'); await b.call('defer');
+  await a.publish(id);
+  a.restart();
+  assert.equal((await a.refresh()).setup, 'later');
+  await b.join();
+  b.restart();
+  assert.equal((await b.refresh()).setup, 'later');
+  await a.sync.setFollow(id, true);
+  a.wb.enroll({ name: 'Claude', root: a.home, provider: 'claude', scope: 'personal', profile: 'Local' });
+  await a.sync.refresh();
+  const target = a.sync.view().targets.find(x => x.location === 'claude')!;
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: target.targetId, wanted: true });
+  const plan = await a.preview([{ itemId: id, action: 'core' }], true);
+  assert.deepEqual(plan.steps[0].targetIds, [target.targetId]);
+  const state = await a.apply(plan);
+  assert.equal(a.row(id).follow, false);
+  assert.equal(state.rules[id].pending, false);
+  assert.ok(!fs.existsSync(a.copy('previously-shared')));
+  assert.ok(fs.existsSync(path.join(a.home, '.claude', 'skills', 'previously-shared', 'SKILL.md')));
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 1);
+  const base = a.wb.getItem(id).revision;
+  edit(a.wb, id, v => { v.content += 'An unapproved change.\n'; });
+  assert.ok((await a.refresh()).conflicts.includes(id));
+  await a.sync.setFollow(id, true);
+  await a.sync.refresh();
+  a.change(id, 'This change stays local.');
+  await a.approved(id, 'local');
+  await a.refresh();
+  assert.equal(a.row(id).follow, false);
+  assert.equal(a.row(id).cloud.current?.revision, base);
+  assert.deepEqual(a.reports.at(-1), []);
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 1);
+});
+
+test('only assigned machines receive a selected skill. A stale preview cannot override a new assignment or local permissions', async t => {
+  const { a, b } = await pair(t);
+  const id = a.create('machine-specific');
+  const setup = await a.choose([{ itemId: id, action: 'selected', deviceIds: [a.id()] }], true);
+  await b.join();
+  await b.choose([], true, { installs: false, notifications: false });
+  assert.equal(b.row(id).local, null);
+  const stale = await b.preview([{ itemId: id, action: 'receive' }]);
+  await a.call('scope', { version: setup.version, itemId: id, scope: 'selected', deviceIds: [a.id(), b.id()], confirm: true });
+  await assert.rejects(b.apply(stale), { code: 'PREVIEW_STALE' });
+  const review = await b.refresh();
+  assert.match(review.needsReview[0].problem, /installations are off/);
+  assert.equal(b.row(id).local, null);
+  await b.choose([{ itemId: id, action: 'receive' }]);
+  const first = await b.choose([{ itemId: id, action: 'removeHere' }]);
+  assert.deepEqual(first.rules[id].included, [a.id()]);
+  assert.ok(!fs.existsSync(b.copy('machine-specific')));
+  b.restart();
+  await b.refresh();
+  assert.deepEqual(b.notices, []);
+  assert.deepEqual(b.reports.at(-1), []);
+  assert.ok(!fs.existsSync(b.copy('machine-specific')));
+  assert.ok(fs.existsSync(a.copy('machine-specific')));
+});
+
+test('Remove from Core on an unsigned publisher removes an unchanged earlier install and protects an edited peer', async t => {
+  const { a, b } = await pair(t);
+  a.controls.signed = b.controls.signed = false;
+  const id = a.create('behind'), first = a.wb.getRevision(id);
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  const current = a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  await b.choose([{ itemId: id, action: 'receive' }]);
+  assert.equal(fs.readFileSync(a.copy('behind'), 'utf8'), first.content);
+  assert.equal(fs.readFileSync(b.copy('behind'), 'utf8'), a.wb.getRevision(id).content);
+  fs.appendFileSync(b.copy('behind'), 'Private edit.\n');
+
+  const plan = await a.preview([{ itemId: id, action: 'removeCore' }]);
+  assert.equal(plan.steps[0].problem, '');
+  assert.match(plan.steps[0].detail, /earlier/i);
+  assert.equal(plan.steps[0].revision, current);
+  const result = await a.apply(plan);
+  assert.equal(result.rules[id].scope, 'removed');
+  assert.ok(!fs.existsSync(path.dirname(a.copy('behind'))));
+  assert.equal(a.row(id).local?.approved, current);
+  assert.equal(a.row(id).cloud.current?.revision, current);
+  assert.equal(a.wb.getRevision(id, first.hash).content, first.content);
+  const review = await b.refresh();
+  assert.ok(review.needsReview.some(s => s.itemId === id && s.action === 'remove'));
+  assert.match(fs.readFileSync(b.copy('behind'), 'utf8'), /Private edit/);
+  assert.equal(b.wb.getItem(id).revision, current);
+});
+
+test('removals keep history and variants, skip drift and never reinstall a deleted copy', async t => {
+  const { a, b } = await pair(t);
+  const plain = a.create('plain'), customized = a.create('customized'), drift = a.create('drift'), gone = a.create('gone');
+  const ids = [plain, customized, drift, gone];
+  const setup = await a.choose(ids.map(itemId => ({ itemId, action: 'core' })), true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose(ids.map(itemId => ({ itemId, action: 'receive' })), true);
+  const mine = b.change(customized, 'Keep these private edits.');
+  await b.approved(customized, 'customize');
+  fs.appendFileSync(b.copy('drift'), '\nAn external edit.\n');
+  fs.rmSync(path.dirname(b.copy('gone')), { recursive: true });
+  const state = await a.choose([plain, customized, drift].map(itemId => ({ itemId, action: 'removeCore' })));
+  assert.equal(state.rules[customized].variants[b.id()].revision, mine);
+  assert.equal(state.rules[plain].scope, 'removed');
+  assert.equal(a.row(plain).cloud.state, 'current');
+  await b.refresh();
+  const reviewed = await b.refresh();
+  assert.ok(!fs.existsSync(b.copy('plain')));
+  assert.ok(fs.existsSync(b.copy('customized')));
+  assert.match(fs.readFileSync(b.copy('drift'), 'utf8'), /external edit/);
+  assert.ok(!fs.existsSync(b.copy('gone')));
+  assert.deepEqual(reviewed.needsReview.map(x => x.itemId).sort(), [drift, gone].sort());
+  assert.equal(b.wb.getItem(customized).revision, mine);
+  assert.equal(b.wb.getItem(plain).revision, a.wb.getItem(plain).revision);
+  assert.equal(b.writes.filter(w => w === 'cloudLocal.guidedRemove').length, 1);
+});
+
+test('late work and scoped confirmations expire. Neither filesystem diagnostics nor expired tickets escape to the renderer', async t => {
+  const { a } = await pair(t);
+  const id = a.create('reviewed');
+  const plan = await a.preview([{ itemId: id, action: 'core' }], true);
+  a.controls.now = plan.expiresAt;
+  await assert.rejects(a.apply(plan), { code: 'PREVIEW_STALE' });
+  const next = await a.preview([{ itemId: id, action: 'core' }], true);
+  a.guide.libraryChanging();
+  a.guide.libraryChanged();
+  await assert.rejects(a.apply(next), { code: 'PREVIEW_STALE' });
+  assert.equal(a.sync.libraryId(), null);
+  assert.deepEqual(a.reports, []);
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog') throw new Error('private-path-and-data'); };
+  const failed = await a.refresh();
+  assert.ok(failed.problem);
+  assert.doesNotMatch(JSON.stringify(failed), /private-path-and-data/);
+  assert.equal((await a.call('defer')).setup, 'later');
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog') a.guide.libraryChanging(); };
+  await assert.rejects(a.call('preview', { choices: [] }), { code: 'PREVIEW_STALE' });
+  assert.equal((await a.call('state')).setup, 'unavailable');
+  assert.equal(a.writes.length, 0);
+});
+
+test('the first publication wakes an empty peer and prevents a stale confirmation from creating another Cloud library', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true);
+  await b.choose([], true);
+  const local = b.create('local-pending');
+  const plan = await b.preview([{ itemId: local, action: 'core' }], true);
+  assert.equal((await b.call('state')).setup, 'complete');
+  const shared = a.create('first-library');
+  await a.approved(shared, 'core');
+  await until(cloud, async () => (await b.call('state')).setup === 'offer', 'new account library to appear on an empty desktop', 8000);
+  await assert.rejects(b.apply(plan), { code: 'JOIN_REQUIRED' });
+  assert.equal(b.sync.libraryId(), null);
+  assert.equal(b.row(local).cloud.state, 'none');
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 1);
+  assert.equal((await b.call('defer')).setup, 'later');
+  b.restart();
+  assert.equal((await b.refresh()).setup, 'later');
+  await b.join();
+  assert.equal(b.sync.libraryId(), a.sync.libraryId());
+  assert.equal(b.row(shared).local, null);
+  assert.deepEqual((await b.refresh()).settings.targetIds, []);
+});
+
+test('revoking an assignment during verification stops automatic approval and leaves the peer untouched', async t => {
+  const { a, b } = await pair(t);
+  const id = a.create('revoked-assignment');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  let revoked = false;
+  b.controls.before = async method => {
+    if (method !== 'cloudLocal.guidedDestinations' || revoked) return;
+    revoked = true;
+    const current = await a.refresh();
+    await a.call('scope', { version: current.version, itemId: id, scope: 'selected', deviceIds: [a.id()], confirm: true });
+  };
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.refresh();
+  const state = await b.refresh();
+  assert.ok(revoked);
+  assert.equal(state.rules[id].scope, 'selected');
+  assert.equal(b.row(id).local, null);
+  assert.deepEqual(b.writes, []);
+  assert.deepEqual(b.notices, []);
+  assert.deepEqual(b.reports, [[]]);
+});
+
+test('a folder with an existing different identity remains unchanged when the account acquires its first publication', async t => {
+  const { a, b } = await pair(t);
+  const existing = await b.sync.ensureLibrary(() => {});
+  const id = a.create('cloud-first');
+  await a.choose([{ itemId: id, action: 'core' }], true);
+  const state = await b.refresh();
+  assert.match(state.problem, /different library/);
+  assert.equal(b.sync.libraryId(), existing);
+  assert.notEqual(a.sync.libraryId(), existing);
+  assert.deepEqual(b.reports, []);
+});
+
+test('Library bulk review mixes approved and published skills with unsafe rows, binds exact approvals and never installs during assignment', async t => {
+  const { a, b, cloud } = await pair(t);
+  const published = a.create('published');
+  await a.publish(published);
+  await b.join();
+  const local = b.create('approved-here'), draft = b.create('draft', false), other = b.create('other');
+  const itemIds = [published, local, draft];
+  const preview = () => b.call<GuideBulkPreview>('bulkPreview', { action: 'core', itemIds });
+  const first = await preview();
+  assert.deepEqual(first.steps.map(s => [s.action, s.targetIds]), [['assign', []], ['publish', []], ['skip', []]]);
+  assert.match(first.steps[2].problem, /draft/i);
+  assert.equal(b.wb.approvals().length, 2);
+  approve(b.wb, local);
+  await assert.rejects(b.apply(first), { code: 'PREVIEW_STALE' });
+  assert.equal(b.row(local).cloud.state, 'none');
+  const cancelled = await preview();
+  await b.call('cancel', { token: cancelled.token });
+  await assert.rejects(b.apply(cancelled), { code: 'PREVIEW_STALE' });
+  const next = await preview();
+  b.change(other, 'Unrelated edit.');
+  next.rules[draft] = next.rules[local];
+  next.steps[1].itemId = draft;
+  const state = await b.apply(next);
+  assert.deepEqual(state.outcomes.map(o => [o.itemId, o.ok]), [[published, true], [local, true], [draft, false]]);
+  assert.deepEqual(state.pending.sort(), [published, local].sort());
+  assert.equal(b.row(published).local, null);
+  assert.equal(b.row(draft).local?.approved, null);
+  assert.equal(b.row(draft).cloud.state, 'none');
+  assert.deepEqual(b.writes, []);
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 2);
+  await assert.rejects(b.apply(next), { code: 'PREVIEW_STALE' });
+  await assert.rejects(preview().then(plan => b.call('apply', { token: plan.token, itemIds, confirm: true })), { code: 'INVALID_INPUT' });
+  await assert.rejects(b.call('bulkPreview', { action: 'local', itemIds: [local, local] }), { code: 'INVALID_INPUT' });
+  await assert.rejects(b.call('bulkPreview', { action: 'selected', itemIds, deviceIds: [], version: state.version }), { code: 'INVALID_INPUT' });
+  await assert.rejects(b.call('bulkPreview', { action: 'selected', itemIds, deviceIds: ['unknownmachine'], version: state.version }), { code: 'INVALID_CHOICE' });
+});
+
+test('bulk assignment respects offline machines, stale assignments and edited or customized copies', async t => {
+  const { a, b } = await pair(t);
+  const first = a.create('one'), second = a.create('two'), edited = a.create('edited');
+  const ids = [first, second, edited];
+  const state = await a.choose(ids.map(itemId => ({ action: 'core', itemId })), true);
+  await a.call('dispatch', { version: state.version, confirm: true });
+  await b.join();
+  await b.choose(ids.map(itemId => ({ action: 'receive', itemId })), true);
+  const mine = b.change(second, 'Only here.');
+  const custom = await b.approved(second, 'customize');
+  const stale = await b.call<GuideBulkPreview>('bulkPreview', { action: 'selected', itemIds: ids, deviceIds: [a.id()], version: custom.version });
+  await a.call('scope', { itemId: first, scope: 'core', deviceIds: [a.id()], version: custom.version, confirm: true });
+  await assert.rejects(b.apply(stale), { code: 'PREVIEW_STALE' });
+  assert.ok(custom.version > state.version);
+  const core = await b.call<GuideBulkPreview>('bulkPreview', { action: 'core', itemIds: [first] });
+  assert.deepEqual(core.rules[first].excluded, [b.id()]);
+  await b.call('cancel', { token: core.token });
+  await b.m.transport()!.setOnline(false);
+  b.guide.cloudChanged();
+  await assert.rejects(b.call('bulkPreview', { action: 'core', itemIds: ids }), { code: 'NOT_CONNECTED' });
+  fs.appendFileSync(a.copy('edited'), '\nKeep my changes.');
+  const next = await a.call<GuideBulkPreview>('bulkPreview', { action: 'selected', itemIds: ids, deviceIds: [b.id()], version: core.version });
+  assert.match(next.steps[2].problem, /edited/);
+  const saved = await a.apply(next);
+  assert.deepEqual(saved.outcomes.map(o => o.ok), [true, true, false]);
+  assert.deepEqual(saved.rules[first].included, [b.id()]);
+  assert.deepEqual(saved.rules[second].included, [b.id()]);
+  assert.equal(saved.rules[second].variants[b.id()].revision, mine);
+  assert.deepEqual(saved.pending, []);
+  assert.match(fs.readFileSync(a.copy('edited'), 'utf8'), /Keep my changes/);
+  await b.m.transport()!.setOnline(true);
+  b.guide.cloudChanged();
+  const peer = await b.refresh();
+  assert.deepEqual(peer.rules[first].included, [b.id()]);
+  assert.equal(b.wb.getItem(second).revision, mine);
+});
+
+test('Make local only keeps files, Cloud history and peers, cancels manual and automatic uploads and survives reassignment', async t => {
+  const { a, b, cloud } = await pair(t);
+  const shared = a.create('shared'), queued = a.create('queued'), ids = [shared, queued];
+  const setup = await a.choose(ids.map(itemId => ({ action: 'core', itemId })), true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose(ids.map(itemId => ({ action: 'receive', itemId })), true);
+  const base = a.row(shared).cloud.current!.revision, queueBase = a.row(queued).cloud.current!.revision;
+  await a.sync.setFollow(shared, true);
+  await a.sync.refresh();
+  a.change(queued, 'Held for local review.');
+  const manual = await a.sync.publishPreview(queued);
+  cloud.gate = async name => { if (name === 'releases:begin') throw new Error('fetch failed'); };
+  await a.sync.call('cloudSync.publish', { token: manual.token, confirm: true });
+  assert.equal(a.row(queued).queued?.state, 'waiting');
+  a.change(shared, 'A private edit after an old opt-in.');
+  const plan = await a.call<GuideBulkPreview>('bulkPreview', { action: 'local', itemIds: ids });
+  assert.match(plan.steps[1].detail, /Cancel queued/);
+  cloud.gate = null;
+  await a.sync.refresh();
+  assert.ok(a.row(queued).queued);
+  assert.ok(a.row(shared).follow);
+  const state = await a.apply(plan);
+  assert.deepEqual(state.localOnly.sort(), [...ids].sort());
+  assert.deepEqual(state.rules[shared].excluded, [a.id()]);
+  assert.ok(ids.every(id => !a.row(id).included && !a.row(id).follow && !a.row(id).queued));
+  assert.deepEqual(a.reports.at(-1), []);
+  a.restart();
+  await a.refresh();
+  assert.equal(a.row(shared).cloud.current!.revision, base);
+  assert.equal(a.row(queued).cloud.current!.revision, queueBase);
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 2);
+  assert.ok(fs.existsSync(a.copy('shared')) && fs.existsSync(b.copy('shared')));
+  await b.refresh();
+  await b.call('scope', { version: state.version, itemId: shared, scope: 'selected', deviceIds: [a.id(), b.id()], confirm: true });
+  b.change(shared, 'Shared change.');
+  await b.approved(shared, 'publish');
+  const again = await a.refresh();
+  assert.ok(again.localOnly.includes(shared));
+  assert.ok(!again.needsReview.some(s => s.itemId === shared));
+  assert.match(a.wb.getRevision(shared).content, /private edit/);
+  assert.ok(fs.existsSync(a.copy('shared')) && fs.existsSync(b.copy('shared')));
+});
+
+test('dispatch sends safe Core skills and leaves conflicted and withdrawn releases pending', async t => {
+  const { a, b, cloud } = await pair(t);
+  const ready = a.create('ready'), draft = a.create('changed'), gone = a.create('withdrawn');
+  const state = await a.choose([ready, draft, gone].map(itemId => ({ itemId, action: 'core' })), true);
+  await b.join();
+  await b.choose([], true);
+  edit(a.wb, draft, v => { v.content += 'A local unapproved change.'; });
+  const review = await a.sync.withdrawPreview(gone);
+  await a.sync.withdraw(review.token);
+  const saved = await a.call('dispatch', { version: state.version, confirm: true });
+  assert.deepEqual(saved.pending.sort(), [draft, gone].sort());
+  assert.ok(saved.conflicts.includes(draft));
+  assert.equal(saved.rules[ready].pending, false);
+  await until(cloud, () => fs.existsSync(b.copy('ready')), 'only the eligible assignment to install');
+  assert.ok(!fs.existsSync(b.copy('changed')) && !fs.existsSync(b.copy('withdrawn')));
+});
+
+test('a failed bulk assignment reports the published revision and can retry without publishing again', async t => {
+  const { a, cloud } = await pair(t);
+  const fresh = a.create('fresh'), existing = a.create('existing');
+  await a.publish(existing);
+  const review = () => a.call<GuideBulkPreview>('bulkPreview', { action: 'core', itemIds: [fresh, existing] });
+  const plan = await review();
+  cloud.gate = async name => { if (name === 'distribution:set') throw new Error('private-path'); };
+  const failed = await a.apply(plan);
+  assert.ok(failed.outcomes.every(o => !o.ok));
+  assert.match(failed.outcomes[0].detail, /Published.*unconfirmed/);
+  assert.match(failed.outcomes[1].detail, /Assignment unconfirmed/);
+  assert.doesNotMatch(JSON.stringify(failed.outcomes), /private-path/);
+  assert.deepEqual(failed.rules, {});
+  cloud.gate = null;
+  const retry = await review();
+  assert.ok(retry.steps.every(s => s.action === 'assign'));
+  const saved = await a.apply(retry);
+  assert.deepEqual(saved.pending.sort(), [fresh, existing].sort());
+  assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 2);
+});

@@ -4,7 +4,7 @@ import { skillLocation, targetSkillsFolder, type SkillLocation } from '../../../
 /** The personal environment for a provider: the personal-scope target rooted at the home folder, else the first personal-scope target. Mirrors DeploymentService.personalTarget. */
 export function personalTarget(targets: Target[], providers: Provider[], id: ProviderId, native = false) {
   const home = providers.find(p => p.id === id)?.personalRoot.toLowerCase();
-  const personal = targets.filter(t => t.provider === id && t.scope === 'personal' && Boolean(t.skillFolder) === native);
+  const personal = targets.filter(t => t.provider === id && t.scope === 'personal' && t.skillFolder === (native ? '.codex/skills' : undefined));
   return personal.find(t => t.root.toLowerCase() === home) ?? personal[0];
 }
 

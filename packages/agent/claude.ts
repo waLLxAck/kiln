@@ -14,7 +14,8 @@ export function claudeArguments(input: RunInput): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--strict-mcp-config'];
   if (input.resume) args.push('--resume', input.resume);
   if (input.schema) args.push('--json-schema', JSON.stringify(input.schema));
-  if (input.writable?.length) args.push('--tools', 'Read,Glob,Grep,Bash,Write,Edit', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...input.writable.flatMap(dir => ['--add-dir', dir]), '--max-turns', '80');
+  if (input.textOnly) args.push('--tools', '', '--no-session-persistence', '--max-turns', '2');
+  else if (input.writable?.length) args.push('--tools', 'Read,Glob,Grep,Bash,Write,Edit', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...input.writable.flatMap(dir => ['--add-dir', dir]), '--max-turns', '80');
   // Tune: edits and commands in its working folder and a subagent for the field trial. No --add-dir: the file tools stay in the folder.
   else if (input.workspaceWrite) args.push('--tools', 'Read,Glob,Grep,Bash,Write,Edit,Agent', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', 'Agent', '--max-turns', '200');
   else args.push('--tools', 'Read,Glob,Grep,WebFetch,WebSearch', '--allowedTools', 'WebFetch', 'WebSearch', '--permission-mode', 'default', '--max-turns', '40');

@@ -23,7 +23,7 @@ type Props = {
   /** Library rows dragged onto a collection, or onto Unfiled, are filed there. */
   itemDrag: ReturnType<typeof useItemDrag>;
   renaming: string | null; onRename: (from: string, to: string) => Promise<unknown>; onRenaming: (name: string | null) => void; onError: (message: string) => void;
-  cloudConnect?: CloudConnect;
+  cloudConnect?: CloudConnect; cloudStatus?: ReactNode;
   onNavigate: (section: string) => void; onStage: (stage: Stage) => void; onCollection: (name: string) => void; onNewCollection: () => void; onCollectionMenu: (event: MouseEvent, name: string) => void;
 };
 
@@ -32,7 +32,7 @@ type Props = {
  * trash, then the tools. Collections keep their tree: nest and reorder by dragging, rename in place with F2, right-click for more.
  * Library rows dropped on a collection or on Unfiled move there; Unfiled shows up while rows are dragged even when it is empty.
  */
-export function Rail({ style, theme, onTheme, footer, section, collection, stage, collections, counts, collapsed, onToggle, drag, itemDrag, renaming, onRename, onRenaming, onError, cloudConnect, onNavigate, onStage, onCollection, onNewCollection, onCollectionMenu }: Props) {
+export function Rail({ style, theme, onTheme, footer, section, collection, stage, collections, counts, collapsed, onToggle, drag, itemDrag, renaming, onRename, onRenaming, onError, cloudConnect, cloudStatus, onNavigate, onStage, onCollection, onNewCollection, onCollectionMenu }: Props) {
   const libraryView = ['library', 'archive', 'trash'].includes(section);
   const { library: inLibrary, unfiled } = counts;
   const nested = collections.some(c => c.includes('/'));
@@ -63,6 +63,7 @@ export function Rail({ style, theme, onTheme, footer, section, collection, stage
         <button className={`nav-item ${section === 'settings' ? 'active' : ''}`} onClick={() => onNavigate('settings')}><Settings size={17} /><span>Settings & repository</span></button>
       </div>
     </nav>
+    {cloudStatus}
     <div className="sidebar-foot">{footer}</div>
   </aside>;
 }

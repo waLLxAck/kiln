@@ -112,7 +112,7 @@ export type LibraryAccess = {
   /** Pinned devices, and every other signer this device can authenticate, up to the newest generation each may have held. */
   trust: () => { accountId: string; pins: Pin[]; removed: { signingKey: string; keyGeneration: number }[] };
   /** Where `trust` comes from: the signers of the newest key history record this device authenticated, and its generation. */
-  provenance: () => { generation: number | null; signers: HistoricSigner[] };
+  provenance: () => { generation: number | null; libraryFrom?: number; signers: HistoricSigner[] };
 };
 
 export class KeyLifecycle {
@@ -507,7 +507,7 @@ export class KeyLifecycle {
         if (!live()) this.host.fail('CLOUD_STATE', 'Kiln Cloud changed. Try again.');
         return releaseTrust(s.record, this.continuity);
       },
-      provenance: () => live() ? { generation: this.continuity?.generation ?? null, signers: [...(this.continuity?.signers ?? [])] } : { generation: null, signers: [] },
+      provenance: () => live() ? { generation: this.continuity?.generation ?? null, libraryFrom: this.continuity?.libraryFrom, signers: [...(this.continuity?.signers ?? [])] } : { generation: null, signers: [] },
     };
   }
 }

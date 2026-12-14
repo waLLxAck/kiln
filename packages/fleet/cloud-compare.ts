@@ -109,7 +109,7 @@ function namedItems(copies: LocalInventory['copies'], locations: SkillLocation[]
  * One entry per item and folder name: two items under one folder name (in different locations) each keep their own copies and
  * approval, with or without an identity to send their item IDs with.
  */
-export function buildInventory(local: Pick<LocalInventory, 'library' | 'locations' | 'copies'>, scope: ItemScope | SharingScope, reportedAt: number): InventoryPayload {
+export function buildInventory(local: Pick<LocalInventory, 'library' | 'locations' | 'copies'>, scope: ItemScope | SharingScope, reportedAt: number, withRevisions = false): InventoryPayload {
   const locations = local.locations.filter(l => scope.locations.includes(l));
   const allowed = 'items' in scope ? scope : namedItems(local.copies, locations, scope);
   const skills = new Map<string, InventoryPayload['skills'][number]>();
@@ -118,7 +118,8 @@ export function buildInventory(local: Pick<LocalInventory, 'library' | 'location
     if (!locations.includes(copy.location)) continue;
     if (!sharedUnder(allowed, copy)) { complete = false; continue; }
     const key = `${copy.item}\n${skillKey(copy.name)}`, skill = skills.get(key) ?? { item: local.library ? copy.item : null, name: copy.name, title: copy.title, approved: copy.approved, copies: [] };
-    if (!skill.copies.some(c => c.location === copy.location)) skill.copies.push({ location: copy.location, state: copy.state, digest: copy.digest });
+    if (!skill.copies.some(c => c.location === copy.location)) skill.copies.push({ location: copy.location, state: copy.state, digest: copy.digest,
+      ...(withRevisions && copy.revision && (copy.state === 'installed' || copy.state === 'outdated') ? { revision: copy.revision } : {}) });
     skills.set(key, skill);
   }
   const sorted = [...skills.values()].map(s => ({ ...s, copies: s.copies.sort((a, b) => a.location.localeCompare(b.location)) }));

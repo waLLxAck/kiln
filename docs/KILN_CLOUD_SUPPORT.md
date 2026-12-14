@@ -1,6 +1,6 @@
 # Kiln Cloud help
 
-The [regular Kiln 0.26.1 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
+The [regular Kiln 0.27.0 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
 
 **The hosted pilot is invitation-only.** It runs in development. Use only synthetic, non-sensitive test data. There’s no public signup or payment. Personal, expiring links work. Email-restricted links are disabled and remote requests are paused. You can also [run your own server](KILN_SELF_HOST.md) without a Kiln subscription and cover your own provider costs.
 
@@ -12,7 +12,9 @@ The [regular Kiln 0.26.1 download](../README.md#download) is for everyone. The d
 - **Using your own server.** Choose **Machines → Connect to your own server**, verify the operator’s addresses and restart Kiln. A saved server takes priority over the hosted default, including after an update. Check its addresses and choose **Continue in browser** to sign in. To switch back, review **Restore default…**, quit Kiln and reopen it. [Connections have separate keys and settings](KILN_SELF_HOST.md#connect-a-desktop-to-an-existing-server).
 - **Access required.** Check that you signed in with the invited account or the account your server operator added. Sign-in alone doesn’t grant access. If access is missing, ask the operator to check the access list.
 - **Waiting for trust.** On a trusted machine choose **Trust…** and compare the waiting machine's fingerprint. On the new machine choose **Confirm…** and compare the first machine's fingerprint. Stop if either differs. Signing in alone can't open the library. On the first machine, save a recovery key before adding another.
-- **No skills on the second machine.** Reports carry no skill files. Publish an approved test skill from the first machine. On the other, open **Machines → Skills in Kiln Cloud**, choose **Join** if offered, review and approve the exact version, pick a personal location and use **Sync here…**.
+- **Already connected.** Open **Machines → Set up Cloud sync**. [Review your selection](GUIDE.md#set-up-cloud-sync) before **Confirm and sync**, or choose **Later** to keep [manual sync](GUIDE.md#publish-approve-and-sync-here). On a self-managed service, check that the operator has updated the [Convex functions and schema](KILN_CLOUD_SETUP.md#2-convex).
+- **No skills on the second machine.** Check the sidebar Cloud status. For new Core skills, review the batch and choose **Sync all machines**. On the destination, check **Machines → Review changes** and confirm the actions. The hosted pilot requires local confirmation for installs, updates and removals. A machine can be assigned a skill while it’s offline.
+- **Using manual sync.** Publish an approved test skill from the first machine. On the other, open **Machines → Skills in Kiln Cloud**, choose **Join** if offered, review and approve the exact version, pick a personal location and use **Sync here…**.
 
 ## Never send these to support, or to anyone they aren't meant for
 
@@ -62,10 +64,10 @@ If **Retry cleanup** appears, check local file permissions and retry. This only 
 ## Something went stale
 
 - **Adding a machine took too long.** A request lasts ten minutes. The browser’s return ticket lasts at most two minutes. If either expires or you enter too many wrong codes, start again in Kiln.
-- **"Open … again" or `PREVIEW_STALE`.** Reopen the preview and review it again. Publishing, review and install previews expire after 15 minutes. A library switch, new version or change to your session can invalidate them sooner.
+- **"Open … again" or `PREVIEW_STALE`.** Reopen the preview and review it again. Guided previews expire after 10 minutes. Manual publishing, review and install previews expire after 15 minutes. A library switch, new version or change to your session can invalidate them sooner.
 - **A publication is waiting.** On reconnect Kiln rechecks approval and account access. A lapse or pause may require fresh review. Check **Skills in Kiln Cloud** for the reason, **Try again** or **Drop**. Inspect a **held** revision and its warnings before publishing it yourself. Sign-out drops waiting publications.
 - **Copy again isn't offered for a link.** Kiln keeps the link in memory only during the same session and library. If it was lost, revoke it in **Your share links…** and share again.
-- **A report has stopped updating.** Check personal locations and selected items in **Kiln Cloud → Share this machine's skills…**. Choices follow individual skills through renames. A library change or an older choice saved by folder name pauses reporting and queues removal of the previous report. Review the new list. Future additions are optional. An excluded item stays out until you select it again.
+- **A report has stopped updating.** After guided setup, check **Manage sync**. [Guided reports](KILN_CLOUD_INVENTORY.md#guided-reporting) cover assigned, managed copies in standard personal folders. For manual reporting, review locations and items in **Kiln Cloud → Share this machine's skills…**. A library change or an older choice saved by folder name pauses manual reporting and queues removal of the previous report.
 
 ## Requests between machines
 
@@ -79,6 +81,7 @@ The hosted pilot has paused remote requests. These steps apply where the operato
 
 ## A version or draft didn't come in
 
+- **A customization or conflict is waiting.** Use [Compare changes…](GUIDE.md#when-versions-disagree) to keep your copy or merge edits into a draft for review. Other skills can still sync.
 - **Keep as draft or Approve here is refused because of your own draft.** Kiln never replaces an unapproved draft. Approve or discard your draft, then **Review…** again.
 - **Can't open here yet.** This machine can't verify or decrypt that version. Check trust and fingerprints, then choose **Check again**. A current recovery key can unlock earlier key history. If a version stays unreadable, try a trusted machine with the right keys. Keep any local copies.
 - **Older state served.** Kiln Cloud answered with something older than this machine already saw, so Kiln offers nothing for that skill. **Check again** later; if it stays, tell whoever runs the deployment.

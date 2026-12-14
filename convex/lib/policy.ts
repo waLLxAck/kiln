@@ -40,6 +40,7 @@ export const OPERATIONS = {
   'device.vouch': { capability: 'read', pause: null },
   'inventory.write': { capability: 'report', pause: 'uploads' },
   'inventory.read': { capability: 'read', pause: null },
+  /** Both release content and its distribution choices use release.read and release.write. */
   'release.write': { capability: 'publish', pause: 'uploads' },
   'release.resolve': { capability: 'publish', pause: null },
   'release.withdraw': { capability: 'delete', pause: null },

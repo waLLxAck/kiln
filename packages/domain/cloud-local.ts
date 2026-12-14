@@ -35,13 +35,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { hashSchema, idSchema, type Approval, type Item, type Receipt, type Revision, type Target } from '../protocol/schema';
-import { atomicWrite, digest, noLinks, now, readJson, withLock, writeJson } from '../storage/files';
+import { approvalSchema, hashSchema, idSchema, targetSchema, type Approval, type Item, type Receipt, type Revision, type Target } from '../protocol/schema';
+import { atomicWrite, contained, digest, noLinks, now, readJson, withLock, writeJson } from '../storage/files';
 import { flagOnlyChange } from './invocation';
 import { invariant, WorkbenchError } from './errors';
-import { isTextFile, skillName, validateContent } from './content';
+import { isTextFile, revisionHash, skillName, validateContent } from './content';
+import { hasMarkers, MAX_CONFLICT_CHARS } from '../cloud/conflict-merge';
 import { codeUnitOrder, fileProblems, invocationOf, privateMaterial, privateMaterialMessage, renderedDigest, reviewFiles, scanFindings, scrubForPortable, type Finding } from './portable';
 import { ensureLibraryIdentity, libraryIdentity, libraryRefSchema } from './library-identity';
 import { mergeInProgress } from '../git/run';
@@ -58,6 +60,13 @@ const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const stageIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const exportIdSchema = z.string().regex(/^[a-f0-9]{32}$/);
 const releaseIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const resolutionKey = z.strictObject({ libraryId: hashSchema, itemId: idSchema, revision: hashSchema });
+const resolutionRecord = resolutionKey.extend({ library: libraryRefSchema, base: hashSchema, parent: hashSchema, safeForTransfer: z.boolean() });
+const guidedReview = z.strictObject({ stageId: stageIdSchema, releaseId: z.string().regex(/^[a-f0-9]{32}$/) });
+const guidedBinding = z.strictObject({
+  library: libraryRefSchema, mapping: z.string().regex(/^[a-f0-9]{32}$/), receiptId: idSchema.nullable(),
+  approvalId: idSchema, rendered: hashSchema,
+});
 /** Staged incoming bundles kept at most this long, and at most this many. */
 const STAGE_TTL_MS = 30 * 24 * 60 * 60_000, STAGE_MAX = 100;
 /** Text shown per file in a diff; larger files show their sizes. */
@@ -79,12 +88,28 @@ const sha256 = (data: string | Buffer) => createHash('sha256').update(data).dige
 const pickAuthoring = (r: Revision) => ({ title: r.title, kind: r.kind, description: r.description, tags: r.tags, collection: r.collection, source: r.source, licence: r.licence, content: r.content, files: r.files, ...(r.agent ? { agent: r.agent } : {}) });
 /** A folder on this machine as shown here: under the home folder, `~/…`. Display only; it never leaves this machine. */
 const homeRelative = (folder: string) => {
-  const home = path.resolve(os.homedir());
+  const home = path.resolve(process.env.KILN_HOME ?? os.homedir());
   return folder === home ? '~' : folder.startsWith(home + path.sep) ? `~${path.sep}${path.relative(home, folder)}` : folder;
 };
 /** What a Sync here choice of a personal target is bound to: its root and location, as a digest kept on this machine only. */
 const placeMapping = (target: Target) => sha256(`kiln-cloud-place/1\n${path.resolve(target.root)}\n${skillLocation(target)}`).slice(0, 32);
 const receiptSummary = (r: Receipt) => ({ id: r.id, planId: r.planId, itemId: r.itemId, revision: r.revision, targetId: r.targetId, destination: r.destination, hash: r.hash, previousHash: r.previousHash, previousRevision: r.previousRevision, status: r.status, createdAt: r.createdAt });
+
+/** Batch approval never stands in for reviewing executable files or tool permissions. */
+function guidedRisk(value: Pick<Revision, 'content' | 'files'>, files = reviewFiles(value.content, value.files)) {
+  if (hasMarkers(value.content) || value.content.includes('\0')) return 'Review unresolved markers or invalid text individually.';
+  if (files.some(f => f.script || f.native || /(^|\/)scripts\/|\.(?:wasm|jar|vbs|psd1|tsx|jsx|zsh|ksh)$/i.test(f.path)))
+    return 'Review scripts and executable files individually.';
+  const header = value.content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  try {
+    const meta = header && parseYaml(header[1]);
+    if (!meta || ['allowed-tools', 'allowed_tools', 'hooks', 'permissions', 'tools', 'context', 'agent'].some(k => Object.hasOwn(meta, k)) ||
+      /(?:^|\s)!`/.test(value.content)) return 'Review tool permissions and commands individually.';
+    const policy = value.files['agents/openai.yaml'];
+    if (policy && parseYaml(Buffer.from(policy, 'base64').toString())?.dependencies) return 'Review the skill’s tool dependencies individually.';
+  } catch { return 'Review the skill frontmatter individually.'; }
+  return '';
+}
 
 export type FreezePreview = {
   itemId: string; revision: string; hashVersion: 1 | 2; title: string; description: string; name: string;
@@ -105,6 +130,7 @@ export type FreezePreview = {
    */
   received: { releaseId: string | null; from?: string } | null;
   rendered: string;
+  risk: string;
   blocked: Block[];
   ready: boolean;
   /** Binds `freeze` and `saveCleanedDraft` to exactly what was shown. */
@@ -254,7 +280,7 @@ export class CloudLocal {
       rendered: renderedDigest(revision.content, revision.files), blocked, ready: !blocked.length,
     };
     // The library identity is shown but not bound: an absent one is created by freezing and an existing one never changes.
-    return { ...view, library: libraryIdentity(this.wb.root).library, digest: digest(view) };
+    return { ...view, risk: guidedRisk(revision, files), library: libraryIdentity(this.wb.root).library, digest: digest(view) };
   }
 
   /**
@@ -262,8 +288,11 @@ export class CloudLocal {
    * but only returns authoring data. Its temporary validation ID can never become a release or enter the library.
    */
   freeze(input: unknown) {
-    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, expect: hashSchema, acknowledgeFindings: z.boolean().default(false), confirm: z.literal(true), guest: z.literal(true).optional() }).parse(input);
+    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, expect: hashSchema, acknowledgeFindings: z.boolean().default(false), confirm: z.literal(true), guest: z.literal(true).optional(), expectedLibrary: libraryRefSchema.optional() }).parse(input);
     const check = (view: FreezePreview) => {
+      if (data.expectedLibrary) invariant(view.library === data.expectedLibrary && view.current && !view.received && !view.risk &&
+        !this.merging() && !this.wb.getItem(data.itemId).conflictHeads?.length && !this.nameTaken(data.itemId, view.name),
+        'PREVIEW_STALE', 'The library or approval changed since the review.');
       invariant(view.digest === data.expect, 'PREVIEW_STALE', 'This skill or its approval changed since the preview. Preview it again.');
       invariant(view.ready, view.blocked[0]?.code ?? 'BLOCKED', view.blocked[0]?.message ?? 'This revision can’t be published.');
       invariant(!view.findings.length || data.acknowledgeFindings, 'FINDINGS_NOT_ACKNOWLEDGED', 'Review the likely secrets and personal paths found in this skill, and confirm you want to publish them.');
@@ -304,6 +333,85 @@ export class CloudLocal {
   }
 
   // -------------------------------------------------------------------------------------------------------------------------
+  // Conflict resolution. No settings object, session data, paths or attachments go to the window.
+
+  conflictProvider() {
+    const { agentProvider, codexModel, codexEffort } = this.wb.settings();
+    return { provider: agentProvider, model: agentProvider === 'codex' ? codexModel : '', effort: agentProvider === 'codex' ? codexEffort : '' };
+  }
+
+  private resolutionFile({ libraryId, itemId, revision }: z.infer<typeof resolutionKey>) {
+    return path.join(this.folder, 'resolutions', libraryId, itemId, revision + '.json');
+  }
+
+  /** Only an approved resolution of this exact account's release can advance its base. A legacy edit,
+   * another account, another draft, missing history or a damaged receipt supplies no such evidence. */
+  conflictBase(input: unknown, forTransfer = false): string | null {
+    const key = resolutionKey.parse(input);
+    try {
+      const file = this.resolutionFile(key);
+      noLinks(file);
+      const record = resolutionRecord.parse(readJson(file)), item = this.wb.getItem(key.itemId);
+      if ((forTransfer && !record.safeForTransfer) || record.libraryId !== key.libraryId || record.itemId !== key.itemId || record.revision !== key.revision ||
+          record.library !== libraryIdentity(this.wb.root).library || item.deletedAt || item.revision !== key.revision ||
+          this.wb.getRevision(item.id).parent !== record.parent || !this.approvalOf(item.id, key.revision)) return null;
+      return record.base;
+    } catch { return null; }
+  }
+
+  /** Only the main process can submit this after reviewing a verified bundle and an exact local revision.
+   * Keep the usual journal, external edit reconciliation and GitHub hold for an incoming revision. */
+  conflictDraft(input: unknown) {
+    const data = z.strictObject({
+      expectedLibrary: z.string(), expect: hashSchema, bundle: z.unknown(), releaseId: z.string().regex(/^[a-f0-9]{32}$/),
+      libraryId: hashSchema, current: z.boolean(),
+      mode: z.enum(['cloud', 'copy', 'merge']), metadata: z.enum(['local', 'cloud']),
+      content: z.string().min(1).max(MAX_CONFLICT_CHARS), title: z.string().min(1).max(160), confirm: z.literal(true),
+    }).parse(input);
+    const bundle = validateBundle(data.bundle), item = this.wb.getItem(bundle.item), local = this.wb.getRevision(item.id, data.expect);
+    invariant(local.kind === 'skill' && digest(local.files) === digest(bundle.authoring.files), 'FILES_CHANGED', 'Review the bundled files separately.');
+    const copy = data.mode === 'copy', itemId = copy ? randomUUID() : item.id;
+    const source = data.metadata === 'cloud' ? bundle.authoring : pickAuthoring(local);
+    const resolved = { ...source, kind: 'skill' as const, collection: item.collection, content: data.content, title: data.title };
+    const incoming = !copy && digest({ ...resolved, collection: bundle.authoring.collection }) === digest({ ...bundle.authoring, kind: 'skill' });
+    invariant(data.mode !== 'cloud' || incoming, 'BUNDLE_MISMATCH', 'The chosen version differs from Kiln Cloud.');
+    const value = incoming ? { ...bundle.authoring, kind: 'skill' as const } : resolved;
+    invariant(!hasMarkers(value.content) && !value.content.includes('\0') && !validateContent(value).length && !privateMaterial(value.content, value.files, value).length,
+      'INVALID_RESOLUTION', 'Check SKILL.md and remove all conflict markers before saving.');
+    const hash = incoming ? bundle.revision : revisionHash(value, 2);
+    const result = this.wb.adoptRevision({
+      itemId, expect: copy ? null : data.expect, hash, hashVersion: incoming ? bundle.hashVersion : 2, value,
+      summary: incoming ? RECEIVED_SUMMARY : copy ? 'Kept a separate skill from Kiln Cloud' : 'Resolved changes from Kiln Cloud',
+      author: incoming ? RECEIVED_AUTHOR : 'Local user',
+    }, () => {
+      const current = this.wb.getItem(item.id);
+      invariant(this.wb.canonical === data.expectedLibrary && libraryIdentity(this.wb.root).library === bundle.library &&
+        current.revision === data.expect && current.collection === item.collection && current.kind === 'skill' && !current.deletedAt &&
+        !current.conflictHeads?.length && !this.merging(), 'PREVIEW_STALE', 'This library changed. Compare again.');
+      invariant(!this.approvalOf(itemId, hash), 'ALREADY_APPROVED', 'That revision already has an approval. Review it in History.');
+      if (copy) {
+        const name = skillName(value as Revision);
+        const facts = factsCache(this.wb);
+        invariant(!this.wb.listItems().some(i => i.kind === 'skill' && facts.get(i).name === name),
+          'NAME_CONFLICT', 'The new skill name is already taken. Compare again.');
+      }
+    }, copy ? undefined : {
+      reviewedDraft: data.expect,
+      beforeSave: () => {
+        if (incoming) this.recordReceived(itemId, hash, { releaseId: data.releaseId });
+        else if (data.current) {
+          // A reviewed merge establishes ancestry for customizations. Guided publication must still
+          // enforce the same permissions and invocation checks as a direct descendant of the head.
+          const prior = invocationOf(bundle.authoring), next = invocationOf(value);
+          const safeForTransfer = !guidedRisk(bundle.authoring) && !guidedRisk(value) && prior.claude === next.claude && prior.codex === next.codex;
+          const record = { libraryId: data.libraryId, itemId, revision: hash, library: bundle.library, base: bundle.revision, parent: data.expect, safeForTransfer };
+          writeJson(this.resolutionFile(record), record);
+        }
+      },
+    });
+    return { itemId, revision: result.item.revision, created: result.created, changed: result.changed };
+  }
+
   // Receiving side: the private cache
 
   private get stageFolder() { return path.join(this.folder, 'incoming'); }
@@ -617,6 +725,10 @@ export class CloudLocal {
     const before: Record<string, string> = base ? { 'SKILL.md': Buffer.from(base.content).toString('base64'), ...base.files } : {};
     const text = (b64: string | undefined) => { if (b64 === undefined) return null; const t = Buffer.from(b64, 'base64').toString('utf8'); return t.length > DIFF_TEXT_LIMIT ? `${t.slice(0, DIFF_TEXT_LIMIT)}\n… truncated for display` : t; };
     const review = new Map(reviewFiles(bundle.authoring.content, bundle.authoring.files).map(f => [f.path, f]));
+    const invocation = { before: base ? invocationOf(base) : null, after: invocationOf(value) };
+    const risk = guidedRisk(value, [...review.values()]) || (base && guidedRisk(base)) ||
+      (invocation.before && (invocation.before.claude !== invocation.after.claude || invocation.before.codex !== invocation.after.codex)
+        ? 'Review the change to model invocation individually.' : '');
     const files: DiffFile[] = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort(codeUnitOrder).map(name => {
       const a = before[name], b = after[name], isText = name === 'SKILL.md' || isTextFile(name);
       const status: DiffFile['status'] = a === undefined ? 'added' : b === undefined ? 'removed' : a === b ? 'same' : 'changed';
@@ -632,7 +744,7 @@ export class CloudLocal {
       local: local ? { revision: local.revision, status: local.status, approved: approvedCurrent, hasRevision: this.hasRevision(local.id, bundle.revision), incomingApproved: Boolean(this.approvalOf(local.id, bundle.revision)), deleted: Boolean(local.deletedAt) } : null,
       state, blocked, ready: !blocked.length && state !== 'current',
       files, metadata,
-      invocation: { before: base ? invocationOf(base) : null, after: invocationOf(value) },
+      invocation, risk,
       findings: scanFindings(bundle.authoring.content, bundle.authoring.files, bundle.authoring),
       problems: (() => { try { return validateContent(value); } catch (error) { return [error instanceof Error ? error.message : String(error)]; } })(),
       nameConflicts: others.map(i => ({ itemId: i.id, title: i.title })),
@@ -647,14 +759,20 @@ export class CloudLocal {
    * work is lost. Installed copies stay on the revision they hold; nothing is approved or installed.
    */
   keepDraft(input: unknown) {
-    const data = z.strictObject({ stageId: stageIdSchema, expect: hashSchema, confirm: z.literal(true) }).parse(input);
+    const data = z.strictObject({ stageId: stageIdSchema, expect: hashSchema, guided: guidedReview.optional(), confirm: z.literal(true) }).parse(input);
     const staged = this.staged(data.stageId), view = this.incomingView(staged);
     invariant(view.digest === data.expect, 'PREVIEW_STALE', 'This skill changed here since the preview. Preview it again; nothing was replaced.');
     invariant(!view.blocked.length, view.blocked[0]?.code ?? 'BLOCKED', view.blocked[0]?.message ?? 'This skill can’t be received.');
     const bundle = staged.bundle, before = this.readHold(bundle.item, bundle.revision);
+    if (data.guided) {
+      invariant(data.guided.stageId === data.stageId && view.library.match === 'same' && view.ready &&
+        !view.risk && !view.findings.length && !view.problems.length && !view.nameConflicts.length,
+        'REVIEW_REQUIRED', 'Review this version individually.');
+      invariant(!this.revoked(bundle.item, bundle.revision), 'REVIEW_REQUIRED', 'The approval for this version was removed here.');
+    }
     // The hold is recorded first: from the moment the received revision is in the library, nothing publishes it to GitHub. A hold
     // that can't be recorded stops here, before the library changes.
-    this.recordReceived(bundle.item, bundle.revision, { releaseId: staged.releaseId });
+    this.recordReceived(bundle.item, bundle.revision, { releaseId: data.guided?.releaseId ?? staged.releaseId });
     let result: ReturnType<Workbench['adoptRevision']>;
     try {
       result = this.wb.adoptRevision({
@@ -663,6 +781,7 @@ export class CloudLocal {
       }, () => {
         invariant(!this.merging(), 'GIT_CONFLICT', 'A merge from GitHub is in progress. Finish it first.');
         const identity = libraryIdentity(this.wb.root);
+        if (data.guided) invariant(identity.library === bundle.library && !this.nameTaken(bundle.item, bundle.name), 'PREVIEW_STALE', 'This skill or library changed since the review.');
         invariant(view.local === null || !identity.library || identity.library === bundle.library, 'LIBRARY_MISMATCH', 'An item with this ID belongs to another library here.');
       });
     } catch (error) {
@@ -680,11 +799,18 @@ export class CloudLocal {
    * publishing it elsewhere stays a separate, explicit choice.
    */
   approve(input: unknown) {
-    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, reviewer: z.string().trim().min(1).max(200), scope: z.string().trim().min(1).max(200).default('Received from Kiln Cloud'), note: z.string().max(4000).default(''), evidence: z.array(idSchema).max(100).default([]), waivedChecks: z.string().max(2000).default(''), confirm: z.literal(true) }).parse(input);
+    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, reviewer: z.string().trim().min(1).max(200), scope: z.string().trim().min(1).max(200).default('Received from Kiln Cloud'), note: z.string().max(4000).default(''), evidence: z.array(idSchema).max(100).default([]), waivedChecks: z.string().max(2000).default(''), confirm: z.literal(true), guided: guidedReview.optional() }).parse(input);
     invariant(this.holdOrigin(data.itemId, data.revision).received, 'NOT_RECEIVED', 'Only a revision received from Kiln Cloud is approved here. Approve your own revisions as usual.');
+    if (data.guided) {
+      const view = this.incomingView(this.staged(data.guided.stageId)), hold = this.readHold(data.itemId, data.revision);
+      invariant(hold.state === 'valid' && hold.record.releaseId === data.guided.releaseId && view.state === 'current' &&
+        view.library.match === 'same' && view.item === data.itemId && view.revision === data.revision && !view.risk &&
+        !view.findings.length && !view.problems.length && !view.nameConflicts.length && !this.revoked(data.itemId, data.revision),
+        'PREVIEW_STALE', 'The verified version or its approval changed. Review it again.');
+    }
     // Recorded (again) before the approval exists: an approved received revision always has its hold record.
     this.recordReceived(data.itemId, data.revision);
-    const { confirm: _confirm, itemId, ...review } = data;
+    const { confirm: _confirm, guided: _guided, itemId, ...review } = data;
     const approval = this.wb.approve({ id: itemId, ...review });
     // When it was approved is bookkeeping (the hold is recorded already); failing to note it doesn't undo the approval.
     try { this.recordReceived(data.itemId, data.revision, { approvedAt: approval.createdAt }); } catch { /* Kept without the time. */ }
@@ -699,6 +825,146 @@ export class CloudLocal {
     invariant(target, 'TARGET_NOT_ENROLLED', 'This location is not set up on this machine.');
     invariant(target.scope === 'personal', 'TARGET_NOT_PERSONAL', 'Kiln Cloud installs into personal skill locations only.');
     return target;
+  }
+
+  private revoked(itemId: string, revision: string) {
+    return !this.approvalOf(itemId, revision) && this.wb.approvals(true).some(a =>
+      a.itemId === itemId && a.revision === revision && a.trust === 'local' && a.revokedAt);
+  }
+  private nameTaken(itemId: string, name: string) {
+    const facts = factsCache(this.wb);
+    return this.wb.listItems().some(i => {
+      if (i.id === itemId || i.kind !== 'skill') return false;
+      try { return facts.get(i).name === name; } catch { return false; }
+    });
+  }
+  private destination(target: Target, name: string) {
+    return contained(path.resolve(target.root, targetSkillsFolder(target)), name);
+  }
+  private guidedMapping(target: Target) {
+    const file = path.join(this.wb.local, 'targets', `${target.id}.json`);
+    noLinks(file);
+    const enrolled = targetSchema.parse(readJson(file)), mapping = placeMapping(target);
+    invariant(enrolled.id === target.id && enrolled.scope === 'personal' && placeMapping(enrolled) === mapping,
+      'TARGET_CHANGED', 'This location changed. Review it again.');
+    return mapping;
+  }
+  private guidedApproval(itemId: string, revision: string) {
+    const approval = this.approvalOf(itemId, revision);
+    if (!approval) return;
+    // An in-place revocation can precede the library watcher's cache invalidation.
+    const file = path.join(this.wb.canonical, 'approvals', `${approval.id}.json`);
+    noLinks(file);
+    invariant(digest(approvalSchema.parse(readJson(file))) === digest(approval),
+      'PREVIEW_STALE', 'This approval changed. Review the skill again.');
+    return approval;
+  }
+  private checkReceipt(receipt: Receipt) {
+    // An in-place edit to a receipt need not change its directory stamp. Never act on a cached owner alone.
+    const file = path.join(this.wb.local, 'receipts', `${idSchema.parse(receipt.id)}.json`);
+    noLinks(file);
+    const receiptDigest = digest(receipt);
+    invariant(digest(readJson(file)) === receiptDigest, 'STALE_RECEIPT', 'The installation record changed. Review this location again.');
+    if (receipt.status === 'applied') {
+      const revision = this.wb.getRevision(receipt.itemId, receipt.revision);
+      const approval = this.guidedApproval(receipt.itemId, receipt.revision);
+      invariant(revision.kind === 'skill' && approval && skillName(revision) === path.basename(receipt.destination) &&
+        renderedDigest(revision.content, revision.files) === receipt.hash, 'STALE_RECEIPT', 'Review this installation and its original approval.');
+      return { revision: receipt.revision, rendered: receipt.hash, approvalId: approval.id, receiptDigest };
+    }
+    return null;
+  }
+
+  /** Snapshot exact personal folders before an incoming item even exists in the library. No path
+   * comes from Cloud. The main process retains only the local mapping, file digest and receipt. */
+  guidedDestinations(input: unknown) {
+    const data = z.strictObject({
+      itemId: idSchema, name: z.string().regex(NAME).max(64), revision: hashSchema,
+      targetIds: z.array(idSchema).max(64), base: z.strictObject({ revision: hashSchema, libraryId: hashSchema }).optional(),
+    }).parse(input);
+    const item = this.tryItem(data.itemId);
+    invariant(!this.merging() && !item?.conflictHeads?.length, 'GIT_CONFLICT', 'Resolve the library conflict first.');
+    invariant(!item || (item.kind === 'skill' && !item.deletedAt), 'ITEM_CONFLICT', 'A different or deleted item has this ID.');
+    invariant(!this.nameTaken(data.itemId, data.name), 'NAME_CONFLICT', 'Another local skill uses this folder name.');
+    invariant(!this.revoked(data.itemId, data.revision), 'REVIEW_REQUIRED', 'The approval for this version was removed here.');
+    const current = item && this.wb.getRevision(item.id);
+    const approval = item && this.guidedApproval(item.id, item.revision);
+    if (current) {
+      invariant(approval, 'LOCAL_DRAFT_CONFLICT', 'A local draft needs review.');
+      invariant(skillName(current) === data.name, 'NAME_CONFLICT', 'Review the changed skill name first.');
+    }
+    // Publication over an existing head must be an edit of that exact base. A shared ID alone is insufficient.
+    const resolved = Boolean(data.base && this.conflictBase({
+      itemId: data.itemId, revision: data.revision, libraryId: data.base.libraryId,
+    }, true) === data.base.revision);
+    if (data.base && !resolved) {
+      let ancestor = current;
+      const seen = new Set<string>();
+      while (ancestor && ancestor.hash !== data.base.revision && ancestor.parent && !seen.has(ancestor.hash)) {
+        seen.add(ancestor.hash);
+        ancestor = this.wb.getRevision(data.itemId, ancestor.parent);
+      }
+      invariant(current && ancestor?.hash === data.base.revision && skillName(ancestor) === data.name &&
+        this.approvalOf(data.itemId, data.base.revision), 'REVISION_CONFLICT', 'Compare the Cloud and local versions first.');
+      const prior = invocationOf(ancestor), next = invocationOf(current);
+      invariant(!guidedRisk(ancestor) && prior.claude === next.claude && prior.codex === next.codex,
+        'INVOCATION_CHANGED', 'Review changes to scripts, permissions or model invocation individually.');
+    }
+    const latest = new Map(this.deployments.receipts().map(r => [r.destination, r]));
+    const copies = data.targetIds.map(targetId => {
+      const target = this.personalTarget(targetId), destination = this.destination(target, data.name);
+      const last = latest.get(destination), owned = last?.status === 'applied' ? last : null;
+      const installed = last ? this.checkReceipt(last) : null;
+      invariant(!fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink(), 'SYMLINK_REJECTED', 'A linked folder needs review.');
+      const files = readDestination(destination), expectedState = files === null ? null : digest(files);
+      invariant(last?.status !== 'partial' && (!owned || (owned.itemId === data.itemId && owned.targetId === targetId && owned.hash === expectedState)),
+        'TARGET_DRIFTED', 'This installation changed, disappeared or belongs to another skill.');
+      invariant(![...latest.values()].some(r => r.status === 'applied' && r.itemId === data.itemId && r.targetId === targetId && r.destination !== destination),
+        'TARGET_CHANGED', 'Review a renamed or moved skill before syncing.');
+      return {
+        targetId, mapping: this.guidedMapping(target), expectedState, receiptId: last?.id ?? null,
+        installed, reversed: last?.status === 'rolled_back' || last?.status === 'uninstalled' || Boolean(last?.planId.startsWith('rollback-')),
+      };
+    });
+    return {
+      library: libraryIdentity(this.wb.root).library, revision: current?.hash ?? null, approvalId: approval?.id ?? null,
+      rendered: current && renderedDigest(current.content, current.files), resolved, copies,
+    };
+  }
+
+  /** Final check inside the deployment lock. Re-derive the destination from a local target and
+   * the current approved revision, including for removal where the receipt itself holds a path. */
+  private checkGuided(binding: z.infer<typeof guidedBinding>, itemId: string, revision: string, target: Target, destination: string) {
+    const item = this.wb.getItem(itemId), value = this.wb.getRevision(itemId, revision), name = skillName(value);
+    const latest = this.deployments.receipts().filter(r => r.destination === destination).at(-1);
+    const installed = latest && this.checkReceipt(latest);
+    invariant(target.scope === 'personal' && this.guidedMapping(target) === binding.mapping &&
+      libraryIdentity(this.wb.root).library === binding.library && this.destination(target, name) === destination &&
+      item.revision === revision && !item.deletedAt && !item.conflictHeads?.length && !this.merging() &&
+      item.kind === 'skill' && !this.nameTaken(itemId, name) && this.guidedApproval(itemId, revision)?.id === binding.approvalId &&
+      renderedDigest(value.content, value.files) === binding.rendered && (latest?.id ?? null) === binding.receiptId &&
+      (!latest || latest.status !== 'applied' || (latest.itemId === itemId && latest.targetId === target.id)) &&
+      !fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink(),
+      'PREVIEW_STALE', 'The skill, approval, folder or installation record changed. Review it again.');
+    return installed;
+  }
+
+  guidedRemove(input: unknown) {
+    const data = z.strictObject({
+      itemId: idSchema, revision: hashSchema, targetId: idSchema, guided: guidedBinding, confirm: z.literal(true),
+      installed: z.strictObject({ revision: hashSchema, rendered: hashSchema, approvalId: idSchema, receiptDigest: hashSchema }),
+    }).parse(input);
+    const { receiptId } = data.guided;
+    invariant(receiptId, 'STALE_RECEIPT', 'Choose an unchanged installation made by Kiln.');
+    const removed = this.deployments.uninstall({ receiptId, expectState: data.installed.rendered, confirm: true }, (receipt, target) => {
+      // Check the current library approval independently of the approval for the exact bytes being removed.
+      const installed = this.checkGuided(data.guided, data.itemId, data.revision, target, receipt.destination);
+      invariant(receipt.itemId === data.itemId && receipt.targetId === data.targetId && receipt.status === 'applied' &&
+        !receipt.planId.startsWith('rollback-') && receipt.revision === data.installed.revision && receipt.hash === data.installed.rendered &&
+        installed?.approvalId === data.installed.approvalId && installed.receiptDigest === data.installed.receiptDigest,
+        'STALE_RECEIPT', 'This copy no longer matches its receipt.');
+    });
+    return { receiptId: removed.id, removed: removed.status === 'uninstalled' && readDestination(removed.destination) === null };
   }
   /**
    * A deployment plan for exactly this approved revision in this location, with what is there now. The plan is what
@@ -734,14 +1000,17 @@ export class CloudLocal {
    * the item, revision and target it showed the person as further expectations.
    */
   applyInstall(input: unknown) {
-    const data = z.strictObject({ planId: idSchema, expectState: hashSchema.nullable(), itemId: idSchema.optional(), revision: hashSchema.optional(), targetId: idSchema.optional(), confirm: z.literal(true) }).parse(input);
+    const data = z.strictObject({ planId: idSchema, expectState: hashSchema.nullable(), itemId: idSchema.optional(), revision: hashSchema.optional(), targetId: idSchema.optional(), guided: guidedBinding.optional(), confirm: z.literal(true) }).parse(input);
     const intent = this.intents.get(data.planId);
     invariant(intent, 'PLAN_NOT_FOUND', 'Preview the install again.');
     invariant((data.itemId ?? intent.itemId) === intent.itemId && (data.revision ?? intent.revision) === intent.revision && (data.targetId ?? intent.targetId) === intent.targetId, 'PLAN_TAMPERED', 'This install doesn’t match its preview. Nothing was written; preview it again.');
     // An installed folder holds at most 25 MiB, SKILL.md included (deployment/service.ts readDestination), while the library limits only
     // the attachments. Refused here, before the deployment stages anything it would then fail to read back.
     invariant(intent.totalBytes <= MAX_ATTACHMENT_BYTES, 'TARGET_TOO_LARGE', INSTALL_TOO_LARGE.slice('TARGET_TOO_LARGE: '.length));
-    const receipt = this.deployments.apply({ planId: data.planId, expectState: data.expectState, confirm: true }, { check: context => this.checkIntent(intent, context) });
+    const receipt = this.deployments.apply({ planId: data.planId, expectState: data.expectState, confirm: true }, { check: context => {
+      this.checkIntent(intent, context);
+      if (data.guided) this.checkGuided(data.guided, intent.itemId, intent.revision, context.target, intent.destination);
+    } });
     // Applying a plan again returns its first receipt without checking anything: it must be this preview's.
     invariant(receipt.itemId === intent.itemId && receipt.revision === intent.revision && receipt.targetId === intent.targetId && receipt.destination === intent.destination && receipt.hash === intent.proposedHash, 'PLAN_TAMPERED', 'This install doesn’t match its preview.');
     return { receipt: receiptSummary(receipt), check: this.verify({ receiptId: receipt.id }) };

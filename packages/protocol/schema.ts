@@ -60,12 +60,15 @@ export const trialSchema = z.object({
   note: z.string(), outputReference: z.string(), createdAt: z.string(), completedAt: z.string().nullable(),
   deletedAt: z.string().optional(),
 });
-export const targetSchema = z.object({
+export const standardTargetSchema = z.object({
   id: idSchema, name: z.string().trim().min(1).max(100), root: z.string().min(1),
   provider: z.enum(['codex', 'claude', 'copilot']), scope: z.enum(['project', 'personal']),
   skillFolder: z.literal('.codex/skills').optional(),
   profile: z.string().trim().min(1).max(80).default('Personal'), machine: z.literal('local'),
 });
+/** Only the local destination picker can enroll a direct skills directory. It has no agent or project mapping. */
+export const targetSchema = standardTargetSchema.extend({ skillFolder: z.enum(['.codex/skills', 'custom']).optional() })
+  .refine(t => t.skillFolder !== 'custom' || (t.scope === 'personal' && t.provider === 'codex'));
 export const observationSchema = z.object({
   schemaVersion: z.literal(1), eventId: z.string().min(1).max(200), itemId: idSchema.nullable(),
   revision: hashSchema.nullable(), kind: z.enum(['copied', 'opened', 'test_prepared', 'test_completed', 'skill_invocation_observed', 'instruction_load_observed', 'inferred_access']),
@@ -126,7 +129,7 @@ export type RunProviderId = 'codex' | 'claude';
 export type ProviderId = RunProviderId | 'copilot';
 export type Provider = { id: ProviderId; label: string; available: boolean; executable: string | null; version: string; authentication: 'owned by official client'; modes: ['manual']; skillsRoot: string; personalRoot: string; error?: string };
 /** One skill folder inside an enrolled environment. `external` folders exist but were not written by Kiln; `matches` says whether their bytes equal the current library revision. */
-export type Installation = { location?: 'agents' | 'claude' | 'codex' | 'copilot'; scope?: 'personal' | 'project'; itemId: string; targetId: string; provider: ProviderId; destination: string; state: 'installed' | 'external' | 'drifted'; linked: boolean; matches: boolean; receiptId: string | null; /** Set on an `installed` copy that is unchanged since Kiln wrote it but behind the approved revision, which Update would write. */ outdated?: true };
+export type Installation = { location?: 'agents' | 'claude' | 'codex' | 'copilot' | 'custom'; scope?: 'personal' | 'project'; itemId: string; targetId: string; provider: ProviderId; destination: string; state: 'installed' | 'external' | 'drifted'; linked: boolean; matches: boolean; receiptId: string | null; /** Set on an `installed` copy that is unchanged since Kiln wrote it but behind the approved revision, which Update would write. */ outdated?: true };
 /** Desired personal installs, stored in the library so another machine can reproduce them. */
 export type Installs = Record<string, (ProviderId | 'codex-native')[]>;
 /** Optional browser authentication for fetching YouTube captions; stored on this machine only. */

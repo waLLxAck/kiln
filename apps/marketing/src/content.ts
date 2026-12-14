@@ -10,6 +10,7 @@ export const releases = `${repository}/releases`;
 /** The install steps for every platform, in the README. */
 export const installGuide = `${repository}#download`;
 export const cloudGuide = `${repository}/blob/main/docs/GUIDE.md#kiln-cloud`;
+export const guidedSyncGuide = `${repository}/blob/main/docs/GUIDE.md#set-up-cloud-sync`;
 export const selfHostGuide = `${repository}/blob/main/docs/KILN_SELF_HOST.md`;
 
 // ---------- downloads ----------

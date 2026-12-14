@@ -1,3 +1,4 @@
+import { useSkillApproval } from './CloudSkillApproval';
 import { useState } from 'react';
 import { Save } from 'lucide-react';
 import type { Installation, Item } from '../../../packages/protocol/schema';
@@ -46,12 +47,13 @@ export function KeptDialog({ item, targetId, result, installations, onDone }: { 
   const others = installations ? installations.filter(c => c.itemId === item.id && c.targetId !== targetId && c.state === 'installed').length : 1;
   const label = others ? 'Approve & update installs' : 'Approve & install';
   const later = `${item.title}: kept the ${result.label} copy as a new draft (${shortHash(result.revision)}). Approve it when you are ready.`;
+  const approval = useSkillApproval(result.exact ? { id: item.id, kind: item.kind, revision: result.revision } : undefined, busy);
   const approve = async () => {
     setBusy(true); setError('');
     try {
-      await api('deploy.approveKept', { itemId: item.id, targetId, expect: result.revision });
+      const { note } = await approval.approve(() => api('deploy.approveKept', { itemId: item.id, targetId, expect: result.revision }));
       const lead = `${item.title}: approved revision ${shortHash(result.revision)}; the ${result.label} copy is now the installed version, left exactly as it was.`;
-      onDone(`${lead} ${updateMessage('', await api<UpdateResult>('skills.update', { itemId: item.id }), true)}`);
+      onDone(`${lead} ${updateMessage('', await api<UpdateResult>('skills.update', { itemId: item.id }), true)}${note}`);
     } catch (e) { setError(plain(e)); setBusy(false); }
   };
   return <Modal title="Changes kept as a draft" subtitle={item.title} onClose={() => onDone(later)}>
@@ -59,8 +61,9 @@ export function KeptDialog({ item, targetId, result, installations, onDone }: { 
     <p>The {result.label} copy is now a new draft revision of “{item.title}”, noted as <b>{result.summary}</b>. The folder was not changed.</p>
     {result.ignored.length > 0 && <p className="notice warning">Not kept, as when importing: {result.ignored.join(', ')}.{!result.exact && ' Because the folder holds files Kiln does not keep, it will still read as edited; reinstalling later replaces it.'}</p>}
     {result.exact && <p>{label} approves this draft and records this folder as installed without rewriting it{others ? ', then updates the other copies Kiln installed. Copies edited outside Kiln are left alone.' : '.'}</p>}
+    {approval.fields}
     <InlineError error={error} />
-    <div className="modal-actions"><button className="button" onClick={() => onDone(later)}>Not now</button>{result.exact && <button className="button primary" disabled={busy} onClick={() => void approve()}>{label}</button>}</div>
+    <div className="modal-actions"><button className="button" onClick={() => onDone(later)}>Not now</button>{result.exact && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void approve()}>{label}</button>}</div>
   </Modal>;
 }
 

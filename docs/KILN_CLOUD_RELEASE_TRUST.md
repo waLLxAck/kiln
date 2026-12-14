@@ -5,6 +5,10 @@ always refuse remote installs**, even after an operator configures the public ke
 [release pins](../packages/updates/release-pins.ts). Signing is opt-in and the signed workflow has read-only repository access.
 It creates workflow artifacts and never publishes a release.
 
+[Guided sync](KILN_CLOUD_SYNC.md#publication-and-delivery) can save assignments for an offline machine.
+The [desktop policy](../apps/desktop/guided-policy.ts) still requires confirmation on the destination for
+installs, updates and removals in the hosted pilot and on unsigned builds, regardless of automation preferences.
+
 The main process supplies [`remoteWriteTrust`](../apps/desktop/release-trust.ts) to the remote request controller.
 Only a successful result permits the controller to consider opening the worker's write gate. The release check grants no
 account, device or install permissions. Keep production requests disabled pending independent review and platform testing.
@@ -37,7 +41,7 @@ entry and exact guest CSP. They exclude local environment files and leave the ch
 
 Set `KILN_PUBLIC_BUILD=1` before building any public artifact. It omits checkout and release folder paths from desktop
 metadata and enforces the same host rules on runtime overrides. Set both `KILN_CLOUD_CONVEX_URL` and
-`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. The regular 0.26.1 desktop release includes the public addresses of the invitation-only development pilot.
+`KILN_CLOUD_ACCOUNT_URL` to include a deployment, or omit all Cloud URL settings for a build without a default server. The regular 0.27.0 desktop release includes the public addresses of the invitation-only development pilot.
 This grants no account access or remote install permission. Public URLs must be canonical HTTPS origins with DNS labels. Omit trailing dots, paths, credentials, trailing
 slashes, query strings, fragments and explicit default ports. Localhost and its subdomains, IP literals and single-label
 hosts are refused. The desktop and guest page infer the HTTP actions origin for standard `.convex.cloud` API hosts.

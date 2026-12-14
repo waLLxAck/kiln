@@ -188,7 +188,7 @@ async function exerciseSync(multiple: boolean) {
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 
     // The window used only CloudSync's fixed actions for Kiln Cloud, nothing reached a network, and nothing failed.
-    expect(methods.filter(m => /^cloud/i.test(m) && !m.startsWith('cloudSync.') && !['cloud.state', 'cloud.refresh', 'cloud.access', 'cloudRemote.view'].includes(m))).toEqual([]);
+    expect(methods.filter(m => /^cloud/i.test(m) && !m.startsWith('cloudSync.') && !['cloud.state', 'cloud.refresh', 'cloud.access', 'cloudRemote.view', 'cloudGuide.state'].includes(m))).toEqual([]);
     expect(await app.evaluate(() => (globalThis as { blockedRequests?: string[] }).blockedRequests ?? [])).toEqual([]);
     expect(errors).toEqual([]);
   } finally {

@@ -13,6 +13,7 @@ import { billingTables } from './billingTables';
 import { shareTables } from './lib/shareTables';
 import { lifecycleTables } from './lib/lifecycleTables';
 import { preferenceTables } from './lib/preferenceTables';
+import { distributionTables } from './lib/distributionTables';
 import { requestTables } from './lib/requestTables';
 
 const encrypted = v.object({ ciphertext: v.string(), keyGeneration: v.number(), updatedAt: v.number() });
@@ -30,6 +31,8 @@ export default defineSchema({
   ...lifecycleTables,
   /** Synced theme and distillation types: one signed, encrypted record per account and field (lib/preferenceTables.ts, preferences.ts). */
   ...preferenceTables,
+  /** Signed, encrypted guided sync choices per release library. */
+  ...distributionTables,
   /** Remote requests: target-issued grants, connection leases and relayed requests with signed results (lib/requestTables.ts, requests.ts). */
   ...requestTables,
   accounts: defineTable({
@@ -44,6 +47,8 @@ export default defineSchema({
     createdAt: v.number(),
     /** The first generation of the current library: set when the person started a new one (recovery.ts `reset`). Older generations can't be read. */
     libraryFrom: v.optional(v.number()),
+    /** Temporary reservation before the first guided release. Only the account-scoped digest leaves the desktop. */
+    guidedClaim: v.optional(v.object({ libraryId: v.string(), libraryFrom: v.number(), expiresAt: v.number() })),
   }).index('by_clerk', ['clerkToken']),
 
   /**

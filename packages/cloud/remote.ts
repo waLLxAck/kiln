@@ -1479,7 +1479,7 @@ ${input.install ? 'Your encrypted inventory will also include wanted locations, 
       ...base, status: ready ? 'ready' : 'waiting', reason: ready ? '' : 'Waiting for Kiln Cloud.', enabled: live.store.enabled, online: live.access.online(),
       receiver: { state: live.receiver.state, reason: live.receiver.state === 'blocked' ? live.receiver.reason : null },
       issued, held, incoming, recent: this.memory?.recent ?? [], batches,
-      targets: (this.catalogCache?.value.targets ?? []).map(t => ({ targetId: t.targetId, location: t.location as RequestLocation, name: targetLabel(t) })),
+      targets: (this.catalogCache?.value.targets ?? []).filter(t => (REQUEST_LOCATIONS as readonly string[]).includes(t.location)).map(t => ({ targetId: t.targetId, location: t.location as RequestLocation, name: targetLabel(t) })),
     };
   }
 }

@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { asToken, backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { add, digest, machine, until, type Machine } from './cloud-machines';
+import { add, admit, digest, machine, until, type Machine } from './cloud-machines';
 import { CloudSync, type SyncView } from '../packages/cloud/sync';
 import { ReleaseError, type ReleaseHttp } from '../packages/cloud/releases';
 import { Workbench } from '../packages/domain/workbench';
@@ -32,8 +32,7 @@ export type Desk = {
   close(): void;
 };
 /** A connected desktop with one personal Codex location (its home, Agents) and a library filled by `fill`, refreshed and ready. */
-export async function desk(fill: (wb: Workbench) => void, t = backend()): Promise<Desk> {
-  const cloud = new TestCloud(t);
+export async function desk(fill: (wb: Workbench) => void, t = backend(), cloud = new TestCloud(t), admitter?: Machine): Promise<Desk> {
   const root = fs.mkdtempSync(path.join(process.env.KILN_TEST_TMP ?? os.tmpdir(), 'kiln-places-'));
   const home = path.join(root, 'home'); fs.mkdirSync(home, { recursive: true });
   const library = path.join(root, 'library'), local = path.join(root, 'private', 'kiln');
@@ -60,7 +59,8 @@ export async function desk(fill: (wb: Workbench) => void, t = backend()): Promis
     cloud: { state: () => d.m.service.state(), ownerSession: () => d.m.service.ownerSession(), libraryAccess: () => d.m.service.libraryAccess() },
     folder: d.m.folder, library: () => d.wb.canonical, http,
   });
-  await add(cloud, t, d.m, 'Desk', 'user_ada');
+  await add(cloud, t, d.m, admitter ? 'Laptop' : 'Desk', 'user_ada');
+  if (admitter) await admit(cloud, admitter, d.m);
   await until(cloud, () => (d.m.service.state() as { ready?: boolean }).ready === true, 'the desk to be ready');
   await d.sync.refresh();
   return d;

@@ -1,3 +1,4 @@
+import { useSkillApproval } from './CloudSkillApproval';
 import { useContext, useEffect, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import type { Item, ProviderId } from '../../../packages/protocol/schema';
@@ -58,14 +59,15 @@ export function ProjectInstallDialog({ item, initial, onClose, onDone }: { item?
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
+  const approval = useSkillApproval(preview && !preview.approved && !preview.problem && preview.state !== 'installed' ? item : undefined, busy);
   const install = async () => {
     if (!preview || !item) return;
     // Named before the wait, so the message names the location that was installed into.
     const where = skill ? place.label : 'agent definitions';
     setBusy(true); setError('');
     try {
-      const result = await api<{ method: string; name: string; enrolled: boolean }>('projects.install', { itemId: item.id, root, location: skill ? location : undefined, replace, confirm: true, expect: { state: preview.state, current: preview.current } });
-      onDone(`${item.title}: ${done[result.method] ?? result.method} in ${result.name} (${where}). ${result.enrolled ? `${result.name} is now one of your projects. ` : ''}Start a new client session to use it.`);
+      const { value: result, note } = await approval.approve(() => api<{ method: string; name: string; enrolled: boolean }>('projects.install', { itemId: item.id, expectRevision: item.revision, root, location: skill ? location : undefined, replace, confirm: true, expect: { state: preview.state, current: preview.current } }));
+      onDone(`${item.title}: ${done[result.method] ?? result.method} in ${result.name} (${where}). ${result.enrolled ? `${result.name} is now one of your projects. ` : ''}Start a new client session to use it.${note}`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }
   };
   // Adding enrols the folder for that location, as the first install into it would; the project keeps the name it already has.
@@ -94,7 +96,8 @@ export function ProjectInstallDialog({ item, initial, onClose, onDone }: { item?
       <div className="plan-summary"><Badge status={stateBadge[preview.state]} /><code className="path-text">{preview.destination}</code></div>
       <p>{stateText[preview.state]}</p>
       {!preview.enrolled && <p className="small muted">Installing adds this folder to your projects as “{preview.name}”.</p>}
-      {!preview.approved && <p className="notice">{approvesOnInstall(github)}</p>}
+      {!preview.approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}
+      {approval.fields}
       {preview.problem && <InlineError error={preview.problem} />}
       {needsConfirm && <label className="check-row"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} /><span>Set the existing folder aside (kept under Kiln’s private data, not deleted) and install this revision in its place</span></label>}
     </div>}
@@ -104,7 +107,7 @@ export function ProjectInstallDialog({ item, initial, onClose, onDone }: { item?
     </div>}
     <InlineError error={error} />
     <div className="modal-actions"><span className="muted small">Project installs stay on this machine; other machines do not repeat them.</span><button className="button" onClick={onClose}>Cancel</button>
-      {item ? <button className="button primary" disabled={busy || !preview || Boolean(preview.problem) || preview.state === 'installed' || (needsConfirm && !replace)} onClick={() => void install()}>{busy ? 'Installing…' : action}</button>
+      {item ? <button className="button primary" disabled={busy || !approval.ready || !preview || Boolean(preview.problem) || preview.state === 'installed' || (needsConfirm && !replace)} onClick={() => void install()}>{busy ? 'Installing…' : action}</button>
         : <button className="button primary" disabled={busy || !project?.exists || added} onClick={() => void add()}>{added ? 'Already added' : 'Add project'}</button>}</div>
   </Modal>;
 }

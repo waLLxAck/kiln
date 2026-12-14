@@ -26,7 +26,7 @@ export const facets: { key: Facet; label: string; hint: string }[] = [
 ];
 
 export const statusLabel: Record<Item['status'], string> = { captured: 'draft', testing: 'testing', approved: 'approved', rejected: 'rejected', archived: 'archived' };
-export const locationLabel: Record<SkillLocation, string> = { agents: 'Shared Agents', claude: 'Claude', codex: 'Codex-specific', copilot: 'Copilot-specific' };
+export const locationLabel: Record<SkillLocation, string> = { agents: 'Shared Agents', claude: 'Claude', codex: 'Codex-specific', copilot: 'Copilot-specific', custom: 'Personal folder' };
 export const providerLabel: Record<ProviderId, string> = { codex: 'Codex-specific', claude: 'Claude-specific', copilot: 'Copilot-specific' };
 /** Item-level install states first, then the ones that describe a single copy. */
 export const stateLabel = { installed: 'installed', none: 'not installed', changed: 'changed outside Kiln', managed: 'managed by Kiln', external: 'external copy', linked: 'link or junction' } as const;

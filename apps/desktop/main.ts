@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,8 +31,11 @@ import { electronSecretBox } from '../../packages/cloud/vault';
 import { chooseRecoveryFile, confirmFreshStart, saveRecoveryFile } from './recovery-dialogs';
 import { reportTriggers } from '../../packages/fleet/triggers';
 import { inventoryRpc, paletteMayCall } from './call-policy';
+import { confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from './guided-policy';
 import { Sharing, SharingError, carriesShareLink, convexGuestApi } from './sharing';
-import { CloudSync, SyncError } from '../../packages/cloud/sync';
+import { CloudSync, SyncError, type SyncDeps } from '../../packages/cloud/sync';
+import { GuidedSync } from '../../packages/cloud/guided';
+import { CloudConflicts } from '../../packages/cloud/conflicts';
 import { CloudPreferences, PREFERENCE_TRIGGERS } from '../../packages/cloud/preferences';
 import { ReleaseError } from '../../packages/cloud/releases';
 import { CloudRemote } from '../../packages/cloud/remote';
@@ -58,6 +61,12 @@ let cloudAccess: AccessReader | undefined;
 let sharing: Sharing | undefined;
 /** Manual skill sync (packages/cloud/sync.ts): `cloudSync.*` only, from the main window, never through the worker. */
 let cloudSync: CloudSync | undefined;
+let guidedSync: GuidedSync | undefined;
+let cloudConflicts: CloudConflicts | undefined;
+let switchingLibrary = false;
+let suspended = false;
+const destinationChoices = new DestinationChoices();
+let syncNotice: Notification | undefined;
 /** Synced theme and distillation types (packages/cloud/preferences.ts): `cloudPrefs.*` only, from the main window. */
 let cloudPrefs: CloudPreferences | undefined;
 /** Remote requests (packages/cloud/remote.ts): `cloudRemote.*` only, from the main window, never through the worker. */
@@ -80,7 +89,26 @@ const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on('second-instance', () => { main?.show(); main?.focus(); });
 app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => { cloudAccess?.close(); cloudRemote?.close(); remoteWrites.close(); globalShortcut.unregisterAll(); backend?.close(); cloudSync?.close(); cloudPrefs?.close(); void cloud?.close(); });
+app.on('will-quit', () => {
+  remoteWrites.close(); cloudConflicts?.close(); guidedSync?.close(); cloudRemote?.close(); cloudAccess?.close();
+  globalShortcut.unregisterAll(); backend?.close(); cloudSync?.close(); cloudPrefs?.close(); void cloud?.close();
+});
+
+/** GuidedSync supplies only an aggregate count, never skill names, paths or file contents. */
+function notifySynced(message: string) {
+  if (!main || main.isDestroyed() || quitting || !Notification.isSupported()) return;
+  try {
+    syncNotice?.close();
+    const notice = syncNotice = new Notification({ title: 'Kiln Cloud', body: message });
+    notice.on('close', () => { if (syncNotice === notice) syncNotice = undefined; });
+    notice.on('click', () => {
+      if (main.isDestroyed() || syncNotice !== notice) return;
+      if (main.isMinimized()) main.restore();
+      main.show(); main.focus(); main.webContents.send('kiln:command', { name: 'navigate', id: 'machines' });
+    });
+    notice.show();
+  } catch { log('cloud.notification.failed'); }
+}
 
 /** Quick search: a list beside a preview with variable fields needs more room than a plain list. */
 const PALETTE = { width: 860, height: 560 };
@@ -119,7 +147,7 @@ async function registerShortcut(shortcut: string) {
     throw new WorkbenchError('SHORTCUT_UNAVAILABLE', 'This shortcut is invalid or already in use. Choose another in Settings.');
   }
 }
-async function pickDirectory() { const result = await dialog.showOpenDialog(main, { properties: ['openDirectory', 'createDirectory'] }); return result.canceled ? null : result.filePaths[0]; }
+async function pickDirectory(title?: string) { const result = await dialog.showOpenDialog(main, { title, properties: ['openDirectory', 'createDirectory'] }); return result.canceled ? null : result.filePaths[0]; }
 /** Newest installer in the update source (its top level or one folder down, matching `release/<version>/`) whose version is above the running app. Local files only; nothing is downloaded. */
 /** Where this build was made, recorded by scripts/build.mjs. Lets the installed app default to that repository's release folder. */
 function buildInfo(): { sourceRoot?: string; releaseDir?: string; commit?: string; builtAt?: string; cloud?: { convexUrl?: string; httpUrl?: string; accountUrl?: string } } {
@@ -214,7 +242,18 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
       const value = z.object({ event: z.enum(['renderer.stall', 'renderer.longTask', 'renderer.error', 'renderer.rejection', 'renderer.click']), durationMs: z.number().min(0).max(86400000).optional(), target: z.string().max(80).optional() }).parse(args);
       log(value.event, { durationMs: value.durationMs, target: value.target, window: sender === main ? 'main' : 'palette' }); return true;
     }
-    case 'desktop.chooseDirectory': return pickDirectory();
+    case 'desktop.chooseDirectory':
+      if ((args as { purpose?: unknown }).purpose === 'skillDestination') {
+        invariant(sender === main && !switchingLibrary, 'CLOUD_STATE', 'Choose a skills folder in the current library.');
+        return destinationChoices.choose(() => pickDirectory('Choose a personal skills folder for Kiln to manage'));
+      }
+      return pickDirectory();
+    case 'targets.checkDestination':
+      invariant(sender === main && !switchingLibrary, 'CLOUD_STATE', 'Choose a skills folder in the current library.');
+      return destinationChoices.check(args, checked => backend.call('rpc', method, checked));
+    case 'targets.prepareDestinations':
+      invariant(sender === main && !switchingLibrary, 'CLOUD_STATE', 'Choose skills folders in the current library.');
+      return backend.call('rpc', method, destinationChoices.prepare(args));
     case 'desktop.updateCheck': return checkUpdate(z.object({ force: z.boolean().default(false) }).parse(args ?? {}).force);
     case 'desktop.updateSource': {
       const library = canonical;
@@ -267,18 +306,21 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     }
     case 'desktop.attach': {
       const { root } = z.object({ root: z.string().min(1) }).parse(args); noLinks(root);
+      invariant(!switchingLibrary, 'LIBRARY_CHANGED', 'Wait for Kiln to finish opening the current library.');
+      switchingLibrary = true;
+      destinationChoices.clear();
       // Guest share links: consent, links being made and received skills belong to one library instance. Dropped before the switch
       // (nothing queued after this can reach the next library) and again after it (nothing that started meanwhile survives).
-      sharing?.libraryChanged(); cloudPrefs?.libraryChanging(); cloudRemote?.libraryChanging();
-      // Manual sync: work and consent for this library stop now, and whatever starts during the switch stops after it (libraryChanged).
-      cloudSync?.libraryChanging();
-      try { ({ local, canonical } = await backend.call('attach', root)); selectLibrary(root); }
-      finally { cloudRemote?.libraryChanged(); cloudPrefs?.libraryChanged(); }
-      sharing?.libraryChanged();
+      try {
+        cloud?.libraryChanging(); cloudRemote?.libraryChanging(); cloudConflicts?.libraryChanging(); guidedSync?.libraryChanging();
+        sharing?.libraryChanged(); cloudPrefs?.libraryChanging(); cloudSync?.libraryChanging();
+        ({ local, canonical } = await backend.call('attach', root)); selectLibrary(root);
+      } finally {
+        switchingLibrary = false;
+        sharing?.libraryChanged(); cloudRemote?.libraryChanged(); cloudPrefs?.libraryChanged();
+        cloud?.libraryChanged(); cloudSync?.libraryChanged(); guidedSync?.libraryChanged(); cloudConflicts?.libraryChanged();
+      }
       backend.onLibraryChanged?.();
-      // Sharing consent is for one library: whatever was on its way from the previous one stops, and Cloud re-checks the choice.
-      cloud?.libraryChanged();
-      cloudSync?.libraryChanged();
       return backend.call('snapshot');
     }
     case 'desktop.copy': {
@@ -432,6 +474,21 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     }
     default:
       // The worker's inventory route is for the Cloud service above, never for a window.
+      if (method.startsWith('cloudGuide.') || method.startsWith('cloudConflict.')) {
+        invariant(sender === main, 'INVALID_SENDER', 'Kiln Cloud sync is available in the main window.');
+        invariant(!switchingLibrary, 'LIBRARY_CHANGED', 'Wait for Kiln to finish opening the current library.');
+        if (method === 'cloudConflict.suggest') {
+          const owner = cloud?.ownerSession();
+          invariant(owner, 'NOT_CONNECTED', 'Connect this machine to Kiln Cloud first.');
+          const section = await confirmSuggestion(args, async message => (await dialog.showMessageBox(main, {
+            type: 'question', title: 'Ask your agent for a suggestion', message,
+            buttons: ['Cancel', 'Send this section'], defaultId: 0, cancelId: 0,
+          })).response === 1);
+          invariant(!switchingLibrary && owner.session === cloud?.ownerSession()?.session, 'PREVIEW_STALE', 'Compare the versions again.');
+          return cloudConflicts!.call(method, section);
+        }
+        return method.startsWith('cloudGuide.') ? guidedSync!.call(method, args) : cloudConflicts!.call(method, args);
+      }
       if (method.startsWith('cloudPrefs.')) {
         // Synced preferences answer the main window only; keys and records stay here.
         invariant(sender === main, 'INVALID_SENDER', 'Synced settings are available in the main window.');
@@ -471,7 +528,11 @@ if (singleInstance) void app.whenReady().then(async () => {
   // A restarted worker forgot every proposal: remote writes close until they are checked again.
   backend.onWorkerStarted = () => cloudRemote?.workerRestarted();
   backend.onWorkerStopped = () => cloudRemote?.workerStopped();
-  backend.onLibraryChanged = () => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('kiln:library-changed'); };
+  const localChanged = () => { cloud?.localChanged(); guidedSync?.localChanged(); };
+  backend.onLibraryChanged = () => {
+    localChanged();
+    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('kiln:library-changed');
+  };
   // The window opens while the worker opens the library. Its calls wait for this, apart from `backend.status`, which says what Kiln is doing.
   const openBackend = () => {
     const opened = backend.opened.then(() => backend.call<{ local: string; canonical: string }>('paths')).then(paths => { ({ local, canonical } = paths); });
@@ -487,6 +548,26 @@ if (singleInstance) void app.whenReady().then(async () => {
   const notifyCloud = () => { clearTimeout(cloudNotice); cloudNotice = setTimeout(() => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('kiln:cloud-changed'); }, 100); };
   const cloudFolder = path.join(privateRoot(), 'cloud');
   connection = new CloudConnection(cloudFolder, process.env, buildInfo().cloud, log);
+  const server = connection.view();
+  let trustedBuild = false, checkingBuild = false;
+  // Never open RemoteWriteController for sync. Unattended work also requires the current operator's permission.
+  const writeTrust = () => !quitting && !suspended && !switchingLibrary && !connection.changing && guidedWritesAllowed(
+    trustedBuild, !!server?.hostedPilot, cloudAccess?.entitlement() ?? 'unknown', cloudAccess?.currentAccess() ?? null);
+  let lastBinding = '';
+  const wakeGuide = () => {
+    const state = cloud?.state();
+    if (!state || quitting || switchingLibrary) return;
+    const binding = guideBinding(state, cloud?.ownerSession()?.session, cloud?.libraryAccess()?.keyGeneration(), cloudAccess?.entitlement(), writeTrust());
+    if (lastBinding === binding) return;
+    lastBinding = binding;
+    guidedSync?.cloudChanged(); cloudConflicts?.cloudChanged();
+    if (state.status === 'connected' && !server?.hostedPilot && !trustedBuild && !checkingBuild) {
+      checkingBuild = true;
+      void remoteWriteTrust().then(result => {
+        if (result.allowed) { trustedBuild = true; wakeGuide(); }
+      }).catch(() => log('cloud.sync.trustFailed')).finally(() => { checkingBuild = false; });
+    }
+  };
   cloud = new CloudService({
     config: connection.active, folder: cloudFolder, box: electronSecretBox(safeStorage),
     transport: convexTransport, openUrl: url => shell.openExternal(url),
@@ -517,7 +598,10 @@ if (singleInstance) void app.whenReady().then(async () => {
         // Revoke queued tickets first. A failed unsubscribe or local cleanup in one client must never
         // keep the next client's consent, worker writes or subscriptions alive.
         remoteWrites.close();
-        for (const stop of [() => cloudPrefs?.cloudChanged(), () => cloudRemote?.cloudChanged(),
+        lastBinding = ''; destinationChoices.clear();
+        for (const stop of [() => cloudConflicts?.cloudChanged(), () => guidedSync?.cloudChanged(),
+          () => cloudPrefs?.cloudChanged(), () => cloudRemote?.cloudChanged(),
+          () => { syncNotice?.close(); syncNotice = undefined; },
           () => sharing?.ownerChanged(), () => cloudSync?.cloudChanged(), () => cloudAccess?.connect(false)]) {
           try { stop(); } catch { log('cloud.exit.clientFailed'); }
         }
@@ -525,10 +609,9 @@ if (singleInstance) void app.whenReady().then(async () => {
         return;
       }
       cloudAccess?.connect(state?.status === 'connected' && state.online);
-      cloudSync?.cloudChanged(); cloudPrefs?.cloudChanged(); sharing?.ownerChanged(); cloudRemote?.cloudChanged(); notifyCloud();
+      cloudSync?.cloudChanged(); cloudPrefs?.cloudChanged(); sharing?.ownerChanged(); cloudRemote?.cloudChanged(); wakeGuide(); notifyCloud();
     },
   });
-  const server = connection.view();
   enrollment = new DesktopEnrollment(cloud, server?.hostedPilot && !server.custom
     ? (hint, signal) => confirmEnrollment(dialog, main, hint, signal) : undefined);
   cloudAccess = new AccessReader(() => cloud?.ownerSession() ?? null, Date.now, resume => {
@@ -537,13 +620,13 @@ if (singleInstance) void app.whenReady().then(async () => {
       cloudSync?.cloudChanged();
       if (cloudAccess?.canReport('presence')) cloud?.reportingResumed();
     }
-    notifyCloud();
+    wakeGuide(); notifyCloud();
   });
   // Worker calls made here, not by a window, that change what this machine would share (an install or undo of a sync batch, an
   // approval, a library joining): the Cloud service reads the inventory again, as after the window's own (call-policy.ts).
   const reportingRpc = inventoryRpc((method, args) => backend.call('rpc', method, args), () => cloud?.localChanged());
   // Manual sync: keys, sessions, bundles and the export path stay here; the renderer gets display data and consent tokens.
-  cloudSync = new CloudSync({
+  const syncDeps: SyncDeps = {
     rpc: reportingRpc, cloud: cloud!, folder: cloudFolder, library: () => canonical,
     entitlement: () => cloudAccess!.entitlement(),
     uploadsSince: () => cloudAccess!.currentAccess()?.uploadsSince ?? null,
@@ -551,8 +634,14 @@ if (singleInstance) void app.whenReady().then(async () => {
       const result = await dialog.showSaveDialog(main, { title: 'Export your Kiln Cloud skills', defaultPath: fileName, filters: [{ name: 'Kiln export', extensions: ['json'] }] });
       return result.canceled || !result.filePath ? null : result.filePath;
     },
-    log, onChange: () => notifyCloud(),
+    log, onChange: notifyCloud,
+  };
+  cloudSync = new CloudSync(syncDeps);
+  guidedSync = new GuidedSync({
+    ...syncDeps, sync: cloudSync, writeTrust, notify: notifySynced,
+    report: ids => cloud!.reportGuided(ids, ids?.length ? cloudSync!.libraryId() : null),
   });
+  cloudConflicts = new CloudConflicts({ ...syncDeps, sync: cloudSync, guide: guidedSync });
   // Remote requests: off until turned on here; each permission and each request confirmed in a native dialog. The gate opens only on
   // a build `remoteWriteTrust` accepts (a signed release with a verified update chain); there is no override.
   cloudRemote = new CloudRemote({
@@ -562,8 +651,8 @@ if (singleInstance) void app.whenReady().then(async () => {
     writeTrust: remoteWriteTrust, confirm: prompt => confirmRemote(dialog, main, prompt),
     log, onChange: () => notifyCloud(),
   });
-  powerMonitor.on('suspend', () => cloudRemote?.suspend());
-  powerMonitor.on('resume', () => cloudRemote?.resume());
+  powerMonitor.on('suspend', () => { suspended = true; cloudRemote?.suspend(); });
+  powerMonitor.on('resume', () => { suspended = false; cloudRemote?.resume(); localChanged(); });
   // Synced preferences: only the theme and distillation types, only once turned on here; applied values reach every window at once.
   cloudPrefs = new CloudPreferences({
     rpc: (method, args) => backend.call('rpc', method, args), cloud: cloud!, folder: cloudFolder, library: () => canonical,
@@ -614,25 +703,32 @@ if (singleInstance) void app.whenReady().then(async () => {
       operation = name;
       if (name !== 'desktop.telemetry') { log('request.started', { requestId, method: name }); await opening; }
       // Withdraw queued remote tickets before a personal target or its local install preference can change.
-      const choices = ['cloudSync.wanted', 'cloudSync.place', 'cloudSync.include', 'targets.enroll', 'targets.remove'].includes(name) ? cloudRemote : undefined;
+      const choices = ['cloudSync.wanted', 'cloudSync.place', 'cloudSync.include', 'targets.enroll', 'targets.prepareDestinations', 'targets.remove'].includes(name) ? cloudRemote : undefined;
       choices?.choicesChanging();
       let data;
       try { data = await desktopCall(name, args ?? {}, sender); }
       finally { choices?.choicesChanged(); }
       // Installs, removals and approvals change what this machine would share; the Cloud service re-reads it (debounced).
-      if (reportTriggers.has(name) || choices || name === 'cloudSync.wanted') cloud?.localChanged();
+      if (reportTriggers.has(name) || choices || ['items.update', 'cloudSync.adopt', 'cloudSync.approve', 'cloudSync.cleanDraft',
+        'cloudSync.keepDraft', 'cloudSync.rollback', 'cloudSync.syncApply', 'cloudConflict.save'].includes(name)) localChanged();
       // A synced value may have changed here; nothing is sent unless it is synced (packages/cloud/preferences.ts).
       if (PREFERENCE_TRIGGERS.has(name)) { cloudPrefs?.localChanged(); preferencesChanged(); }
       return { ok: true, data };
     } catch (error) {
       const code = error instanceof WorkbenchError || error instanceof CloudError || error instanceof SharingError || error instanceof SyncError || error instanceof ReleaseError ? String(error.code) : error instanceof z.ZodError ? 'INVALID_INPUT' : typeof (error as { code?: unknown })?.code === 'string' && /^[A-Z_]{2,40}$/.test((error as { code: string }).code) ? (error as { code: string }).code : 'OPERATION_FAILED';
       log('request.failed', { requestId, method: operation, code });
+      if ((operation.startsWith('cloudGuide.') || operation.startsWith('cloudConflict.')) && !(error instanceof SyncError)
+          && !(error instanceof WorkbenchError && ['LIBRARY_CHANGED', 'NOT_CONNECTED', 'AGENT_CANCELLED', 'PREVIEW_STALE'].includes(code))) {
+        const message = code === 'INVALID_INPUT' ? 'Check the selected skill and confirm your choice.' : 'Kiln could not finish this sync action. Refresh and try again.';
+        return { ok: false, error: { code, message } };
+      }
       return { ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } };
     } finally { if (operation && operation !== 'desktop.telemetry') log('request.finished', { requestId, method: operation, durationMs: Date.now() - started }); }
   });
   main = createWindow(false);
+  main.webContents.on('did-start-loading', () => destinationChoices.clear());
   // Skill folders may have been edited outside Kiln while it was in the background.
-  main.on('focus', () => cloud?.localChanged());
+  main.on('focus', localChanged);
   // macOS menu bar icons are monochrome templates that the system tints; Windows and Linux use the colour logo.
   const icon = process.platform === 'darwin' ? nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kilnTemplate.png')) : nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/kiln.png')).resize({ width: 20, height: 20 });
   if (process.platform === 'darwin') icon.setTemplateImage(true);

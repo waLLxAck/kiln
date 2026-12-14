@@ -416,9 +416,9 @@ export class ReleaseClient {
    * Publishes a sealed bundle. `prior` is the item's head as the person saw it when choosing to publish (`priorOf(head)`, or
    * `NO_PRIOR` for the first): if anything changed since (another publication, a withdrawal, a choice), this one is kept as a
    * candidate instead of replacing it. The bytes are reserved, sent part by part and published only once all of them are stored
-   * and checked. On failure the upload is abandoned.
+   * and checked. Failed uploads are abandoned while authorized, otherwise they expire on the server.
    */
-  async publish(prepared: PreparedRelease, input: { ciphertext: Uint8Array; revision: ReleaseRevision; prior: PriorState }): Promise<PublishResult> {
+  async publish(prepared: PreparedRelease, input: { ciphertext: Uint8Array; revision: ReleaseRevision; prior: PriorState }, guard?: () => void): Promise<PublishResult> {
     const device = this.options.device(), key = this.options.keys(prepared.keyGeneration);
     if (!key?.encrypt || prepared.keyGeneration !== this.options.keyGeneration()) throw new ReleaseError('NO_KEY', 'The library key changed since this release was sealed. Seal it again.');
     const revision = releaseRevisionSchema.parse(input.revision);
@@ -441,9 +441,11 @@ export class ReleaseClient {
     const wrapped = encryptPayload(key.key, contentKey, releaseAad('content-key', scope));
     const keySignature = signRelease(device.signing, 'release.key', keyStatement(manifest, prepared.keyGeneration, wrapped, device.deviceId));
 
+    guard?.();
     const { uploadId } = beginAnswer.parse(await this.mutate('releases:begin', { library: scope.library, itemKey: scope.itemKey, releaseId: scope.releaseId, keyGeneration: scope.keyGeneration, size: manifest.size, parts, digest: manifest.digest }));
     try {
-      for (const [index, chunk] of chunks.entries()) await this.transfer({ method: 'PUT', path: '/releases/part', query: { upload: uploadId, index: String(index) }, body: chunk });
+      for (const [index, chunk] of chunks.entries()) await this.transfer({ method: 'PUT', path: '/releases/part', query: { upload: uploadId, index: String(index) }, body: chunk }, guard);
+      guard?.();
       try {
         return publishAnswer.parse(await this.options.transport.mutation('releases:publish', { uploadId, manifest, signature, key: { wrapped, signature: keySignature } }));
       } catch (error) {
@@ -459,6 +461,8 @@ export class ReleaseClient {
         throw error;
       }
     } catch (error) {
+      // A cancelled guided transfer must leave cleanup to expiry if it has lost write access.
+      guard?.();
       await this.options.transport.mutation('releases:abandon', { uploadId }).catch(() => {});
       throw asReleaseError(error);
     }
@@ -738,10 +742,11 @@ export class ReleaseClient {
     try { return await this.options.transport.mutation(name, args); } catch (error) { throw asReleaseError(error); }
   }
   /** One part transfer, retried on network errors, 429 and 5xx with backoff. Kiln's refusals are thrown with their code. */
-  private async transfer(request: ReleaseHttpRequest): Promise<Response> {
+  private async transfer(request: ReleaseHttpRequest, guard?: () => void): Promise<Response> {
     const attempts = this.options.attempts ?? 4, base = this.options.retryMs ?? 500;
     for (let attempt = 1; ; attempt++) {
       let response: Response | null = null, failure: unknown = null;
+      guard?.();
       try { response = await this.options.http(request); } catch (error) { failure = error; }
       if (response?.ok) return response;
       const body = response ? await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null : null;

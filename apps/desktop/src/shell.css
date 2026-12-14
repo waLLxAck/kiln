@@ -125,3 +125,22 @@ body:has(.app-shell > .toast) .run-toast { bottom: 80px; }
 .load-error-text svg { flex-shrink: 0; color: var(--warn); }
 
 @media (max-width: 1100px) { .top-search span { display: none; } .top-search { flex: 0 0 auto; min-width: 0; } }
+
+/* Cloud stays within reach when the collections list scrolls. */
+.sidebar .cloud-quick { flex-shrink: 0; height: auto; padding-block: 7px; margin-top: 6px; font-weight: 600; }
+.cloud-quick small { display: block; margin-top: 2px; font-weight: 400; text-overflow: ellipsis; overflow: hidden; }
+.cloud-quick[data-attention=true] small, .cloud-quick-body h3 svg { color: var(--warn); }
+.cloud-quick[data-attention=true] .nav-count { background: var(--warn-bg); color: var(--warn); }
+.cloud-quick .cloud-quick-ok, .cloud-quick-body .cloud-quick-ok { color: var(--ok); }
+.cloud-quick-body { display: grid; gap: 16px; padding: 16px 0; font-size: 13px; color: var(--text); max-height: 58vh; overflow-y: auto; }
+.cloud-quick-body p, .cloud-quick-body h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; }
+.cloud-quick-body p, .cloud-quick-body summary { color: var(--text-2); }
+.cloud-quick-body summary { cursor: pointer; }
+.cloud-quick-body ul { margin: 6px 0 0; padding: 0; }
+.cloud-quick-body li { display: flex; align-items: center; gap: 10px; padding: 8px 1px; }
+.cloud-quick-body li + li { border-top: 1px solid var(--line); }
+.cloud-quick-body li svg { color: var(--muted); flex-shrink: 0; }
+.cloud-quick-body li div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.cloud-quick-body li small { display: block; color: var(--muted); font-size: 12px; }
+.cloud-quick-actions { flex-wrap: wrap; }
+.cloud-quick-actions > :first-child { margin-right: auto; }

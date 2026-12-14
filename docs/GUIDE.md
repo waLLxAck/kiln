@@ -62,7 +62,7 @@ What ships today:
 | Usage | See which skills your agents used on this machine (uses, trend, last use, projects), installed skills nobody uses, used skills that aren't in the library or approved (import them in one click), and tokens with an estimated cost by model, project, month and Kiln run, all read locally from Claude Code's and Codex's session logs. |
 | Features added in 0.22.0 | Keeping outside edits, a code editor, background GitHub sync, run notifications and a run queue, and keyboard navigation and undo. Always on. |
 
-Everything above is free. Kiln 0.26.1 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
+Everything above is free. Kiln 0.27.0 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
 
 ## Installing
 
@@ -70,7 +70,7 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.26.1 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.26.1). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.27.0 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.27.0). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
 **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
@@ -79,27 +79,27 @@ Before running a manual download, compare its SHA-256 checksum with the matching
 **Linux.** There are three files. The AppImage is one executable file:
 
 ```sh
-chmod +x Kiln-0.26.1-x86_64.AppImage
-./Kiln-0.26.1-x86_64.AppImage
+chmod +x Kiln-0.27.0-x86_64.AppImage
+./Kiln-0.27.0-x86_64.AppImage
 ```
 
 AppImages need FUSE 2. If it fails with `dlopen(): error loading libfuse.so.2`, install it (`sudo pacman -S fuse2` on Arch, `sudo apt install libfuse2` on Debian and older Ubuntu, `sudo apt install libfuse2t64` on Ubuntu 24.04 and later), or run it without FUSE:
 
 ```sh
-./Kiln-0.26.1-x86_64.AppImage --appimage-extract-and-run
+./Kiln-0.27.0-x86_64.AppImage --appimage-extract-and-run
 ```
 
 The tar.gz is the same app as a plain folder and needs no FUSE. Unpack it anywhere and run `kiln-workbench` inside:
 
 ```sh
-tar -xzf Kiln-0.26.1-x64.tar.gz
-./Kiln-0.26.1-x64/kiln-workbench
+tar -xzf Kiln-0.27.0-x64.tar.gz
+./Kiln-0.27.0-x64/kiln-workbench
 ```
 
 The Debian/Ubuntu package adds Kiln to the applications menu (the package is named `kiln-workbench`; remove it with `sudo apt remove kiln-workbench`):
 
 ```sh
-sudo apt install ./kiln_0.26.1_amd64.deb
+sudo apt install ./kiln_0.27.0_amd64.deb
 ```
 
 Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. The .deb installs an AppArmor profile meant to keep the sandbox on.
@@ -140,7 +140,7 @@ The main Codex default is **GPT‑6.1 Sol / xhigh**. CLI commit messages default
 
 The default quick-search shortcut is **Ctrl+Shift+Space** (**Cmd+Shift+Space** on macOS) and can be changed in Settings. Global shortcuts may not work under Wayland on Linux.
 
-See [what changed in 0.26.1](releases/0.26.1.md).
+See [what changed in 0.27.0](releases/0.27.0.md).
 
 ## Quick search
 
@@ -452,6 +452,8 @@ Dollar figures are **estimates** at API list prices, from a small table in `pack
 
 Pick several rows the way a file manager does: **Ctrl-click** toggles a row, **Shift-click** extends from the highlighted row, and **Ctrl+A** (or **Select all**) picks every row the query shows, including rows below the scroll. **Shift** with the arrows, Home, End or the Page keys picks from the keyboard. With two or more picked, a bar above the table shows how many and of which kinds, with **Move to collection…**, **Status ▾**, favourites, **Remove local copies…** and **Move to trash** (in Trash: **Restore from trash** and **Delete permanently…**). Changes to many items show their progress ("Moving 120 of 300 to Trash…", "Deleting 12 of 40…"), and one **Ctrl+Z** undoes the whole change. Esc or its × clears the selection; so does changing the query, stage, collection or section.
 
+With Kiln Cloud connected, you can [review scope and machine assignments](#check-status-and-manage-assignments) for several skills together. To change a saved Cloud assignment, review a new selection.
+
 Right-click a picked row for the same menu a single item has, applied to all of them. Single-key shortcuts in the menu work on the focused row, or on the selection, while the list has focus.
 
 Narrow the list first with the query bar: for example `state:installed provider:copilot` picks the items with a Copilot-specific copy.
@@ -627,7 +629,7 @@ Distilling a captioned YouTube video creates a collection of reusable entries wi
 
 ## Machines
 
-**Machines** shows what is installed where on this machine. With [Kiln Cloud](#kiln-cloud) connected, you can also compare reports from your other trusted machines. To set up another computer from GitHub, clone the library there and press **Install everything marked for this machine** in Settings (see [Set up a library](#set-up-a-library)).
+**Machines** shows what is installed where on this machine. After guided Cloud setup, it opens the [All machines dashboard](#check-status-and-manage-assignments). Choose **Local installs** for the folder view below. To set up another computer from GitHub, clone the library there and press **Install everything marked for this machine** in Settings (see [Set up a library](#set-up-a-library)).
 
 - **Matrix.** Rows are skills and agents with their approved revision (and a **newer draft** marker), and for a skill the model-invocation switch (see [Model invocation and session start](#model-invocation-and-session-start)); columns are this machine's locations, grouped Personal and Projects.
 - **Filters.** The chips above the matrix are its legend, each with how many cells are in that state: ✓ **Installed**, ⚠ **Changed outside Kiln**, ↑ **Outdated** (an older approved revision), ◉ **Not managed** (found, but Kiln didn't install it), dashed ↓ **Marked** (in the library's personal installs but not installed here yet; shown only when there are some), ○ **Not installed**, and hatched **Can't install** (approve first, or the location isn't read by the agent's client). Click a chip to show only the items with a cell in that state; chosen chips add up (installed *or* not managed), and the row's other cells fade so the matching ones stand out. A chip with nothing in it can't be chosen. **Model can invoke**, after them, shows only the skills a model may invoke on its own (the library's `is:model-invoked`). **All** clears the chips and **Needs attention** chooses Changed outside Kiln, Outdated and Not managed. Below them, **Filter by name** narrows the rows by title (Esc clears it), **All locations / Personal / Projects** shows or hides the column groups, and **All kinds / Skills / Agents** appears when the library has both. While anything is filtered, the toolbar says how many items are shown with **Clear filters** beside it. Machines remembers the filters until you change them.
@@ -639,9 +641,11 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 
 ## Kiln Cloud
 
-**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.26.1 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
+**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.27.0 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
 
 **The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). Email-restricted guest links are disabled and remote requests are paused. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
+
+**Choose how to sync.** The regular download includes [guided setup](#set-up-cloud-sync). Signing in alone uploads no skills. Choose **Later** to keep using [manual sync](#publish-approve-and-sync-here). The hosted pilot requires local confirmation on each machine for installs, updates and removals.
 
 ### Why use it
 
@@ -649,9 +653,11 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 | --- | --- | --- |
 | Free local library | No account | Export and restore a copy, then review it there |
 | Free GitHub workflow | Git, the GitHub CLI and your repository | Run `kiln sync` to pull the library and install approved skills |
-| Optional Kiln Cloud | Access to your own server or the hosted pilot, and trusted machines | Publish a selected skill, then review it and use **Sync here** on the other machine |
+| Optional Kiln Cloud | Access to your own server or the hosted pilot, and trusted machines | Share approved skills through your account library. Each machine chooses its own folders |
 
-A published Cloud version stays available while the original machine sleeps. Cloud doesn't back up the whole library. Drafts, trials, transcripts, machine credentials and local configuration stay out of Cloud sync. Check the text and attachments you publish or share for anything sensitive. Using Cloud alongside GitHub keeps their publication choices separate.
+A published Cloud version stays available while the original machine sleeps. Cloud doesn't back up the whole library. Drafts, trials, transcripts, machine credentials and local configuration stay out of Cloud sync. Check the text and attachments you publish or share for anything sensitive.
+
+**Using both Cloud and GitHub?** Cloud manages which trusted machines follow a skill. GitHub keeps a version-controlled copy under [its own publishing rules](#sync-with-github). Your own approvals still publish in a GitHub library, even with **Local only** selected for Cloud. To send an approval received from Cloud to GitHub, [confirm that exact revision separately](KILN_CLOUD_GITHUB_HOLD.md). If versions diverge, [compare the changes](#when-versions-disagree) before choosing what to keep.
 
 ### Link two machines
 
@@ -659,68 +665,121 @@ The regular download has the **hosted pilot** addresses built in. For **self-hos
 
 1. **Start on Desktop.** Choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running. For the hosted pilot, sign in with your invited Google account through Clerk in your system browser if prompted. For a saved server, check the addresses, name the machine and choose **Continue in browser**. Sign in with the account your operator added.
 2. **Confirm the account.** Signing in alone doesn’t add a machine.
-   - **Hosted pilot in 0.26.1.** The browser returns you to Kiln automatically on the same computer. Check the account in Kiln and choose **Add this machine** only if it’s yours. You can rename the machine later in **Machines**. If the browser can’t return, choose **Use a code instead** in Kiln to start a separate request.
+   - **Hosted pilot.** The browser returns you to Kiln automatically on the same computer. Check the account in Kiln and choose **Add this machine** only if it’s yours. You can rename the machine later in **Machines**. If the browser can’t return, choose **Use a code instead** in Kiln to start a separate request.
    - **Using a code.** Kiln 0.26.0 and self-managed servers use this step. Check the account in your browser and compare the fingerprint with the one in Kiln. If they match, enter Kiln’s eight-character code in the browser and choose **Approve**. If the code expires after ten minutes, start again.
-3. **Protect the first machine.** It creates the library key and is trusted immediately. Choose **Machines → Kiln Cloud → Recovery key…** and store the file offline, away from your computers. Enrollment shares public keys, connection times and an encrypted profile. It starts no reports, publishing, preference sync or remote permissions.
+3. **Protect the first machine.** It creates the library key and is trusted immediately. If guided setup opens, you can choose **Later**. Choose **Machines → Kiln Cloud → Recovery key…** and store the file offline, away from your computers. Enrollment shares public keys, connection times and an encrypted profile. It starts no reports, publishing, preference sync or remote permissions.
 4. **Add Laptop to the same account.** Repeat the first two steps on Laptop. It waits for trust. On Desktop, select **Trust…** and compare Laptop's fingerprint with Laptop's screen. On Laptop, use **Confirm…** to compare Desktop's fingerprint with Desktop's screen. Stop on any mismatch. Until confirmed, Laptop can't use the key to open your library. Use **Verify…** to check a machine trusted elsewhere.
-5. **Try one skill.** On Desktop, choose **Machines → Skills in Kiln Cloud → Publish…** for an approved test skill. On Laptop, **Join** the account library if prompted, **Review…** the files, **Approve here**, choose a personal location and preview **Sync here…**. Desktop can be offline after publishing.
+5. **Try one skill.** [Set up Cloud sync](#set-up-cloud-sync) on Desktop and send a [Core batch](#send-new-skills-and-follow-updates). Then join the same library on Laptop and review the install there. For manual sync, choose **Later** on both machines. On Desktop, [publish one skill](#publish-approve-and-sync-here). On Laptop, **Join** if prompted, **Review…** the files, **Approve here**, choose a personal location and preview **Sync here…**.
 
-A trusted machine can read account skills, shared reports and synced settings, trust another machine, publish or withdraw versions and create or revoke guest links, subject to access. It needs separate permission to ask another machine for anything. Waiting machines count against the machine limit. See [recovery](#lost-machines-keys-and-recovery) if none can grant trust.
+A trusted machine can read account skills, shared reports and synced settings, trust another machine, publish or withdraw versions and create or revoke guest links, subject to access. [Remote requests](#requests-between-machines) need separate permission. Waiting machines count against the machine limit. See [recovery](#lost-machines-keys-and-recovery) if none can grant trust.
+
+### Set up Cloud sync
+
+Setup opens automatically once a trusted machine is online with write access, including on an existing connection. Choose **Later** to defer setup. Resume in **Machines → Set up Cloud sync** without signing in again. Existing manual sharing can continue in the meantime.
+
+1. **Join if prompted.** Match the library code, skill count and sample titles. **Join library** permanently links this local library to that account library. Joining alone approves, installs and publishes nothing.
+2. **Review Core first.** Kiln preselects eligible approvals, even uninstalled skills, and recognizes previous publications. Core includes new trusted machines by default. Uncheck a shared skill to skip it here and keep existing copies. Kiln remembers that exception. Unchecked local skills and drafts stay out of Cloud. For **Installed without approval**, review and approve the skill in **Library** first.
+3. **Pick optional skills.** Under **Selected machines**, see which machines are assigned and choose any extras. These start unchecked unless already assigned here. For a new local skill, choose **Core** or **Selected machines**. **Add machines** lets you include other devices. Every trusted machine can see the skill and change assignments.
+4. **Choose folders.** Select **Continue**. Under **This machine**, choose at least one personal folder, even before installing a CLI. **Popular** lists **Claude Code**, **Codex-specific**, **Antigravity** and **OpenCode**. Use **More tools** or **Add custom location…** for others. Each selected folder gets a copy.
+5. **Review permissions.** Clear any preselected options you don’t want for updates, assigned installs, removals or notifications. **Review changes** saves new folder choices locally and may scan them, even if you finish later. Kiln creates missing preset folders on first install.
+6. **Check the actions and folders.** **Publish** encrypts and uploads the approved revision and bundled files. **Receive** uses the trusted account approval for that exact revision. Both can install in the listed folders. Matching copies stay in place. **Confirm and sync** applies eligible changes, sends encrypted assignments and enables automatic [encrypted status reports](#reports-each-machine-shares) for managed skills.
+
+Check **Cloud sync results** for skips and errors. Review blocked scripts, permission changes or private text individually in **Machines → Skills in Kiln Cloud**.
+
+### Check status and manage assignments
+
+- **Sidebar.** Click the **Kiln Cloud** status to see pending changes and offline machines. Check **Ready to sync** before choosing **Sync all machines**. Under **Needs attention**, use **Compare…** for conflicts or **Review…** for held changes. Unrelated skills can still sync.
+- **Library.** Filter by **All skills**, **Core**, **Selected machines** or **Local only**. Check each skill’s scope and sync status. Open its details to see machines, revisions and customizations. Look under **Only in Kiln Cloud** for skills you haven’t brought here.
+- **Bulk changes.** Select skills in Library, including any under **Only in Kiln Cloud**. **Make Core** keeps existing exclusions. **Assign to machines** replaces the selected skills’ assignments. **Make local only** stops sync and queued uploads here while keeping local files and published versions. Review affected machines and skipped skills, then choose **Confirm changes**.
+- **Machines → All machines.** After setup, each card shows when the machine was last seen and counts of assignments, pending changes and issues. Select a card to focus on that machine. Choose **Show all machines** to compare them again.
+- **Skill matrix.** Search by name or filter by **Issues**, **Pending** or **Exceptions**. Open a skill or cell to manage assignments, review a shared version or compare a conflict. **Pending sync** means a Core batch awaits dispatch. **Pending** can mean a [report](#reports-each-machine-shares) is missing. A saved assignment alone doesn’t confirm installation.
+- **Notifications.** In **Machines → Manage sync**, choose whether to receive notifications when changes are applied here. Click a notification to open **Machines**. For pending changes in the pilot, check the sidebar Cloud status.
+
+### Send new skills and follow updates
+
+When approving a new skill online, review the suggested **Core** scope, pick **Selected machines** or choose **Local only** to keep the revision out of Cloud. Drafts stay local.
+
+- **New Core skills** publish immediately when eligible. In **Machines**, open **Review batch** and choose **Sync all machines** once for the group. Until then, Laptop can select a pending skill during setup. **Assign** saves that choice and the guided install waits for the batch.
+- **Selected machines** assignments and updates to skills already following a shared version need no new batch. Offline machines check assignments when they reconnect. Sending a batch alone cannot confirm an install.
+- **On unsigned builds and in the hosted pilot**, confirm each install, update or removal locally, even with automation enabled. On Laptop, open **Machines → Review changes** or **Manage sync**, check the actions you want under **Waiting for your review**, then **Continue → Review changes → Confirm and sync**. Check **Last results** there.
+
+Automatic changes require a trusted signed build and local permission. Kiln only updates unchanged copies it manages. Edited or deleted copies wait for review.
+
+For one skill, open **Machines → Skills in Kiln Cloud**. The folder buttons under **On this machine** override the defaults for that skill, even if you clear every folder.
+
+Use the row menu’s **Manage machines…** to change assignments or check **Saved assignments on other machines**. **Pending · Waiting for a report** can mean the other machine needs local confirmation or uses a folder outside reporting. **Assigned · Reported copies match** covers only the copies that machine reported. Unchecking a machine here can schedule removal of its managed copies.
+
+### Customize or remove a shared skill
+
+When approving edits, choose **Update Core** or **Update shared version** to publish to the same machines. **Customize for this machine** keeps your edit here. Kiln records the original and customized revision identifiers in the encrypted assignments. When the shared version changes, [compare the edits](#when-versions-disagree), keep your customization or use **Manage machines… → Return to Core…** or **Return to shared version…**.
+
+In **Manage machines… → Remove…**, choose **Remove from this machine** to exclude just this machine, or **Remove from Core** to schedule removal for followers. Check the affected machines, choose **Review removal** and confirm. Kiln removes only unchanged copies it manages. Edited files need review, customizations stay and the library skill and history remain available.
 
 ### What the service can see
 
-Your machines encrypt names, platform and Kiln version, account skill files and titles, report contents and synced values. The service keeps encrypted copies, the library key sealed for trusted machines and an optional recovery copy sealed to your recovery key. Clerk handles sign-in. Kiln Cloud sees account IDs, a masked email, public keys, trust records, opaque identifiers, sizes, fingerprints of encrypted data, times, which settings changed and access status. It also sees request routing, permission types and outcomes. The two machines encrypt the private request and result details.
+Your machines encrypt names, platform and Kiln version, account skill files and titles, assignments, report contents and synced values. The service keeps encrypted copies, the library key sealed for trusted machines and an optional recovery copy sealed to your recovery key. Clerk handles sign-in. Kiln Cloud sees account IDs, a masked email, public keys, trust records, opaque identifiers, sizes, fingerprints of encrypted data, times, which settings changed and access status. It also sees request routing, permission types and outcomes. The two machines encrypt the private request and result details.
 
 [Guest links](#share-one-skill-with-a-link) use a separate key. A recipient can read that shared copy without becoming a trusted machine. See **What Kiln Cloud keeps** on the account site for retention and email delivery.
 
-### Reports: what each machine shows the others
+### Reports each machine shares
 
-A report tells your other machines which skill folders this machine has and in what state. It moves no files and installs nothing.
+A report tells your other machines which skill folders this machine has and in what state. It moves no files and installs nothing. Reports cover only the four standard personal locations (Agents, Claude, Codex and Copilot). Check Antigravity, OpenCode and other nonstandard folders directly on the destination.
+
+**Guided setup** replaces any manual report selection, including future sharing. Kiln automatically reports eligible copies of assigned, Cloud-managed skill IDs as they change. It omits Local only skills, unrelated folders with the same name and copies Kiln doesn’t manage. Use **Manage sync** to change the selection. **Managed skills · report pending** means the latest report hasn’t arrived yet.
+
+**Manual reporting** is optional until you confirm guided setup.
 
 - Choose **Share…** or **Kiln Cloud → Share this machine's skills…**. Pick personal locations (Agents, Claude, Codex, Copilot), then the skills to report. Choices follow each item through updates and renames. Two items sharing a folder name have separate checkboxes. One item in several folders has a single choice across the selected locations.
 - **Also share skills added to these locations later** includes new items. Excluded items stay excluded until you select them again. If the list changes while you choose, review it again. Older choices saved by name alone pause for fresh consent. Switching libraries pauses reporting and queues removal of the old report.
-- The encrypted report contains folder names, locations, copy state, file and approval fingerprints, a title when the current revision is approved, and item IDs where the library has a shared identity. Omitted items can make a report incomplete. The report omits their names and your exclusion list. The report contains no skill files, full paths, project folders or settings.
 - On builds eligible for remote installs, allowing installs can add approved revisions, wanted locations, ownership and local removals to the report your other trusted machines can read. With future sharing on, a wanted skill can appear before installation. A refresh uses the same [reporting choices](KILN_CLOUD_INVENTORY.md). Sharing a report by itself gives no request permission.
-- The status beside the Kiln Cloud menu says **Sharing … · 5 min ago** only once Kiln Cloud has what you chose; until then it says **not shared yet**, or **changes not shared yet** while the previous inventory is still there. Kiln shares again when those skills change.
+- **Sharing … · 5 min ago** means the latest choice reached Kiln Cloud. An earlier report can remain visible while changes wait.
 - **Stop sharing** removes this machine's report when Cloud can be reached, even after a restart. Published skill versions and guest links are separate.
-- **All machines** compares reports by shared library and item identity where possible. It flags matches by folder name alone. Look for **Matching**, **Outdated** (an older revision Kiln installed), **Edited** (changed since install, or a different copy), **Missing** or **Not shared**. Skills only other machines have are listed too, marked **Not in this library**. **Differences** shows only rows that differ.
-- Click a skill or cell, or press Enter, to see copy states, folder names, file fingerprints and the approved files' fingerprint. Equal file fingerprints don't identify a revision or prove that two skills with the same name are related. Check the report age and any omissions before drawing conclusions. A missing or unreadable report can't confirm an install.
+
+**Both kinds of report** contain folder names, location types, copy state, file and approval fingerprints, a title when the current revision is approved, and item identifiers for a shared library. They omit skill files, full paths, project folders, settings and exclusion lists.
+
+- **After guided setup**, [All machines](#check-status-and-manage-assignments) compares assignments with reported copies. **Synced** on another machine means the reported files match the shared version. The report includes the installed revision ID when Kiln can verify it against an approval and receipt. Check unreported folders directly on that machine.
+- **Before guided setup**, **All machines** compares reports by shared library and item identity where possible. It flags matches by folder name alone. Look for **Matching**, **Outdated** (an older revision Kiln installed), **Edited** (changed since install, or a different copy), **Missing** or **Not shared**. **Differences** shows only rows that differ. Click a skill or cell to see folder names and file fingerprints. Equal fingerprints alone can’t identify a revision or prove that two skills with the same name are related.
 
 ### Publish, approve and Sync here
 
-**Machines → Skills in Kiln Cloud** lists your account library beside this machine's library, including skills that are only in Kiln Cloud. The following choices are independent. You can publish and install without sharing a report.
+**Machines → Skills in Kiln Cloud** lists your account library beside this machine's library. You can still review individual skills here after guided setup. If the row shows **Manage…**, open its menu for **Publish to Kiln Cloud…** or **Review what’s in Kiln Cloud…**. Before guided setup, you can publish and install without sharing a report.
 
 | Step | What it means | What it changes |
 | --- | --- | --- |
-| **Report** (**Share…**, above) | This machine tells the others which skill folders it has and in what state | Nothing on any machine |
-| **Publish…** | Puts one revision approved on this machine into the account library, encrypted | The account library's current version. Nothing is installed anywhere |
-| **Wanted** | Select a personal location under **On this machine**. A solid chip means selected. Check the profile and folder if locations look alike. A changed mapping needs a fresh choice | What **Sync here** offers. Nothing installs by itself |
+| **Publish…** | Puts one revision approved on this machine into the account library, encrypted | The account version. Machines following it check updates separately |
+| **Wanted** | Select a personal location under **On this machine**. A solid chip means selected. Check the profile and folder if locations look alike. A changed mapping needs a fresh choice | What **Sync here** offers and which folders guided sync uses for this skill |
 | **Approve here** | After **Review…**, approves exactly that incoming revision in this machine's library, with the usual review rules (a reason, and passing tests or a stated waiver) | This library's approvals. It installs nothing, doesn't push to GitHub and doesn't publish back |
 | **Sync here…** | Installs the current Kiln Cloud version of each skill where it is wanted on this machine, once that version is approved here | Agent folders on this machine only, after a preview |
 
-- **Publish…** shows every file with its size, flags scripts and programs, likely secrets and personal paths, and how agents may start the skill. Something that looks private must be acknowledged first, or **Save a cleaned draft** makes a draft without it to review and approve. Only revisions approved on this machine can be published; one received from Kiln Cloud can't be sent back. **Publish future approvals** (in the dialog or the row's menu) publishes later approvals of that skill from this machine too, except ones with findings, which wait as **held** for you.
-- **Sync here…** first lists every install it would make (location, folder, new or replacing Kiln's older copy, files and size) and everything it leaves alone, with the reason: not approved here yet, only the title or description differs, withdrawn, no location chosen, **Edited outside Kiln**, **Not installed by Kiln**, a linked folder, **Deleted outside Kiln**, or already up to date. **Install** then works one skill at a time and reads each copy back to check it; one failure leaves the others alone. **Undo** puts a copy back while its files are still exactly what Kiln wrote.
+- **Publish…** shows every file with its size, flags scripts and programs, likely secrets and personal paths, and how agents may start the skill. Acknowledge findings or choose **Save a cleaned draft** to review and approve a cleaned copy. Kiln publishes local approvals and prevents sending a received revision back. The legacy **Publish future approvals** option queues later approvals of that skill, holding ones with findings for review. Confirming guided setup turns off these legacy options for the library.
+- **Sync here…** lists proposed installs and explains skips, including **Edited outside Kiln**, **Not installed by Kiln** or **Deleted outside Kiln**. **Install** works one skill at a time and reads each copy back to check it. One failure leaves the others alone. **Undo** puts a copy back while its files still match what Kiln wrote.
 - Sync here never overwrites a copy you changed. To replace an edited copy, use the skill's page on that machine (**Compare…**, **Keep these changes**, or install from there), where every overwrite asks first.
-- A library that has never used Kiln Cloud lists your account's libraries and offers **Join**. Joining links this library to the account library; it installs, approves and replaces nothing.
+- A library that has never used Kiln Cloud lists your account's libraries and offers **Join**. Joining links this library to the account library without installing, approving or replacing anything.
 - **Export…** saves the readable versions you select in one or more files. See [export and deletion](#subscription-export-and-deletion).
 - **Publish to GitHub…** (libraries on GitHub only) is how a revision received from Kiln Cloud and approved here reaches your repository. Confirm the exact revision. Changing the model invocation flag doesn't release a held approval. Your own approvals publish as before. See [GitHub publication consent](KILN_CLOUD_GITHUB_HOLD.md).
 
 ### When versions disagree
 
-Every row says how this machine's library and Kiln Cloud relate: **Up to date**, **Newer in Kiln Cloud** (another machine published something not approved here), **Newer here**, **Changed here and in Kiln Cloud**, **Title or description differs** (same files; installed copies don't change), **Only in Kiln Cloud**, **Only in this library**, **Withdrawn** or **Can't open here yet**. **Needs a look** filters to the rows that want a decision.
+In **Machines → Skills in Kiln Cloud**, choose **Needs a look** to find differences. If you edited an installed file outside Kiln, use **Compare… → Keep these changes** on the skill page to bring that edit into your library first.
 
-- **Two machines publish at once.** Nothing is lost: the later publication waits beside the current version. **Compare versions…** shows both with their machine and time; **Review…** either, **Make current** for the one you want and **Set aside** the other, which stays in **History…**.
+Use **Compare changes…** on a conflicting or customized skill. Kiln compares **This machine**, **Original** and **Kiln Cloud**. Without a verified original, review the whole text together.
+
+1. **Merge changes** combines independent edits to `SKILL.md`. For each overlapping section choose **Use local**, **Use Cloud**, **Use both** or **Edit manually**. Remove all Git conflict markers. If bundled files changed, inspect them in **History…**. The text editor can preserve unchanged attachments only.
+2. For an optional suggestion, choose **Resolve with AI** and confirm for that section. Your configured agent receives its original, local and Cloud text and whether the skill is customized. Kiln sends no attachments. Compare the suggestion and choose **Use suggestion for review** or **Discard suggestion**.
+3. Check the skill details and **Result compared with local**. Tick the review checkbox and choose **Save local draft**. Approve the skill separately in **Library** before use. **Keep local** preserves a customization or pauses incoming sync here for an ordinary skill. Resume with **Sync on this machine**.
+
+- **Two machines publish at once.** The later publication waits beside the current version. **Compare versions…** shows both with their machine and time. **Review…** either, **Make current** for the one you want and **Set aside** the other, which stays in **History…**. Saving a merged draft leaves that account decision open.
 - **Withdraw from Kiln Cloud** stops offering a version for new installs. Copies already installed stay, and the version stays stored and keeps counting toward your storage. Publishing again over a withdrawal needs **replace the withdrawal** ticked, so an old publication can't undo it by accident.
-- **Going back.** **History…** keeps the current version, waiting ones and the last three before; review an earlier one and keep it as a draft. All of them count toward your storage. Older versions are deleted as newer ones push them out of those three, and a single skill can't be deleted from Kiln Cloud yet.
-- **A draft of your own always wins.** While this machine has an unapproved draft of a skill, an incoming version can't replace it: the review says so and refuses both **Keep as draft** and **Approve here**. Approve or discard your draft, then review again.
-- If something changed between a preview and your click (another machine published, you switched libraries or signed out), Kiln refuses the action and shows the preview again. Publish, review and install previews last 15 minutes.
+- **Going back.** **History…** keeps the current version, waiting ones and the last three earlier versions. Review an earlier one and keep it as a draft. All count toward storage. Older versions expire as newer ones take their place. Individual skill deletion from Cloud is unavailable.
+- **A local draft blocks incoming sync.** Manual review also blocks **Keep as draft** and **Approve here** until you resolve the draft.
+- If another machine published, you switched libraries or you signed out, review the changes again. Guided sync previews last 10 minutes. Manual publish, review and install previews last 15 minutes.
 
 ### Receiving drafts
 
-Nothing from Kiln Cloud or from a share link is ever approved or installed for you.
+For manual review or a guest link, choose how to save the skill locally.
 
-- **Review…** downloads an incoming version, checks it and shows exactly what changes: every file added, removed or changed with a line diff, scripts flagged, how agents may start it, likely secrets, and other skills that install under the same name. **Keep as draft** takes it in as an unapproved draft of the same skill; **Approve here** keeps it and approves that exact revision. Neither installs anything.
-- A skill from a share link is saved with **Save as draft** as a new, unapproved skill in the collection **Shared with me**, unconnected to the sender's library (see [Share one skill with a link](#share-one-skill-with-a-link)).
+- **Review…** checks an incoming version and shows changed files, scripts, invocation, likely secrets and name conflicts. **Keep as draft** saves an unapproved draft of the same skill. **Approve here** keeps it and approves that exact revision. Neither installs anything.
+- For a [guest link](#share-one-skill-with-a-link), **Save as draft** creates an independent skill in **Shared with me**. It always needs local approval.
 
 ### Sync settings
 
@@ -777,7 +836,7 @@ In the hosted pilot, choose **Anyone with the link**. Send the expiring link pri
 
 - A signed-out desktop makes no background Cloud requests. Enrollment and explicitly opening a guest link contact the configured service. Waiting for trust gives no account library access.
 - Without a Cloud connection, edit, approve, install or roll back local work as usual. GitHub and agent services have their own connectivity requirements. **Offline** or **Can't connect to Kiln Cloud** means last-known reports may be stale. A cold start may show no Cloud data until reconnection.
-- Kiln retries eligible queued publications after rechecking the approval and access. A changed version, access restriction or upload pause can require fresh review. Sign-out discards waiting publications. **Stop sharing** works offline and queues removal of the previous report. **Stop syncing here** keeps a setting local. Turning remote requests off and signing out locally also work offline.
+- Kiln retries eligible queued publications after rechecking the approval and access. A changed version, access restriction or upload pause can require fresh review. Sign-out discards waiting publications. For manual reports, **Stop sharing** works offline and queues removal of the previous report. **Stop syncing here** keeps a setting local. Turning remote requests off and signing out locally also work offline.
 - Reviewing a Cloud release, **Sync here**, Cloud export, remote requests and creating, opening or revoking guest links require a connection. Previously saved drafts remain local.
 
 ## Product boundaries
@@ -790,7 +849,7 @@ In the hosted pilot, choose **Anyone with the link**. Send the expiring link pri
 - MCP servers are installed into client configs, never started or tested by Kiln. Which servers are installed is recorded on this machine only (receipts), not in the library, so another machine installs them from its own item pages. Secrets stay in each machine's environment.
 - Usage reads Claude Code's and Codex's session logs on this machine only; Copilot's aren't read, other machines' use isn't combined, and a Codex skill the agent chose itself is inferred from a SKILL.md read. Dollar figures are estimates from list prices, not billing.
 - Kiln has no SSH command runner or unattended remote installer. The hosted pilot keeps [requests between machines](#requests-between-machines) paused. A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
-- The 0.26.1 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
+- The 0.27.0 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
 
 See [implementation and verification](IMPLEMENTATION.md) for earlier checks of the local workflow.
 

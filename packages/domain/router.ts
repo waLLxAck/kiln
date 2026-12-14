@@ -127,7 +127,10 @@ export class Router {
         this.noteOrganised(method, args, value);
         this.organiseSoon();
       }
-      if (reportTriggers.has(method)) this.fleet.changed();
+      // Guided transfers notify the account inventory through inventoryRpc. They must not also
+      // enqueue a legacy Git machine report, even if that independent feature is enabled.
+      const guided = method.startsWith('cloudLocal.') && (args as { guided?: unknown } | null)?.guided;
+      if (reportTriggers.has(method) && !guided) this.fleet.changed();
       if (method === 'git.sync' || method === 'git.merge' || method === 'git.finishMerge' || method === 'sync.pull' || method === 'sync.push' || method === 'library.sync') this.fleet.afterPull();
     };
     // Calls that wait for the Git queue (pulls, merges, installing what is marked) are followed up once they have run.
@@ -312,6 +315,8 @@ export class Router {
       case 'mcp.rollback': return this.mcp.rollback(args);
       case 'mcp.receipts': return this.mcp.receipts(z.object({ itemId: idSchema.optional() }).parse(args).itemId);
       case 'targets.list': return this.wb.targets();
+      case 'targets.checkDestination': return this.wb.checkDestination(args, this.home.home, this.home.savedProjects());
+      case 'targets.prepareDestinations': return this.wb.prepareDestinations(args, this.home.home, this.home.savedProjects());
       case 'targets.remove': return this.wb.removeTarget(args);
       case 'items.reorder': return this.wb.reorderItems(args);
       case 'collections.save': return this.wb.saveCollections(args);
@@ -345,12 +350,17 @@ export class Router {
       case 'cloudLocal.previewFreeze': return this.cloudLocal.previewFreeze(args);
       case 'cloudLocal.freeze': return this.cloudLocal.freeze(args);
       case 'cloudLocal.saveCleanedDraft': return this.cloudLocal.saveCleanedDraft(args);
+      case 'cloudLocal.conflictProvider': return this.cloudLocal.conflictProvider();
+      case 'cloudLocal.conflictBase': return this.cloudLocal.conflictBase(args);
+      case 'cloudLocal.conflictDraft': return this.cloudLocal.conflictDraft(args);
       case 'cloudLocal.stage': return this.cloudLocal.stage(args);
       case 'cloudLocal.discard': return this.cloudLocal.discard(args);
       case 'cloudLocal.previewIncoming': return this.cloudLocal.previewIncoming(args);
       case 'cloudLocal.keepDraft': return this.cloudLocal.keepDraft(args);
       case 'cloudLocal.approve': return this.cloudLocal.approve(args);
       case 'cloudLocal.previewInstall': return this.cloudLocal.previewInstall(args);
+      case 'cloudLocal.guidedDestinations': return this.cloudLocal.guidedDestinations(args);
+      case 'cloudLocal.guidedRemove': return this.cloudLocal.guidedRemove(args);
       case 'cloudLocal.applyInstall': return this.cloudLocal.applyInstall(args);
       case 'cloudLocal.verify': return this.cloudLocal.verify(args);
       case 'cloudLocal.rollback': return this.cloudLocal.rollback(args);

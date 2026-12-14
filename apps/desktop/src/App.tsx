@@ -22,6 +22,14 @@ import { sharedTitleIds, titleCollisions } from './item-source';
 import { multiMachine } from './features';
 import { MachinesView } from './Machines';
 import { useCloud } from './Cloud';
+import { CloudOverview, useOverview } from './cloud-overview';
+import { CloudQuick } from './CloudQuick';
+import { GuidedSetup } from './GuidedSetup';
+import { CloudApprovalDialog, guideProblem, localApproval, offlineApproval, SkillCloud, type Approval } from './CloudSkillApproval';
+import { CloudOnlySkills } from './CloudSync';
+import { CloudBulk } from './CloudBulk';
+import { cloudOnlyRows, DistributionFilters, filterCloudRows, libraryGuide, matchesDistribution, type Distribution, type DistributionFilter } from './LibraryCloud';
+import './cloud-skill.css';
 import { UsageView } from './Usage';
 import { arrangeItems, defaultSort, groupItems, ItemBar, locationName, locationsFor, moveInOrder, nextSort, type Location } from './Library';
 import { BulkBar, LibraryTable } from './LibraryTable';
@@ -73,6 +81,8 @@ import { DistillTypesSettings } from './DistillTypes';
 import { useLibraryTheme } from './library-theme';
 import { CloudPreferences } from './CloudPreferences';
 
+const approvalLabels = { approve: 'Approve', 'approve-install': 'Approve & install', 'approve-update-installs': 'Approve & update installs' };
+type ApprovalAction = keyof typeof approvalLabels;
 type Dialog = { name: string; workspace?: string; trial?: Trial; itemId?: string; itemIds?: string[]; provider?: ProviderId; targetId?: string; collection?: string; location?: ProjectLocation; /** A GitHub repository link for `repo-scan`. */ url?: string } | null;
 const hidden = ['archived', 'rejected'];
 /** Whether an item shows under a collection filter: everything for none, the collection with its subfolders, or only unfiled items. */
@@ -122,8 +132,10 @@ export default function App() {
   const listScroll = useScrollMemory(`list:${viewKey}`, Boolean(snapshot) && listShown && !searching && (!searchText || searchIds !== null), `${snapshot?.items.length}:${searchIds?.join(',') ?? ''}:${listShown}`);
   /** Rows picked with Ctrl-click, Shift-click or Ctrl+A. `selected` stays the focused row; two or more picked rows make right-click act on all of them. */
   const [bulkIds, setBulkIds] = useState<string[]>([]); const bulkRef = useRef<string[]>([]); bulkRef.current = bulkIds;
+  const [distribution, setDistribution] = useState<DistributionFilter>('all');
+  const [cloudBulk, setCloudBulk] = useState<{ session: string; itemIds: string[]; action: Distribution }>();
   const [bulkReview, setBulkReview] = useState<string[] | null>(null);
-  useEffect(() => { setBulkIds(current => current.length ? [] : current); }, [query, tokens, collection, stage, section, snapshot?.root]);
+  useEffect(() => { setBulkIds(current => current.length ? [] : current); }, [query, tokens, collection, stage, section, distribution, snapshot?.root]);
   useEffect(() => { setBulkReview(null); }, [snapshot?.root]);
   const [dialog, setDialog] = useState<Dialog>(null); const [providers, setProviders] = useState<Provider[]>([]);
   const [providerError, setProviderError] = useState('');
@@ -334,7 +346,21 @@ export default function App() {
   }, []);
   /** Rail choices. Choosing the place you are already in brings the list back from an open item; elsewhere its view is restored as it was. */
   const navigate = (name: string) => { if (name === 'library' && section === 'library') { setStage(''); setOpen(false); } else { setSection(name); if (name === section) setOpen(false); } };
-  const cloud = useCloud();
+  const cloud = useCloud(snapshot?.root);
+  const session = cloud.state?.status === 'connected' && cloud.state.ready ? JSON.stringify([snapshot?.root, cloud.state.keyId, cloud.state.account]) : '';
+  const overview = useOverview(session, cloud.guide, cloud.load);
+  const online = Boolean(session && cloud.state?.status === 'connected' && cloud.state.online);
+  const guide = online ? libraryGuide(overview) : null;
+  const librarySession = guide ? JSON.stringify([session, guide.thisDeviceId]) : '';
+  const scope = guide && section === 'library' ? distribution : 'all';
+  useEffect(() => {
+    setCloudBulk(undefined);
+    setDistribution('all');
+    setBulkIds(ids => ids.length ? [] : ids);
+    setMenu(null);
+  }, [librarySession]);
+  const [approval, setApproval] = useState<{ target: ItemDetail; name: ApprovalAction; session: string }>();
+  useEffect(() => { if (!online || approval?.session !== session) setApproval(undefined); }, [session, online, approval]);
   const cloudConnect = !multiMachine && cloud.canSignIn ? {
     hosted: cloud.hosted, open: () => { navigate('machines'); cloud.connect(); },
   } : undefined;
@@ -345,9 +371,9 @@ export default function App() {
   /** Opens an item as a page over the list. */
   const openItem = (id: string) => { select(id); setOpen(true); };
   /** Everything made from a source, across collections: the whole library with only a `from:` token. */
-  const showMadeFrom = (sourceId: string) => { setStage(''); setQuery(''); setTokens([{ facet: 'from', value: sourceId }]); setOpen(false); };
+  const showMadeFrom = (sourceId: string) => { setDistribution('all'); setStage(''); setQuery(''); setTokens([{ facet: 'from', value: sourceId }]); setOpen(false); };
   /** Shows one item in an unfiltered view of `destination`, opened as a page unless `open` is false (a fresh capture stays in the list). */
-  const revealItem = (id: string, destination = 'library', open = true) => { if (destination === 'library') setStage(''); else { setSection(destination); setCollection(''); } setQuery(''); setTokens([]); select(id); setOpen(open); };
+  const revealItem = (id: string, destination = 'library', open = true) => { setDistribution('all'); if (destination === 'library') setStage(''); else { setSection(destination); setCollection(''); } setQuery(''); setTokens([]); select(id); setOpen(open); };
   useEffect(() => { const open = () => { const id = new URLSearchParams(location.hash.slice(1)).get('item'); if (id) { revealItem(id); history.replaceState(null, '', location.pathname + location.search); } }; open(); window.addEventListener('hashchange', open); return () => window.removeEventListener('hashchange', open); }, []);
   // Quick search (Palette.tsx) asks for these through desktop.command; main.ts has already shown this window.
   /** Quick search reads the library itself, so it can name an item this window has not loaded yet (made by the CLI, MCP or a sync); the page needs it in the snapshot. */
@@ -386,6 +412,35 @@ export default function App() {
     const complete = ['typical', 'boundary'].every(testCase => evidence.some(t => t.case === testCase && t.judgement === 'pass'));
     await api('approvals.approve', { id: target.item.id, revision: target.item.revision, reviewer: 'Local user', scope: 'Current revision', note: 'Approved by clicking Approve in Kiln.', evidence: evidence.map(t => t.id), waivedChecks: complete ? '' : 'Manual approval without requiring passing typical and boundary trials.' });
   };
+  const approveAndInstall = (name: ApprovalAction, target: ItemDetail, approve: Approval = localApproval) => {
+    const targetItem = target.item;
+    void perform(async () => {
+      if (name === 'approve-update-installs') {
+        const { value, note } = await approve(() => updateInstalls(targetItem, true));
+        await refresh(); setMessage(value + note);
+        return;
+      }
+      const isApproved = target.approvals.some(a => a.revision === targetItem.revision && a.trust === 'local');
+      const { value, note } = await approve(async () => {
+        if (!isApproved) await approveCurrent(target);
+        if (name === 'approve' && approve === localApproval) return snapshot?.repository.ready
+          ? 'Approved. Committing and pushing to GitHub in the background.'
+          : 'Approved on this machine. This library is local, so nothing is pushed.';
+        if (name === 'approve') return snapshot?.repository.ready
+          ? 'Approved. GitHub publishing follows this library’s settings.'
+          : 'Approved on this machine.';
+        const locations = providers.filter(p => targetItem.kind === 'agent' ? p.id === targetItem.agent?.provider : p.id !== 'copilot').map(p => ({ provider: p, target: snapshot && personalTarget(snapshot.targets, providers, p.id) })).filter(l => l.target) as { provider: Provider; target: NonNullable<ReturnType<typeof personalTarget>> }[];
+        const done: string[] = [], failed: string[] = [];
+        for (const { provider, target } of locations) {
+          try { await api('skills.install', { itemId: targetItem.id, expectRevision: targetItem.revision, targetId: target.id, confirm: true }); done.push(targetItem.kind === 'agent' ? provider.label : primarySkillLabel(provider.id)); }
+          catch (e) { failed.push(`${provider.label}: ${(e instanceof Error ? e.message : String(e)).replace(/^[A-Z_]+: /, '')}`); }
+        }
+        if (failed.length) setError(`${done.length ? `Installed for ${done.join(', ')}. ` : ''}Not installed for ${failed.join('; ')}`);
+        return done.length ? `${isApproved ? 'Installed' : 'Approved and installed'} for ${done.join(' and ')}. Start a new agent session to use it.` : 'No new copies installed.';
+      });
+      await refresh(); setMessage(value + note);
+    });
+  };
   const action = (name: string, trial?: Trial) => {
     if (name === 'delete-trial' && trial) {
       if (busy) return;
@@ -398,33 +453,17 @@ export default function App() {
       void perform(async () => { await api('approvals.unapprove', { id: detail.item.id, revision: detail.item.revision }); await refresh(); }, 'Approval removed');
       return;
     }
-    if (name === 'approve' && detail) {
+    if ((name === 'approve' || name === 'approve-install' || name === 'approve-update-installs') && detail) {
       if (busy) return;
-      void perform(async () => { await approveCurrent(detail); await refresh(); }, snapshot?.repository.ready ? 'Approved. Committing and pushing to GitHub in the background.' : 'Approved on this machine. This library is local, so nothing is pushed.');
+      const approved = detail.approvals.some(a => a.revision === detail.item.revision && a.trust === 'local');
+      if (!approved && detail.item.kind === 'skill' && session) {
+        if (online) setApproval({ target: detail, name, session });
+        else approveAndInstall(name, detail, offlineApproval(detail.item.id));
+      } else approveAndInstall(name, detail);
       return;
     }
-    if (name === 'approve-install' && detail) {
-      // Approve, then install into every configured skill location. In a library on GitHub, the push runs in the background meanwhile.
-      if (busy) return;
-      void perform(async () => {
-        const isApproved = detail.approvals.some(a => a.revision === detail.item.revision && a.trust === 'local');
-        if (!isApproved) await approveCurrent(detail);
-        const locations = providers.filter(p => detail.item.kind === 'agent' ? p.id === detail.item.agent?.provider : p.id !== 'copilot').map(p => ({ provider: p, target: snapshot && personalTarget(snapshot.targets, providers, p.id) })).filter(l => l.target) as { provider: Provider; target: NonNullable<ReturnType<typeof personalTarget>> }[];
-        const done: string[] = [], failed: string[] = [];
-        for (const { provider, target } of locations) {
-          try { await api('skills.install', { itemId: detail.item.id, targetId: target.id, confirm: true }); done.push(detail.item.kind === 'agent' ? provider.label : primarySkillLabel(provider.id)); }
-          catch (e) { failed.push(`${provider.label}: ${(e instanceof Error ? e.message : String(e)).replace(/^[A-Z_]+: /, '')}`); }
-        }
-        await refresh();
-        if (failed.length) throw new Error(`${done.length ? `Installed for ${done.join(', ')}. ` : ''}Not installed for ${failed.join('; ')}`);
-        setMessage(`${isApproved ? 'Installed' : 'Approved and installed'} for ${done.join(' and ')}. Start a new agent session to use it.`);
-      });
-      return;
-    }
-    if ((name === 'update-installs' || name === 'approve-update-installs') && detail) {
-      // The item header's Update installs (N) / Approve & update installs.
-      if (busy) return;
-      void perform(async () => { const note = await updateInstalls(detail.item, name === 'approve-update-installs'); await refresh(); setMessage(note); });
+    if (name === 'update-installs' && detail) {
+      if (!busy) void perform(async () => { const note = await updateInstalls(detail.item, false); await refresh(); setMessage(note); });
       return;
     }
     if (name === 'copy' && detail && variablesIn(detail.revision.content).length === 0) { void perform(async () => { await api('desktop.copy', { id: detail.item.id, revision: detail.item.revision }); await refresh(); }, 'Copied to clipboard'); return; }
@@ -461,7 +500,12 @@ export default function App() {
   const bySearch = (i: Item) => !searchText || !searchSet || searchSet.has(i.id);
   /** The view before search and tokens: its section, collection or stage. Suggestions count from here. */
   const base = useMemo(() => items.filter(i => (section === 'trash' ? Boolean(i.deletedAt) : !i.deletedAt) && (section === 'archive' ? isHidden(i) : section === 'trash' || !isHidden(i))
-    && inCollection(i, collection) && (section !== 'library' || inStage(i, stage, installations))), [items, section, collection, stage, installations]);
+    && inCollection(i, collection) && (section !== 'library' || inStage(i, stage, installations))
+    && matchesDistribution(scope, guide, overview.rows, i)), [items, section, collection, stage, installations, scope, guide, overview.rows]);
+  const cloudItems = useMemo(() => guide ? cloudOnlyRows(overview.rows, items) : [], [guide, overview.rows, items]);
+  const discover = section === 'library' && !stage && !collection;
+  const remoteRows = useMemo(() => discover && guide ? filterCloudRows(guide, cloudItems, scope, tokens, searchText) : [],
+    [discover, guide, cloudItems, scope, tokens, searchText]);
   const filterPool = useMemo(() => base.filter(bySearch), [base, searchText, searchSet]);
   // A search orders by relevance; another order picked during it lasts until the search is cleared, then the view's own order is back.
   const relevance = Boolean(searchText) && (searchSort ?? 'relevance') === 'relevance';
@@ -477,27 +521,47 @@ export default function App() {
   const sameTitle = useMemo(() => titleCollisions(items, providers[0]?.personalRoot, origins), [items, providers, origins]);
   // Duplicates (Consolidate.tsx): how many copies are in each row's group.
   const groupSize = useMemo(() => new Map((duplicates ?? []).flatMap(g => g.ids.map(id => [id, g.ids.length] as const))), [duplicates]);
-  const counts = useMemo(() => railCounts(items, isHidden, (i, s) => inStage(i, s, installations)), [items, installations]);
+  const counts = useMemo(() => {
+    const totals = railCounts(items, isHidden, (i, s) => inStage(i, s, installations));
+    totals.library += cloudItems.length;
+    return totals;
+  }, [items, installations, cloudItems.length]);
   if (!snapshot) return <div className="startup"><span className="brand-symbol"><KilnMark /></span><h1>Kiln</h1>{error ? <LoadError error={errorText(error)} onRetry={() => void perform(refresh)} /> : <Waiting since={startupSince} label="Opening workbench">Opening your workbench…</Waiting>}</div>;
   // A library lands here until it is a Kiln repository connected to GitHub, or the person chose to use it locally for now.
   if ((!snapshot.repository.ready && !snapshot.repository.local) || setupOpen) return <Setup cloudChecked={Boolean(cloud.state)} cloudConnect={cloudConnect} snapshot={snapshot} previous={previousLibrary.current} providers={providers} onSetLocation={updateLocation} onRefresh={refresh} onAttach={async root => { await api('desktop.attach', { root }); setSelected(''); await refresh(); setSetupOpen(true); }} onDone={async (review = false) => { await refresh(); setStage(''); setQuery(''); setTokens([]); setSelected(''); setOpen(false); setSetupOpen(false); if (review) setMessage('Use Select all, then choose a bulk action. You can narrow the list with filters first.'); }} />;
   // Each filter is a predicate, so the query bar can count what a token would show under all the others.
   const countFor = (withTokens: QueryToken[], text: string) => base.filter(i => (!text || bySearch(i)) && matchesQuery(i, installations, withTokens, duplicateSet, snapshot.invocation)).length;
   const bulkItems = shown.filter(item => bulkIds.includes(item.id));
-  /** Plain click opens the item. Ctrl-click toggles a row in the selection; Shift-click extends it from the focused row, like a file manager. */
-  const clickRow = (event: MouseEvent, item: Item) => {
-    const ids = shown.map(i => i.id);
-    if (event.shiftKey && ids.includes(selected)) { const [a, b] = [ids.indexOf(selected), ids.indexOf(item.id)]; setBulkIds(ids.slice(Math.min(a, b), Math.max(a, b) + 1)); return; }
-    if (event.ctrlKey || event.metaKey) {
-      const base = bulkItems.length > 1 ? bulkIds : ids.includes(selected) ? [selected] : [];
-      const next = base.includes(item.id) ? base.filter(id => id !== item.id) : [...base, item.id];
-      if (next.length <= 1) { setSelected(next[0] ?? ''); setBulkIds([]); } else { setBulkIds(next); if (!ids.includes(selected)) setSelected(item.id); }
+  const remoteIds = remoteRows.map(row => row.itemId);
+  const pickedRemote = remoteIds.filter(id => bulkIds.includes(id));
+  const many = bulkItems.length > 1 || pickedRemote.length > 0;
+  const shownIds = () => [...shown.map(i => i.id), ...remoteIds];
+  const togglePicked = (id: string, range: boolean, checkbox = false) => {
+    const ids = shownIds();
+    const anchor = many && !bulkIds.includes(selected) ? bulkIds.find(i => ids.includes(i)) : selected;
+    if (range && anchor && ids.includes(anchor)) {
+      const a = ids.indexOf(anchor), b = ids.indexOf(id);
+      setBulkIds(ids.slice(Math.min(a, b), Math.max(a, b) + 1));
       return;
     }
-    if (bulkItems.length > 1) { select(item.id); return; }
+    const current = many ? bulkIds.filter(i => ids.includes(i)) : !checkbox && ids.includes(selected) ? [selected] : [];
+    const next = current.includes(id) ? current.filter(i => i !== id) : [...current, id];
+    // Only a local item can be the open item or go into view memory.
+    if (next.length <= 1 && !remoteIds.includes(next[0])) select(next[0] ?? '');
+    else { setBulkIds(next); if (!next.includes(selected)) setSelected(next.find(i => !remoteIds.includes(i)) ?? ''); }
+  };
+  /** Ctrl-click toggles a row. Shift-click extends from the focused local row, or the first Cloud-only pick. */
+  const clickRow = (event: MouseEvent, item: Item) => {
+    if (event.ctrlKey || event.metaKey || (event.shiftKey && (many || shown.some(i => i.id === selected)))) {
+      togglePicked(item.id, event.shiftKey); return;
+    }
+    if (many) { select(item.id); return; }
     openItem(item.id);
   };
-  const selectAll = () => { if (shown.length > 1) { setBulkIds(shown.map(i => i.id)); if (!shown.some(i => i.id === selected)) setSelected(shown[0].id); } };
+  const selectAll = () => {
+    const ids = shownIds();
+    if (ids.length > 1) { setBulkIds(ids); if (!shown.some(i => i.id === selected)) setSelected(shown[0]?.id ?? ''); }
+  };
   const sourceTitle = (id: string) => snapshot.items.find(i => i.id === id)?.title;
   const stageName = stages.find(s => s.id === stage)?.label;
   const sectionName = (collection === UNFILED ? 'Unfiled' : collection.replaceAll('/', ' / ')) || (section === 'library' && stageName) || sectionLabel[section] || 'Library';
@@ -513,13 +577,33 @@ export default function App() {
   };
   const reorderSelected = (direction: number) => { const ids = moveInOrder(matching, selected, direction, pinSources); if (ids) void perform(async () => { await api('items.reorder', { ids }); await refresh(); }); };
   /** Right-click on a picked row acts on the whole selection; on any other row it focuses that row first, as a file manager would. */
-  const openMenu = (event: MouseEvent, item: Item) => { event.preventDefault(); const many = bulkItems.length > 1 && bulkIds.includes(item.id); if (!many) select(item.id); setMenu({ ...menuPoint(event), items: many ? bulkItems : [item] }); };
+  const openMenu = (event: MouseEvent, item: Item) => { event.preventDefault(); const picked = many && bulkIds.includes(item.id); if (!picked) select(item.id); setMenu({ ...menuPoint(event), items: picked ? bulkItems : [item] }); };
   const statusKeys: Record<string, string> = { captured: '1', testing: '2', approved: '3', rejected: '4', archived: 'A' };
   const capital = (word: string) => word[0].toUpperCase() + word.slice(1);
   const hasCopies = (item: Item) => ['skill', 'agent'].includes(item.kind) && installations.some(i => i.itemId === item.id);
-  const menuEntries = (items: Item[]): MenuEntry[] => items.length === 1 ? singleEntries(items[0]) : bulkEntries(items);
+  const menuEntries = (items: Item[]): MenuEntry[] => items.length === 1 && !pickedRemote.length ? singleEntries(items[0]) : bulkEntries(items);
+  const distributionEntries = (items: Item[]): MenuEntry[] => {
+    if (!guide || !overview.view || section !== 'library') return [];
+    const itemIds = [...items.filter(i => i.kind === 'skill' && !i.deletedAt).map(i => i.id), ...pickedRemote];
+    if (!itemIds.length) return [];
+    const problem = guideProblem(guide, overview.view) || (guide.readOnly ? 'Kiln Cloud is read-only.' : '');
+    const action = (label: string, action: Distribution): MenuEntry => ({
+      label, disabled: Boolean(problem) || guide.busy, hint: problem || `Review changes to ${itemIds.length} selected skill${itemIds.length === 1 ? '' : 's'}`,
+      onSelect: () => setCloudBulk({ session: librarySession, itemIds, action }),
+    });
+    return [{ heading: 'Skill distribution' }, action('Make Core', 'core'), action('Assign to machines', 'selected'), action('Make local only', 'local')];
+  };
   /** The same menu as for one item, with the actions that make sense for many. Each action runs over every picked item, then the selection clears. */
   const bulkEntries = (items: Item[]): MenuEntry[] => {
+    const distribution = distributionEntries(items);
+    // A Cloud-only skill has no local item to move, archive or delete.
+    if (pickedRemote.length) {
+      if (items.length) distribution.push('separator', { label: 'Select local items', onSelect: () => {
+        if (items.length === 1) select(items[0].id);
+        else setBulkIds(items.map(i => i.id));
+      } });
+      return distribution;
+    }
     // One undoable action over them all, in small batches with progress (UndoStack.tsx).
     const each = (patch: (item: Item) => Record<string, unknown> | null) => () => void undoStack.apply(items, patch).then(() => setBulkIds([]));
     const label = `${items.length} items`, allFavourite = items.every(i => i.favourite), trashed = items.some(i => i.deletedAt);
@@ -532,6 +616,7 @@ export default function App() {
     entries.push('separator', { label: 'Move to collection…', icon: <FolderInput />, shortcut: 'M', hint: 'File them in another collection or none. Approvals and installed copies stay.', onSelect: () => setDialog({ name: 'move-items', itemIds: items.map(i => i.id) }) }, 'separator');
     if (trashed) entries.push({ label: 'Restore from trash', icon: <RotateCcw />, shortcut: 'R', onSelect: each(() => ({ deleted: false })) }, { label: 'Delete permanently…', icon: <Trash2 />, danger: true, shortcut: 'D', onSelect: () => setDialog({ name: 'purge-many', itemIds: items.map(i => i.id) }) });
     else entries.push({ label: 'Move to trash', icon: <Trash2 />, danger: true, shortcut: 'D', hint: 'Recoverable from Trash. Installed copies are untouched.', onSelect: each(() => ({ deleted: true })) });
+    if (distribution.length) entries.push('separator', ...distribution);
     return entries;
   };
   /** One entry per skill folder the item can go into, checked where a copy is. Used by the right-click menu and the row's Install ▾. */
@@ -591,16 +676,17 @@ export default function App() {
   keys.current = { itemOpen: itemView, step };
   const filtering = Boolean(searchText) || tokens.length > 0;
   const rescue = !matching.length && filtering ? narrowest(tokens, searchText, countFor) : null;
-  const clearQuery = () => { setQuery(''); setTokens([]); };
+  const clearQuery = () => { setQuery(''); setTokens([]); setDistribution('all'); };
   const emptyState = <div className="list-empty"><Search size={22} />
     {filtering ? <><p>{`Nothing matches ${tokens.length + (searchText ? 1 : 0) > 1 ? `all ${tokens.length + (searchText ? 1 : 0)} filters` : 'this filter'}${collection || stage ? ` in ${sectionName}` : ''}.`}</p>
       {rescue && rescue.count > 0 && <p className="muted small">The narrowest is <span className="q-inline">{rescue.token ? `${rescue.token.facet}: ${tokenLabel(rescue.token, sourceTitle)}` : `“${searchText}”`}</span>. Without it you would see {rescue.count} item{rescue.count === 1 ? '' : 's'}.</p>}
       <div className="wrap-actions center">{rescue && rescue.count > 0 && <button className="button" onClick={() => rescue.token ? setTokens(tokens.filter(t => !sameToken(t, rescue.token!))) : setQuery('')}>Remove it</button>}<button className="text-button" onClick={clearQuery}>Clear search and filters <X size={13} /></button></div></>
+      : scope !== 'all' ? <><p>No skills match this distribution filter{stage || collection ? ` in ${sectionName}` : ''}.</p><button className="text-button" onClick={() => setDistribution('all')}>Show all skills</button></>
       : <><p>{section === 'trash' ? 'The trash is empty.' : section === 'archive' ? 'Nothing archived or rejected.' : stage ? `Nothing in ${stageName} right now.` : collection ? 'Nothing in this collection yet.' : 'Nothing here yet.'}</p>{section === 'library' && <button className="text-button" onClick={() => startCapture()}>Capture your first item <Plus size={13} /></button>}</>}
-    {!live.length && section === 'library' && <div className="welcome-import"><h2>Already have skills?</h2><p>Choose your skill and agent locations in Settings. Existing and new entries appear here automatically as drafts for you to review and approve.</p><div className="wrap-actions"><button className="button" onClick={() => navigate('settings')}><Settings size={15} />Choose skill &amp; agent locations</button><button className="button" onClick={() => setDialog({ name: 'import-repo' })}><Upload size={15} />Import from a skills repository…</button><button className="button" onClick={() => setDialog({ name: 'repos-browse' })}><Github size={15} />Browse skill repositories…</button></div></div>}
+    {!live.length && scope === 'all' && section === 'library' && <div className="welcome-import"><h2>Already have skills?</h2><p>Choose your skill and agent locations in Settings. Existing and new entries appear here automatically as drafts for you to review and approve.</p><div className="wrap-actions"><button className="button" onClick={() => navigate('settings')}><Settings size={15} />Choose skill &amp; agent locations</button><button className="button" onClick={() => setDialog({ name: 'import-repo' })}><Upload size={15} />Import from a skills repository…</button><button className="button" onClick={() => setDialog({ name: 'repos-browse' })}><Github size={15} />Browse skill repositories…</button></div></div>}
   </div>;
   /** What a single-key shortcut does on a focused row: the matching entry of its menu, or of the selection's. */
-  const rowShortcut = (event: globalThis.KeyboardEvent, id: string) => { const target = bulkItems.length > 1 ? bulkItems : shown.filter(i => i.id === id); const hit = target.length > 0 && !menu ? shortcutEntry(menuEntries(target), event) : null; return hit ? () => { if (id !== selected && bulkItems.length < 2) select(id); hit.onSelect?.(); } : null; };
+  const rowShortcut = (event: globalThis.KeyboardEvent, id: string) => { const target = many ? bulkItems : shown.filter(i => i.id === id); const hit = target.length > 0 && !menu ? shortcutEntry(menuEntries(target), event) : null; return hit ? () => { if (id !== selected && bulkItems.length < 2) select(id); hit.onSelect?.(); } : null; };
   /** Shift with the list keys: `ids` picked, `anchor` the open row they extend from. */
   const pickRange = (ids: string[], anchor: string) => { setSelected(anchor); setBulkIds(ids); };
   // Duplicates (Consolidate.tsx): how many other copies a row has, a short name for a copy, and the two actions' undo.
@@ -620,21 +706,28 @@ export default function App() {
     await refresh();
     undoStack.recordRun(`“${item.title}” is no longer flagged as a duplicate`, async () => { for (const other of others) await api('items.distinct', { ids: [item.id, other.id], distinct: false }); return 'Undone: flagged as a duplicate again'; });
   });
+  const total = matching.length + remoteRows.length;
+  const refreshLibrary = async () => { await Promise.all([refresh(), online && overview.refresh()]); };
   const libraryPage = <section className="library-page">
-    <div className="list-heading"><h2>{sectionName} <span>{matching.length}</span></h2><span className="inline">{matching.length > 1 && <button className="button" onClick={selectAll}>Select all</button>}{section === 'trash' && matching.length > 0 && <button className="button danger-text" onClick={() => setDialog({ name: 'empty-trash' })}><Trash2 size={14} />Empty trash</button>}<button className="icon-button" aria-label="Refresh library" onClick={() => void perform(refresh)}><RefreshCw size={17} /></button></span></div>
+    <div className="list-heading"><h2>{sectionName} <span>{total}</span></h2>
+      {section === 'library' && guide && <DistributionFilters value={scope} onChange={setDistribution} />}
+      <span className="inline">{total > 1 && <button className="button" onClick={selectAll}>Select all</button>}{section === 'trash' && matching.length > 0 && <button className="button danger-text" onClick={() => setDialog({ name: 'empty-trash' })}><Trash2 size={14} />Empty trash</button>}<button className="icon-button" aria-label="Refresh library" onClick={() => void perform(refreshLibrary)}><RefreshCw size={17} /></button></span>
+    </div>
     <QueryBar tokens={tokens} onTokens={setTokens} query={query} onQuery={setQuery} pool={filterPool} installations={installations} sources={snapshot.items.filter(i => i.kind === 'source')} duplicates={duplicateSet} invocation={snapshot.invocation} saved={savedViews}
       onRestore={view => { setTokens(view.tokens); setQuery(view.query); if (view.group !== undefined) setGroup(view.group); if (searchFor(view.query)) { if (view.sort !== undefined) setSearchSort(view.sort); } else { if (view.sort !== undefined && view.sort !== 'relevance') setSort(view.sort); setSearchSort(null); } }}
       sort={order} onSort={searchText ? setSearchSort : setSort} relevance={searchText ? { active: relevance, onPick: () => setSearchSort('relevance') } : undefined} searching={searching} close={Boolean(searchText) && closeMatches}
-      group={group} onGroup={setGroup} canReorder={!relevance && bulkItems.length < 2 && order.key === 'order' && group === 'none'} reorder={reorderSelected} reorderDisabled={[!moveInOrder(matching, selected, -1, pinSources), !moveInOrder(matching, selected, 1, pinSources)]}
-      onLeave={() => { if (!shown.length) return; if (!shown.some(i => i.id === selected)) select(shown[0].id); requestAnimationFrame(() => document.querySelector<HTMLElement>('.item-card.selected')?.focus()); }} />
-    {bulkItems.length > 1 && <BulkBar items={bulkItems} entries={bulkEntries(bulkItems)} busy={busy} onClear={() => setBulkIds([])} />}
+      group={group} onGroup={setGroup} canReorder={!relevance && !many && order.key === 'order' && group === 'none'} reorder={reorderSelected} reorderDisabled={[!moveInOrder(matching, selected, -1, pinSources), !moveInOrder(matching, selected, 1, pinSources)]}
+      onLeave={() => { if (!shown.length) { document.querySelector<HTMLElement>('.cloud-only-title')?.focus(); return; } if (!shown.some(i => i.id === selected)) select(shown[0].id); requestAnimationFrame(() => document.querySelector<HTMLElement>('.item-card.selected')?.focus()); }} />
+    {many && <BulkBar items={bulkItems} cloudCount={pickedRemote.length} entries={bulkEntries(bulkItems)} busy={busy} onClear={() => setBulkIds([])} />}
     {tokens.some(t => t.facet === 'kind' && t.value === 'skill') && !configured.length && <div className="setup-banner"><Download size={18} /><span>Choose shared Agents and Claude folders for skill installation. Client-specific copies are available in Settings.</span><button className="button" onClick={() => navigate('settings')}>Set up</button></div>}
-    <LibraryTable groups={groups} group={group} scope={snapshot.root + viewKey} usage={snapshot.usage} collectionShown={Boolean(collection) && collection !== UNFILED} row={item => ({ item, publication: publication(item), trial: lastTrial.get(item.id), place: lastTrial.has(item.id) ? trialPlace(lastTrial.get(item.id)!, places) : undefined, from: sameTitle.get(item.id), made: madeCount.get(item.id), copies: copiesOf(item), mergedInto: item.deletedAt && item.mergedInto ? snapshot.items.find(i => i.id === item.mergedInto && !i.deletedAt)?.title ?? '' : undefined })}
-      locations={configured} installations={installations} approvals={snapshot.approvals} invocation={snapshot.invocation} onInvocation={setInvocation} scores={snapshot.scores} selected={selected} picked={bulkItems.length > 1 ? bulkIds : []} sort={relevance ? null : order} onSort={key => searchText ? setSearchSort(nextSort(relevance ? null : order, key)) : setSort(current => nextSort(current ?? defaultSort, key))}
+    {(matching.length > 0 || !remoteRows.length) && <LibraryTable groups={groups} group={group} scope={snapshot.root + viewKey + scope} usage={snapshot.usage} collectionShown={Boolean(collection) && collection !== UNFILED} row={item => ({ item, publication: publication(item), trial: lastTrial.get(item.id), place: lastTrial.has(item.id) ? trialPlace(lastTrial.get(item.id)!, places) : undefined, from: sameTitle.get(item.id), made: madeCount.get(item.id), copies: copiesOf(item), mergedInto: item.deletedAt && item.mergedInto ? snapshot.items.find(i => i.id === item.mergedInto && !i.deletedAt)?.title ?? '' : undefined })}
+      locations={configured} installations={installations} approvals={snapshot.approvals} invocation={snapshot.invocation} onInvocation={setInvocation} scores={snapshot.scores} selected={selected} picked={many ? bulkIds : []} sort={relevance ? null : order} onSort={key => searchText ? setSearchSort(nextSort(relevance ? null : order, key)) : setSort(current => nextSort(current ?? defaultSort, key))}
       onClick={clickRow} onMenu={openMenu} onFocusRow={select} onPick={pickRange} onOpen={openItem} onSelectAll={selectAll} shortcut={rowShortcut}
       canSwipe={item => !item.deletedAt && item.status !== 'archived'} onArchive={archiveItem} drag={itemDrag} onCopy={item => void perform(() => copyItem(item))} onTest={testItem} installEntries={installMenu}
       scroll={listScroll} empty={emptyState}
-      hint={section === 'trash' ? 'Right-click to restore or delete permanently. Ctrl-click picks several items at once.' : section === 'archive' ? 'Right-click to change status or move to trash. Ctrl-click picks several items at once.' : 'Click opens an item. Right-click for actions and their shortcuts. Ctrl-click or Shift-click picks several items at once. Swipe sideways to archive. Press ? for every shortcut.'} />
+      hint={section === 'trash' ? 'Right-click to restore or delete permanently. Ctrl-click picks several items at once.' : section === 'archive' ? 'Right-click to change status or move to trash. Ctrl-click picks several items at once.' : 'Click opens an item. Right-click for actions and their shortcuts. Ctrl-click or Shift-click picks several items at once. Swipe sideways to archive. Press ? for every shortcut.'} />}
+    {discover && guide && <CloudOnlySkills key={librarySession} rows={remoteRows} sole={!matching.length} picked={pickedRemote} onToggle={togglePicked} onClear={() => setBulkIds([])}
+      onSelectAll={selectAll} onMessage={setMessage} refresh={refresh} />}
   </section>;
   const itemPage = itemView && <div className="item-view">
     <ItemBar label={sectionName} position={position} total={shown.length} onBack={() => setOpen(false)} onStep={step} onRefresh={() => void perform(async () => { await refresh(); setReadAttempt(n => n + 1); })} />
@@ -644,9 +737,11 @@ export default function App() {
   </div>;
   const running = jobs.some(j => j.kind === 'chat' && activeRun(j));
   // Install dialogs and approve buttons say whether an approval also goes to GitHub (components.tsx).
-  return <PublishesToGitHub.Provider value={snapshot.repository.ready}><div className="app-shell">
+  return <PublishesToGitHub.Provider value={snapshot.repository.ready}>
+    <CloudOverview.Provider value={overview}><SkillCloud.Provider value={{ session, online, guide: cloud.guide, report: problem => setError(previous => [previous, problem].filter(Boolean).join(' ')) }}><div className="app-shell">
     <div className="app-body">
-      <Rail cloudConnect={cloudConnect} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
+      <Rail cloudConnect={cloudConnect} cloudStatus={!multiMachine && <CloudQuick key={session || cloud.state?.status}
+        state={cloud.state} error={cloud.guideError} machines={() => navigate('machines')} onSaved={refresh} />} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
         footer={<><span title={update?.packaged === false ? 'Running from source' : 'Installed version'}>v{update?.current ?? '…'}</span><UpdateAction update={update} working={updating} onPrepare={() => updateAction(false)} onRestart={() => updateAction(true)} compact /></>}
         onNavigate={navigate} onStage={chooseStage} onCollection={openCollection} onNewCollection={() => newCollection()} onCollectionMenu={(event, name) => setCollectionMenu({ ...menuPoint(event), name })} />
       <ResizeHandle panel={sidebar} label="Resize sidebar" />
@@ -712,6 +807,9 @@ export default function App() {
     <StatusBar snapshot={snapshot} jobs={jobs} agentError={agentSyncError} busy={busy} onSettings={() => navigate('settings')} onOpenRun={openRun} refresh={refresh} perform={perform} onMessage={setMessage} onConflicts={result => { setConflicts(result as typeof conflicts); setDialog({ name: 'conflicts' }); }} onReveal={id => revealItem(id)} onOpenCollection={openCollection}
       context={<SessionStartStatus snapshot={snapshot} installations={installations} stamp={copiesStamp === undefined ? installations : installStamp} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />} />
     {!multiMachine && cloud.dialog}
+    <GuidedSetup cloud={cloud} snapshot={snapshot} installations={installations} refresh={refresh} onOpenItem={id => revealItem(id)} />
+    {approval && online && approval.session === session && <CloudApprovalDialog item={approval.target.item} label={approvalLabels[approval.name]}
+      onClose={() => setApproval(undefined)} onConfirm={approve => { setApproval(undefined); approveAndInstall(approval.name, approval.target, approve); }} />}
     <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} onShareLink={openSharedLink} />
     {sharedLink && <SharedLinkDialog key={sharedStartKey(sharedLink)} start={sharedLink} onClose={() => setSharedLink(null)} onSaved={id => { setSharedLink(null); void refresh().then(() => select(id)); }} />}
     {shareLinks && <ShareLinksDialog onClose={() => setShareLinks(false)} onMachines={() => { setShareLinks(false); navigate('machines'); }} />}
@@ -733,6 +831,9 @@ export default function App() {
     {installTarget?.item && installTarget.provider && installTarget.target && <SkillInstallDialog item={installTarget.item} provider={installTarget.provider} target={installTarget.target} installations={installations} approved={snapshot.approvals.some(a => a.itemId === installTarget.item!.id && a.revision === installTarget.item!.revision && a.trust === 'local')} settings={snapshot.settings} reload={refresh} onClose={() => setDialog(null)} onDone={note => { setDialog(null); setMessage(note); void refresh(); }} />}
     {purgeTarget && <Modal title="Delete permanently?" subtitle={purgeTarget.title} onClose={() => setDialog(null)}><p>This removes the item, all its revisions, approvals and experiment records from the library folder. Copies already installed in agent folders are not touched. This cannot be undone from Kiln; Git history may still hold it.</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { await api('items.purge', { id: purgeTarget.id, confirm: true }); if (selected === purgeTarget.id) setSelected(''); await completed(); }, 'Deleted permanently')}><Trash2 size={14} />Delete permanently</button></div></Modal>}
     {dialog?.name === 'purge-many' && dialog.itemIds && <Modal title="Delete permanently?" subtitle={`${dialog.itemIds.length} items`} onClose={() => setDialog(null)}><p>This removes these items, all their revisions, approvals and experiment records from the library folder. Copies already installed in agent folders are not touched. This cannot be undone from Kiln; Git history may still hold them.</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => { const ids = dialog.itemIds!; void perform(async () => { try { await undoStack.each(ids, id => api('items.purge', { id, confirm: true }), (done, total) => `Deleting ${done} of ${total}…`, 'deleted'); } finally { await refresh(); } if (ids.includes(selected)) setSelected(''); setBulkIds([]); await completed(); }, `${ids.length} items deleted permanently`); }}><Trash2 size={14} />Delete {dialog.itemIds.length} items</button></div></Modal>}
+    {cloudBulk && librarySession && cloudBulk.session === librarySession && <CloudBulk key={librarySession} itemIds={cloudBulk.itemIds} action={cloudBulk.action}
+      onClose={() => setCloudBulk(undefined)} onMessage={setMessage}
+      onSaved={() => { setBulkIds([]); void perform(refreshLibrary); }} />}
     {bulkReview && <BulkRemovalDialog itemIds={bulkReview} onClose={() => { setBulkReview(null); setBulkIds([]); }} onDone={async () => { await refresh(); setInstallations(await api<Installation[]>('deploy.installations')); }} />}
     {dialog?.name === 'empty-trash' && <Modal title="Empty the trash?" subtitle={`${matching.length} item${matching.length === 1 ? '' : 's'} will be deleted permanently.`} onClose={() => setDialog(null)}><p>Revisions, approvals and experiment records of these items are removed from the library folder. Installed copies in agent folders stay as they are.</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { try { await undoStack.each(matching, item => api('items.purge', { id: item.id, confirm: true }), (done, total) => `Deleting ${done} of ${total}…`, 'deleted'); } finally { await refresh(); } setSelected(''); await completed(); }, 'Trash emptied')}><Trash2 size={14} />Delete {matching.length} item{matching.length === 1 ? '' : 's'}</button></div></Modal>}
     {dialog?.name.startsWith('rollback:') && (() => { const receipt = snapshot.receipts.find(r => r.id === dialog.name.split(':')[1]); return receipt ? <Modal title="Reverse this install?" subtitle="Installed files will be checked again before rollback." onClose={() => setDialog(null)}><code className="path-text">{receipt.destination}</code><p>{receipt.previousRevision ? `Restore approved revision ${shortHash(receipt.previousRevision)}.` : 'Remove the snapshot Kiln created. There was no previous file at this destination.'}</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { await api('deploy.rollback', { receiptId: receipt.id, expectState: receipt.hash, confirm: true }); await completed(); }, 'Install reversed')}>Confirm rollback</button></div></Modal> : null; })()}
@@ -751,5 +852,5 @@ export default function App() {
       {conflicts.otherPaths.length > 0 && <div className="notice warning"><b>Resolve these paths in your normal Git editor</b><pre>{conflicts.otherPaths.join('\n')}</pre><p>Kiln does not choose how to resolve unrelated content or approval records.</p></div>}
       {!conflicts.paths.length && <p>No unresolved paths. Finish an in-progress merge to create its checkpoint.</p>}<div className="modal-actions"><button className="button" onClick={() => void perform(async () => setConflicts(await api('git.conflicts')))}>Refresh conflicts</button><button className="button primary" disabled={conflicts.paths.length > 0} onClick={() => void perform(async () => { await api('git.finishMerge'); await completed(); }, 'Merge completed')}>Finish merge</button></div>
     </Modal>}
-  </div></PublishesToGitHub.Provider>;
+  </div></SkillCloud.Provider></CloudOverview.Provider></PublishesToGitHub.Provider>;
 }

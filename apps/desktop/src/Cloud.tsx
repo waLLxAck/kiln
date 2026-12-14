@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AlertTriangle, ArrowUp, Check, Cloud, CloudOff, ExternalLink, Eye, KeyRound, Laptop, Layers3, Loader2, LogOut, Minus, Monitor, Pencil, Plus, RefreshCw, Search, Share2, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { CloudMachine, CloudPreview, CloudSharing, CloudState } from '../../../packages/cloud/view';
+import type { GuideState } from '../../../packages/cloud/guided-contract';
 import { rowStatus, type CloudCell, type CloudCellState, type CloudRow, type SkillLocation } from '../../../packages/fleet/cloud-compare';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 import { api, platform } from './api';
@@ -26,24 +27,39 @@ const canAdd = (state: DesktopCloudState) => canSignIn(state) || state.status ==
 type EnrollmentAction = 'enroll' | 'useCode' | 'cancel' | 'reopen';
 export type CloudConnect = { hosted: boolean; open: () => void };
 
-export function useCloud() {
+export function useCloud(library?: string) {
   const [state, setState] = useState<DesktopCloudState | null>(null);
+  const [guide, setGuide] = useState<GuideState | null>(null);
+  const [guideLibrary, setGuideLibrary] = useState(library);
+  const [guideError, setGuideError] = useState('');
   const [mode, setMode] = useState<'review' | 'direct' | null>(null);
   const [busy, setBusy] = useState<EnrollmentAction | null>(null), [error, setError] = useState('');
   const active = useRef<{ action: EnrollmentAction } | null>(null), reading = useRef(0);
-  // Reads are local. Only the newest reply can change the dialog, including after cancellation.
+  // Only the newest reply can change the dialog, including after cancellation.
   const load = useCallback(async () => {
     const id = ++reading.current;
     const next = await api<DesktopCloudState>('cloud.state').catch(() => ({ status: 'unconfigured' } as const));
     if (id !== reading.current) return;
     setState(next);
     if (!canSignIn(next)) setMode(null);
-  }, []);
+    if (next.status !== 'connected' || !next.ready) { setGuide(null); setGuideError(''); return; }
+    const deviceId = next.machines.find(machine => machine.self)?.id;
+    setGuide(previous => previous?.thisDeviceId === deviceId ? previous : null);
+    try {
+      const value = await api<GuideState>('cloudGuide.state', {}, { timeoutMs: 20_000 });
+      if (id === reading.current) { setGuideLibrary(library); setGuide(value); setGuideError(''); }
+    } catch (error) {
+      if (id !== reading.current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      setGuide(null);
+      setGuideError(message.startsWith('UNKNOWN_METHOD') ? '' : message);
+    }
+  }, [library]);
   useEffect(() => {
     void load();
     const changed = () => void load();
     window.addEventListener('kiln:cloud-changed', changed);
-    return () => window.removeEventListener('kiln:cloud-changed', changed);
+    return () => { reading.current++; window.removeEventListener('kiln:cloud-changed', changed); };
   }, [load]);
   // Start only from a user action. Cancel supersedes even an unfinished start or browser launch.
   const run = async (action: EnrollmentAction, name?: string, keyId?: string) => {
@@ -76,14 +92,14 @@ export function useCloud() {
     <AddMachine state={state} defaultName={defaultName} direct={mode === 'direct'} busy={busy} error={error}
       onStart={name => void run('enroll', name)} onUseCode={(name, keyId) => void run('useCode', name, keyId)}
       onReopen={() => void run('reopen')} onClose={close} />;
-  return { state, canSignIn: state && canSignIn(state), hosted, connect, review, dialog };
+  return { state, guide: guideLibrary === library ? guide : null, load, guideError, canSignIn: state && canSignIn(state), hosted, connect, review, dialog };
 }
 /** Machines whose inventories are compared: trusted ones (verified here or not), never ones waiting or listed with other keys. */
 export const comparable = (m: CloudMachine) => m.status === 'trusted' || m.status === 'unverified';
 
-const platformName = (platform: string) => ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[platform] ?? (platform || 'Unknown platform');
+export const platformName = (platform: string) => ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[platform] ?? (platform || 'Unknown platform');
 /** "just now", "5 min ago", "2 h ago", "3 days ago", then the date. */
-function since(ms: number | null) {
+export function since(ms: number | null) {
   if (!ms) return 'never';
   const minutes = Math.round((Date.now() - ms) / 60_000);
   if (minutes < 1) return 'just now';
@@ -112,6 +128,7 @@ function Glyph({ state }: { state: CloudCellState }) {
 }
 /** What the sharing line says: never "shared" before Kiln Cloud has what exactly the current choice shares. */
 function sharingText(sharing: CloudSharing) {
+  if (sharing.guided) return sharing.status === 'shared' ? `Managed skills · shared ${since(sharing.sharedAt)}` : sharing.status === 'waiting' ? 'Managed skills · report pending' : 'Cloud sync · no current report';
   if (sharing.needsReview) return sharing.removalPending ? 'Sharing paused · deleting the previous report when online' : 'Sharing paused · choose which skills to share again';
   if (sharing.removalPending) return sharing.enabled ? 'Deleting what the previous library shared once Kiln Cloud can be reached' : 'Not sharing · what was shared is deleted once Kiln Cloud can be reached';
   switch (sharing.status) {
@@ -132,13 +149,35 @@ const isMember = (state: CloudState): state is Member => ['connecting', 'pending
 
 type Busy = (action: () => Promise<unknown>, message?: string) => Promise<void>;
 
+function ManagedTabs({ selected, onSelect }: { selected: string; onSelect: (id: string) => void }) {
+  const tabs = [
+    { id: 'all', label: 'All machines', Icon: Layers3 },
+    { id: 'self', label: 'Local installs', Icon: Monitor },
+    { id: 'library', label: 'Skills in Kiln Cloud', Icon: Cloud },
+  ];
+  const current = tabs.findIndex(t => t.id === selected);
+  return <div className="machine-tabs" role="tablist" aria-label="Machines">
+    {tabs.map(({ id, label, Icon }, index) => <button key={id} role="tab" aria-selected={current === index}
+      tabIndex={index === Math.max(current, 0) ? 0 : -1} onClick={() => onSelect(id)} onKeyDown={event => {
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+          event.key === 'ArrowRight' ? (index + 1) % tabs.length :
+          event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : -1;
+        if (next === -1) return;
+        event.preventDefault();
+        event.currentTarget.parentElement?.querySelectorAll('button')[next].focus();
+        onSelect(tabs[next].id);
+      }}><Icon size={15} aria-hidden="true" />{label}</button>)}
+  </div>;
+}
+
 /** The machine tiles and the Kiln Cloud menu. `selected`: 'self', 'all', 'library' (Skills in Kiln Cloud, CloudSync.tsx) or a machine. */
-export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, selfPlatform, perform, onMessage }: { state: DesktopCloudState; onAdd: () => void; selected: string; onSelect: (id: string) => void; selfName: string; selfPlatform: string; perform: Busy; onMessage: (message: string) => void }) {
+export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfName, selfPlatform, perform, onMessage }: { state: DesktopCloudState; managed?: boolean; onAdd: () => void; selected: string; onSelect: (id: string) => void; selfName: string; selfPlatform: string; perform: Busy; onMessage: (message: string) => void }) {
   const [dialog, setDialog] = useState<'server' | 'share' | 'rename' | 'signOut' | 'recovery' | 'exitRecovery' | 'remote' | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const connected = state.status === 'connected' ? state : null;
   // In the account: also while connecting (starting up, offline, or refused), so signing out and stopping sharing always work.
   const member = isMember(state) ? state : null;
+  const manual = !managed && !member?.sharing.guided;
   const others = connected?.machines.filter(m => !m.self) ?? [];
   const shown = others.filter(comparable);
   const self = connected?.machines.find(m => m.self);
@@ -149,8 +188,8 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
   const entries: MenuEntry[] = member ? [
     { heading: `Kiln Cloud · ${member.account}` },
     { heading: `This machine’s fingerprint · ${member.keyId}` },
-    ...(connected ? [{ label: 'Share this machine’s skills…', icon: <Share2 size={14} />, disabled: !connected.ready, onSelect: () => setDialog('share') }] : []),
-    ...(member.sharing.enabled ? [{ label: 'Stop sharing', icon: <CloudOff size={14} />, hint: 'Deletes what this machine shared from Kiln Cloud, now or once it can be reached', onSelect: stopSharing }] : []),
+    ...(manual && connected ? [{ label: 'Share this machine’s skills…', icon: <Share2 size={14} />, disabled: !connected.ready, onSelect: () => setDialog('share') }] : []),
+    ...(manual && member.sharing.enabled ? [{ label: 'Stop sharing', icon: <CloudOff size={14} />, hint: 'Deletes what this machine shared from Kiln Cloud, now or once it can be reached', onSelect: stopSharing }] : []),
     ...(!state.server?.hostedPilot && (connected || state.status === 'connecting') ? [{ label: 'Remote requests…', icon: <ShieldCheck size={14} />, onSelect: () => setDialog('remote') }] : []),
     ...(connected?.recoveryKey ? [{ label: 'Recovery key…', icon: <KeyRound size={14} />, hint: recoveryHint(connected.recoveryKey), onSelect: () => setDialog('recovery') }] : []),
     ...(!state.server?.restart ? [{ label: 'Connect to your own server…', icon: <Cloud size={14} />, onSelect: () => setDialog('server') }] : []),
@@ -171,13 +210,14 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
     if (!member && !keysKept) setDialog(null);
   }, [member, keysKept, dialog]);
 
-  return <div className="fleet-switcher" role="tablist" aria-label="Machines">
+  return <div className="fleet-switcher" role={managed ? undefined : 'tablist'} aria-label={managed ? undefined : 'Machines'}>
+    {managed ? <ManagedTabs selected={selected} onSelect={onSelect} /> :
     <div className={`fleet-machine ${selected === 'self' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'self'} className="fleet-machine-button" onClick={() => onSelect('self')} title={member ? `This machine’s fingerprint: ${member.keyId}` : undefined}>
       <span className="fleet-machine-icon"><Monitor size={16} /></span>
       <span className="fleet-machine-text"><b>This machine</b><small>{member ? member.name : selfName} · {platformName(selfPlatform)} · <span className="fleet-live">live</span></small></span>
-    </button></div>
-    {others.map(m => <div key={m.id} className={`fleet-machine ${selected === m.id ? 'active' : ''} ${m.status === 'pending' ? 'cloud-waiting' : ''} ${m.status === 'changed' ? 'cloud-changed' : ''}`}>
-      <button role="tab" aria-selected={selected === m.id} className="fleet-machine-button" onClick={() => onSelect(m.id)} disabled={!comparable(m)}
+    </button></div>}
+    {others.filter(m => !managed || m.status !== 'trusted').map(m => <div key={m.id} className={`fleet-machine ${selected === m.id ? 'active' : ''} ${m.status === 'pending' ? 'cloud-waiting' : ''} ${m.status === 'changed' ? 'cloud-changed' : ''}`}>
+      <button role={managed ? undefined : 'tab'} aria-selected={managed ? undefined : selected === m.id} aria-pressed={managed ? selected === m.id : undefined} className="fleet-machine-button" onClick={() => onSelect(m.id)} disabled={!comparable(m)}
         title={`Fingerprint ${m.keyId}${m.status === 'unverified' ? '\nTrusted on the account, but nothing verified on this machine leads to it' : m.status === 'changed' ? '\nListed with keys other than the ones verified here: not trusted' : ''}`}>
         <span className="fleet-machine-icon">{m.status === 'changed' ? <ShieldAlert size={16} /> : <Laptop size={16} />}</span>
         <span className="fleet-machine-text"><b>{m.name}{m.status === 'unverified' && <AlertTriangle size={12} className="cloud-warn" aria-label="Not verified" />}</b>
@@ -186,8 +226,8 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
       {m.status === 'pending' && <button className="button primary cloud-trust" disabled={!connected?.ready} title="Compare fingerprints first: that machine shows its own on screen" onClick={() => trust(m)}><ShieldCheck size={14} />Trust…</button>}
       {m.status === 'unverified' && <button className="button cloud-trust" title="Compare fingerprints with that machine’s screen" onClick={() => verify(m.id)}><ShieldCheck size={14} />Verify…</button>}
     </div>)}
-    {shown.length > 0 && <div className={`fleet-machine ${selected === 'all' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'all'} className="fleet-machine-button" onClick={() => onSelect('all')}><span className="fleet-machine-icon"><Layers3 size={16} /></span><span className="fleet-machine-text"><b>All machines</b><small>{shown.length + 1} machines</small></span></button></div>}
-    {connected && <div className={`fleet-machine ${selected === 'library' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'library'} className="fleet-machine-button" onClick={() => onSelect('library')} title="Publish approved skills, review and install what your other machines published"><span className="fleet-machine-icon"><Cloud size={16} /></span><span className="fleet-machine-text"><b>Skills in Kiln Cloud</b><small>Your account library</small></span></button></div>}
+    {!managed && shown.length > 0 && <div className={`fleet-machine ${selected === 'all' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'all'} className="fleet-machine-button" onClick={() => onSelect('all')}><span className="fleet-machine-icon"><Layers3 size={16} /></span><span className="fleet-machine-text"><b>All machines</b><small>{shown.length + 1} machines</small></span></button></div>}
+    {!managed && connected && <div className={`fleet-machine ${selected === 'library' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'library'} className="fleet-machine-button" onClick={() => onSelect('library')} title="Publish approved skills, review and install what your other machines published"><span className="fleet-machine-icon"><Cloud size={16} /></span><span className="fleet-machine-text"><b>Skills in Kiln Cloud</b><small>Your account library</small></span></button></div>}
     {canAdd(state) && <button className="fleet-machine cloud-add" onClick={onAdd}>
       <span className="fleet-machine-icon"><Plus size={16} /></span>
       <span className="fleet-machine-text"><b>{state.status === 'enrolling' ? 'Adding this machine…' : 'Add this machine to Kiln Cloud'}</b><small>{state.status === 'enrolling' ? 'Waiting for approval' : state.server?.hostedPilot ? 'Invite only · Name this machine first' : 'See your other computers here'}</small></span>
@@ -219,7 +259,7 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
         {memberText(member)}
         {!member.online && member.status !== 'connecting' && ' · offline'}
       </span>
-      {connected && connected.sharing.status !== 'shared' && connected.sharing.status !== 'waiting' && <button className="button" disabled={!connected.ready} onClick={() => setDialog('share')}><Share2 size={14} />Share…</button>}
+      {manual && connected && connected.sharing.status !== 'shared' && connected.sharing.status !== 'waiting' && <button className="button" disabled={!connected.ready} onClick={() => setDialog('share')}><Share2 size={14} />Share…</button>}
       <button className="button" aria-haspopup="menu" onClick={event => setMenu(menuPoint(event))}><Cloud size={14} />Kiln Cloud</button>
     </div>}
     {member?.error && <p className="fleet-note warn cloud-notice" role="alert">{member.error}</p>}
@@ -233,7 +273,7 @@ export function CloudSwitcher({ state, onAdd, selected, onSelect, selfName, self
     </p>}
     {menu && <ContextMenu x={menu.x} y={menu.y} entries={entries} onClose={() => setMenu(null)} />}
     {dialog === 'server' && <ServerDialog server={state.server} onClose={() => setDialog(null)} />}
-    {dialog === 'share' && connected && <ShareDialog sharing={connected.sharing} onClose={() => setDialog(null)} perform={perform} onMessage={onMessage} />}
+    {manual && dialog === 'share' && connected && <ShareDialog sharing={connected.sharing} onClose={() => setDialog(null)} perform={perform} onMessage={onMessage} />}
     {dialog === 'remote' && member && <RemoteSettings machines={connected?.machines ?? []} onClose={() => setDialog(null)} onMessage={onMessage} />}
     {(dialog === 'recovery' || dialog === 'exitRecovery') && key && <RecoveryKeyDialog recoveryKey={key} onClose={() => setDialog(dialog === 'exitRecovery' ? 'signOut' : null)} perform={perform} onMessage={onMessage} />}
     {dialog === 'rename' && <RenameDialog name={self?.name ?? member?.name ?? ''} onClose={() => setDialog(null)} perform={perform} />}
@@ -496,7 +536,7 @@ export function CloudCompare({ state, selected }: { state: Connected; selected: 
           {columns.map(c => { const cell = row.cells[c.id] ?? { state: 'notShared', locations: {}, copies: [] }; return <td key={c.id}><Cell cell={cell} label={`${row.title} on ${c.self ? 'this machine' : c.name}`} hint={hintOf(cell, c, present, state.sharing)} onOpen={from => show(row.key, c.id, from)} /></td>; })}
         </tr>;
       })}</tbody>
-    </table>{!rows.length && <p className="fleet-empty-row">{visible.length ? 'Nothing matches.' : columns.some(c => !c.self && c.sharing) ? 'No skills in the shared locations.' : 'Nothing to compare yet. Share this machine’s skills here and on another machine.'}</p>}</div>
+    </table>{!rows.length && <p className="fleet-empty-row">{visible.length ? 'Nothing matches.' : state.sharing.guided ? 'No managed skills to compare yet.' : columns.some(c => !c.self && c.sharing) ? 'No skills in the shared locations.' : 'Nothing to compare yet. Share this machine’s skills here and on another machine.'}</p>}</div>
     <div className="cloud-legend" aria-label="Legend">{(['matching', 'outdated', 'differs', 'edited', 'missing', 'unknown', 'notShared'] as const).map(s => <span key={s} title={cellHint[s]}><Glyph state={s} />{cellLabel[s]}</span>)}</div>
     {open && details && <SkillDetails row={open} columns={columns} sharing={state.sharing} current={details.machine} onClose={() => setDetails(null)} />}
   </>;

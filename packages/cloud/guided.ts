@@ -1,0 +1,843 @@
+/**
+ * One desktop's guided sync. Distribution carries desired assignments only. Every byte goes through the ordinary
+ * verified release and library paths, and only this desktop can grant permission to change its library or installations.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ZodError } from 'zod';
+import { atomicWrite, noLinks } from '../storage/files';
+import type { CloudLocal } from '../domain/cloud-local';
+import { connectionKey } from './vault';
+import { SyncError, type CloudSync, type SyncDeps, type SyncRow, type SyncView } from './sync';
+import { DistributionClient, type DistributionSnapshot } from './distribution';
+import { GuidedTransfer } from './guided-transfer';
+import { guidedDelivery } from './guided-delivery';
+import {
+  assigned, bulkProblem, changeRule, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
+  type SavedGuide, type Task,
+} from './guided-policy';
+import type {
+  DistributionMap, DistributionRule, GuideApprovalInput, GuideBulkInput, GuideBulkPreview, GuideChoice, GuideOutcome, GuidePreview, GuidePreviewInput,
+  GuideScopeInput, GuideState, GuideStep, GuideTransfers, TransferRequest, TransferTicket,
+} from './guided-contract';
+
+type Deps = SyncDeps & {
+  sync: CloudSync; writeTrust(): boolean; report(ids: string[] | null): void | Promise<void>; notify?(message: string): void;
+};
+type Binding = {
+  key: string; scope: string; device: string; transport: NonNullable<ReturnType<SyncDeps['cloud']['ownerSession']>>['transport'];
+};
+type PlanItem = { choice: GuideChoice; step: GuideStep; rule?: DistributionRule; ticket?: TransferTicket };
+type Plan = {
+  input: GuidePreviewInput; snapshot: string; token: string; expiresAt: number; items: PlanItem[];
+  bulk?: GuideBulkInput['action']; release?: () => void;
+};
+type Live = Binding & {
+  libraryId: string | null; initialized: boolean; creating: boolean; local: SavedGuide; mappings: SavedGuide['mappings'];
+  distribution: DistributionSnapshot; changed: number; stops: (() => void)[]; reported?: string; plan?: Plan;
+  approvals: Map<string, ReturnType<CloudLocal['catalog']>['skills'][number]['approved']>;
+  problem: string; outcomes: GuideOutcome[]; review: GuideStep[]; failed: Map<string, { key: string; problem: string }>;
+  running?: Promise<unknown>; wake?: boolean; client: DistributionClient;
+};
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const stale = () => new SyncError('PREVIEW_STALE', 'Kiln Cloud or this library changed. Review the latest changes and try again.');
+const invalid = (reason: string): never => { throw new SyncError('INVALID_CHOICE', reason); };
+/** Worker and storage errors may contain filenames, paths or raw input. */
+function publicError(error: unknown) {
+  if (error instanceof SyncError) return error;
+  if (error instanceof ZodError) return new SyncError('INVALID_INPUT', 'Check the selected skills, machines and destinations.');
+  switch ((error as { code?: string })?.code) {
+    case 'PREVIEW_STALE': return stale();
+    case 'CONFLICT': return new SyncError('CONFLICT', 'Another machine changed your sync choices. Review the latest choices.');
+    case 'UNVERIFIED': case 'ROLLBACK': return new SyncError('UNVERIFIED', 'Kiln could not verify the latest sync choices. Sync has stopped.');
+    case 'LOCAL_STORAGE': case 'ENOSPC': case 'EACCES': case 'EROFS':
+      return new SyncError('LOCAL_STORAGE', 'Kiln could not save sync choices. Check local storage and permissions.');
+    case 'RATE_LIMITED': return new SyncError('RATE_LIMITED', 'Too many changes. Wait a minute and try again.');
+    default: return new SyncError('UNAVAILABLE', 'Could not sync with Kiln Cloud. Check your connection and try again.');
+  }
+}
+const result = (step: GuideStep, ok: boolean, detail = step.problem || step.detail): GuideOutcome =>
+  ({ itemId: step.itemId, title: step.title, ok, detail });
+const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {} });
+const joinRequired = (view: SyncView) => !view.library.identity && Boolean(view.library.adoptable.length || view.library.unavailable);
+const joinMessage = 'Join your existing Cloud library in Machines before sharing more skills.';
+const interval = 60_000;
+const maxAutomaticBatch = 20;
+
+export class GuidedSync {
+  private live?: Live;
+  private closed = false;
+  private changing = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private periodic?: ReturnType<typeof setInterval>;
+  private transfers: GuideTransfers;
+
+  constructor(private deps: Deps) { this.transfers = new GuidedTransfer(deps); }
+  private now() { return (this.deps.now ?? Date.now)(); }
+  private binding(): Binding | undefined {
+    if (this.closed || this.changing) return;
+    const state = this.deps.cloud.state();
+    if (state.status !== 'connected' || !state.ready || !state.online) return;
+    const owner = this.deps.cloud.ownerSession(), access = this.deps.cloud.libraryAccess();
+    if (!owner || !access) return;
+    const { accountId, deviceId } = access.device();
+    if ((owner.accountId && owner.accountId !== accountId) || (owner.deviceId && owner.deviceId !== deviceId)) return;
+    const scope = hash([connectionKey(owner), accountId, deviceId, this.deps.library()]);
+    return { key: hash([scope, owner.session, access.keyGeneration()]), scope, device: deviceId, transport: owner.transport };
+  }
+  private session() {
+    const binding = this.binding();
+    if (this.live && (this.live.key !== binding?.key || this.live.transport !== binding.transport ||
+      (this.live.initialized && !this.live.creating && this.live.libraryId !== this.deps.sync.libraryId()))) this.reset();
+    if (!binding) return;
+    if (!this.live) {
+      this.live = {
+        ...binding, libraryId: null, initialized: false, creating: false, local: initialGuide(), mappings: {},
+        distribution: emptySnapshot(), approvals: new Map(), changed: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(),
+        client: new DistributionClient(this.deps),
+      };
+      this.periodic = setInterval(() => this.schedule(), interval);
+      this.periodic.unref?.();
+    }
+    return this.live;
+  }
+  private guard(live: Live, writing = false) {
+    const binding = this.binding();
+    if (this.live !== live || binding?.key !== live.key || binding.transport !== live.transport ||
+        (live.initialized && !live.creating && this.deps.sync.libraryId() !== live.libraryId)) throw stale();
+    if (writing && this.deps.entitlement() !== 'active') throw new SyncError('READ_ONLY', 'Check your Kiln Cloud access before syncing.');
+  }
+  private reset() {
+    clearTimeout(this.timer); this.timer = undefined;
+    clearInterval(this.periodic); this.periodic = undefined;
+    const old = this.live;
+    this.live = undefined;
+    old?.plan?.release?.();
+    old?.stops.forEach(stop => stop());
+  }
+  private schedule() {
+    if (!this.live || this.timer || this.closed || this.changing) return;
+    if (this.live.running) { this.live.wake = true; return; }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.live?.running) { this.live.wake = true; return; }
+      void this.call('cloudGuide.refresh', {}).catch(() => {});
+    }, 200);
+    this.timer.unref?.();
+  }
+  cloudChanged() { if (this.session()) this.schedule(); }
+  localChanged() { this.live?.failed.clear(); this.schedule(); }
+  libraryChanging() {
+    this.changing = true;
+    const clear = this.live?.reported !== undefined;
+    this.reset();
+    if (clear) void Promise.resolve(this.deps.report(null)).catch(() => {});
+  }
+  libraryChanged() { this.reset(); this.changing = false; this.cloudChanged(); }
+  close() { this.closed = true; this.reset(); }
+
+  private file(live: Live, libraryId = live.libraryId) {
+    return path.join(this.deps.folder, `guide-${hash([live.scope, libraryId])}.json`);
+  }
+  private load(live: Live) {
+    const file = this.file(live);
+    try {
+      noLinks(file);
+      return savedGuide.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    } catch (error) {
+      const local = initialGuide();
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        live.problem = 'Review setup again. Kiln could not read the saved sync choices on this machine.';
+      } else if (live.libraryId) {
+        // A manual publish or adoption may have given this same folder its first identity while Kiln was closed.
+        // Carry a dismissal and privacy restrictions, never permissions, targets or managed IDs.
+        const previous = this.file(live, null);
+        try {
+          noLinks(previous);
+          const saved = savedGuide.parse(JSON.parse(fs.readFileSync(previous, 'utf8')));
+          if (saved.setup === 'later') local.setup = 'later';
+          local.privateIds = saved.privateIds;
+        } catch { /* No valid dismissal for this local folder. */ }
+      }
+      return local;
+    }
+  }
+  private save(live: Live, local: SavedGuide) {
+    this.guard(live);
+    const file = this.file(live);
+    fs.mkdirSync(this.deps.folder, { recursive: true, mode: 0o700 });
+    atomicWrite(file, JSON.stringify(savedGuide.parse(local)));
+    fs.chmodSync(file, 0o600);
+    live.local = local;
+  }
+  private async report(live: Live) {
+    this.guard(live);
+    if (live.local.setup !== 'complete') return;
+    const present = new Set(this.deps.sync.view().rows.filter(row => row.local && !row.local.deleted).map(row => row.itemId));
+    const ids = Object.keys(live.local.managed).filter(id => {
+      const rule = live.distribution.rules[id];
+      return present.has(id) && rule && assigned(rule, live.device) && live.local.managed[id].active && !live.local.privateIds[id];
+    }).sort();
+    const key = hash(ids);
+    if (live.reported === key) return;
+    await this.deps.report(ids);
+    this.guard(live);
+    live.reported = key;
+  }
+  private watch(live: Live) {
+    if (live.stops.length) return;
+    const changed = () => {
+      if (this.live !== live) return;
+      live.changed++;
+      this.schedule();
+    };
+    if (!live.libraryId) {
+      // Two empty machines may finish setup before either has published a release.
+      live.stops.push(live.transport.watch('releases:libraries', {}, changed, changed));
+      return;
+    }
+    live.stops.push(live.client.watch(live.libraryId, changed));
+    // A publication to an existing skill need not change its assignment.
+    live.stops.push(live.transport.watch('releases:feed', { library: live.libraryId }, changed, changed));
+  }
+  private async read(live: Live, expected?: number) {
+    this.guard(live);
+    const snapshot = live.libraryId ? await live.client.read(live.libraryId) : emptySnapshot();
+    this.guard(live);
+    live.distribution = snapshot;
+    if (expected !== undefined && snapshot.version !== expected) throw stale();
+  }
+  private async write(live: Live, rules: DistributionMap) {
+    this.guard(live, true);
+    if (hash(live.distribution.rules) === hash(rules)) return;
+    if (!live.libraryId) throw stale();
+    const updated = await live.client.write(live.libraryId, live.distribution.version, rules);
+    this.guard(live);
+    live.distribution = updated;
+  }
+  private async prepare(live: Live) {
+    this.guard(live);
+    await this.deps.sync.refresh();
+    this.guard(live);
+    const view = this.deps.sync.view();
+    if (view.status !== 'ready' || view.error || ['unknown', 'closed'].includes(view.access))
+      throw new SyncError('NOT_READY', view.error || view.reason || 'Waiting for Kiln Cloud access.');
+    if (!live.initialized) {
+      live.libraryId = this.deps.sync.libraryId();
+      live.local = this.load(live);
+      live.initialized = true;
+    }
+    this.watch(live);
+    await this.read(live);
+    this.guard(live);
+    if (live.libraryId && !live.distribution.version && view.rows.every(row => row.cloud.state === 'none')) {
+      const libraries = await live.transport.query('releases:libraries', {});
+      this.guard(live);
+      if (Array.isArray(libraries) && libraries.length && !libraries.some(l => l?.library === live.libraryId))
+        throw new SyncError('LIBRARY_MISMATCH', 'This folder belongs to a different library. Open your original library or join the Cloud library from a new folder.');
+    }
+    const catalog = await this.deps.rpc('cloudLocal.catalog', {}) as ReturnType<CloudLocal['catalog']>;
+    this.guard(live);
+    if (catalog.library !== view.library.identity) throw stale();
+    live.mappings = Object.fromEntries(catalog.targets.map(t => [t.targetId, t.mapping]));
+    live.approvals = new Map(catalog.skills.map(skill => [skill.itemId, skill.approved]));
+    await this.report(live);
+    this.guard(live);
+    return view;
+  }
+  private devices() {
+    const state = this.deps.cloud.state();
+    return state.status !== 'connected' ? [] : state.machines.filter(m => m.status === 'trusted')
+      .map(m => ({ id: m.id, label: m.name, online: m.online }));
+  }
+  private state(live = this.live): GuideState {
+    const local = live?.local ?? initialGuide();
+    const { version, rules } = live?.distribution ?? emptySnapshot();
+    const view = live?.initialized ? this.deps.sync.view() : undefined;
+    const rows = view?.rows ?? [], devices = live ? this.devices() : [];
+    const setup = view && local.setup === 'complete' && joinRequired(view) ? 'offer' : local.setup;
+    return structuredClone({
+      setup: live?.initialized ? setup : 'unavailable', readOnly: view?.readOnly ?? true,
+      busy: Boolean(live?.running), problem: live?.problem ?? '',
+      devices, thisDeviceId: live?.device ?? '', writeTrust: this.deps.writeTrust(),
+      reports: live && view ? guidedDelivery(this.deps.cloud, view, live, devices, this.now()) : {},
+      settings: local.settings, version, rules, localOnly: Object.keys(local.privateIds),
+      pending: Object.keys(rules).filter(id => rules[id].pending),
+      conflicts: rows.filter(row => {
+        if (row.cloud.state === 'conflict') return true;
+        const variant = live && rules[row.itemId]?.variants[live.device];
+        const current = row.cloud.current?.revision;
+        if (variant) return variant.base !== current;
+        return row.relation === 'diverged' || Boolean(current && row.local && row.local.revision !== current &&
+          row.local.approved !== row.local.revision);
+      }).map(row => row.itemId),
+      needsReview: live?.review ?? [], outcomes: live?.outcomes ?? [],
+    });
+  }
+
+  /** Serialize choices and reconciliation under the original connection. Late results never enter another library. */
+  async call(method: string, input: unknown): Promise<unknown> {
+    const live = this.session();
+    const read = method === 'cloudGuide.state' || method === 'cloudGuide.refresh';
+    if (!live) {
+      if (read) return this.state();
+      throw new SyncError('NOT_CONNECTED', 'Connect this machine to Kiln Cloud first.');
+    }
+    if (method === 'cloudGuide.state' && (live.initialized || live.running || live.problem)) return this.state(live);
+    while (live.running) {
+      await live.running.catch(() => {});
+      this.guard(live);
+    }
+    const held = live.plan;
+    const task = this.run(live, method, input);
+    live.running = task;
+    if (!read) this.deps.onChange?.();
+    let preview: GuidePreview | undefined;
+    try { preview = await task; }
+    catch (error) {
+      const safe = publicError(error);
+      if (this.live === live) live.problem = safe.message;
+      if (!read) throw safe;
+    } finally {
+      // Even a failed refresh while confirming consumes the review.
+      if (method === 'cloudGuide.apply') live.plan = undefined;
+      if (held !== live.plan) held?.release?.();
+      live.running = undefined;
+      if (this.live === live && live.wake) { live.wake = false; this.schedule(); }
+      if (this.live === live) this.deps.onChange?.();
+    }
+    if (this.live !== live && !read) throw stale();
+    return preview ?? this.state(this.session());
+  }
+  private async run(live: Live, method: string, input: unknown): Promise<GuidePreview | undefined> {
+    live.problem = '';
+    if (method === 'cloudGuide.cancel') {
+      const { token } = requests.cancel.parse(input);
+      if (live.plan?.token === token) { live.plan = undefined; this.schedule(); }
+      return;
+    }
+    if (method === 'cloudGuide.bulkPreview') return this.bulkPreview(live, requests.bulkPreview.parse(input));
+    const approval = method === 'cloudGuide.afterApproval' ? requests.approval.parse(input) : null;
+    if (approval && this.deps.sync.view().rows.some(r => r.itemId === approval.itemId && r.follow)) {
+      // An old Publish future approvals opt-in would otherwise run during the refresh itself.
+      await this.deps.sync.setFollow(approval.itemId, false);
+      this.guard(live);
+    }
+    if (method === 'cloudGuide.defer') {
+      if (!live.initialized) {
+        this.guard(live);
+        if (this.deps.sync.view().status !== 'ready') await this.deps.sync.refresh();
+        this.guard(live);
+        if (this.deps.sync.view().status !== 'ready') throw stale();
+        live.libraryId = this.deps.sync.libraryId();
+        live.local = this.load(live);
+        live.initialized = true;
+      }
+      live.plan = undefined;
+      if (live.local.setup === 'offer' || (live.local.setup === 'complete' && joinRequired(this.deps.sync.view())))
+        this.save(live, { ...live.local, setup: 'later' });
+      return;
+    }
+    const view = await this.prepare(live);
+    this.guard(live);
+    if (method === 'cloudGuide.state' || method === 'cloudGuide.refresh') {
+      if (!live.plan || live.plan.expiresAt <= this.now()) await this.reconcile(live, view);
+      return;
+    }
+    const held = live.plan;
+    live.plan = undefined;
+    this.guard(live, true);
+    if (joinRequired(view) && approval?.action !== 'local' && !(method === 'cloudGuide.apply' && held?.bulk === 'local'))
+      throw new SyncError('JOIN_REQUIRED', joinMessage);
+    switch (method) {
+      case 'cloudGuide.preview': return this.preview(live, view, requests.preview.parse(input));
+      case 'cloudGuide.apply': {
+        const args = requests.apply.parse(input);
+        if (!held || held.token !== args.token || held.expiresAt <= this.now() ||
+            held.snapshot !== this.fingerprint(live, view, held.input)) throw stale();
+        await this.apply(live, view, held);
+        break;
+      }
+      case 'cloudGuide.dispatch': {
+        const args = requests.dispatch.parse(input);
+        if (args.version !== live.distribution.version) throw stale();
+        const rules = structuredClone(live.distribution.rules);
+        const conflicts = new Set(this.state(live).conflicts);
+        for (const row of view.rows) {
+          const rule = rules[row.itemId];
+          if (rule?.pending && !conflicts.has(row.itemId) && !cloudProblem(row)) rule.pending = false;
+        }
+        await this.write(live, rules);
+        break;
+      }
+      case 'cloudGuide.scope': await this.scope(live, view, requests.scope.parse(input)); break;
+      case 'cloudGuide.afterApproval': await this.afterApproval(live, view, approval!); break;
+      default: throw new SyncError('UNKNOWN_METHOD', 'Unknown Kiln Cloud action.');
+    }
+    this.guard(live);
+    await this.report(live);
+    this.guard(live);
+    this.schedule();
+  }
+
+  private fingerprint(live: Live, view: SyncView, input: GuidePreviewInput) {
+    const ids = new Set(input.choices.map(c => c.itemId));
+    return hash([
+      live.libraryId, live.distribution, live.local, this.deps.uploadsSince?.(),
+      this.devices().map(d => [d.id, d.label]).sort(), live.mappings,
+      view.rows.filter(r => input.setup || ids.has(r.itemId)),
+      view.queue.filter(entry => ids.has(entry.itemId)),
+      [...ids].map(id => live.approvals.get(id)),
+    ]);
+  }
+  private checkDevices(ids: string[]) {
+    const known = new Set(this.devices().map(m => m.id));
+    if (ids.some(id => !known.has(id))) invalid('Choose only trusted machines in this account.');
+  }
+  /** Check Library choices against the same snapshot that supplies the before/after review.
+   * A review never opts into setup, edits destinations or approves an incoming revision. */
+  private async bulkPreview(live: Live, bulk: GuideBulkInput): Promise<GuideBulkPreview> {
+    live.plan = undefined;
+    const resume = this.deps.sync.holdPublications(bulk.itemIds);
+    try {
+      const view = await this.prepare(live);
+      this.guard(live, true);
+      if (joinRequired(view) && bulk.action !== 'local') throw new SyncError('JOIN_REQUIRED', joinMessage);
+      const { version, rules } = live.distribution;
+      if (bulk.action === 'selected') {
+        if (bulk.version !== version) throw stale();
+        this.checkDevices(bulk.deviceIds);
+      }
+      const choices: GuideChoice[] = bulk.itemIds.map(itemId => bulk.action === 'selected'
+        ? { itemId, action: 'selected', deviceIds: bulk.deviceIds }
+        : { itemId, action: bulk.action === 'local' ? 'skip' : 'core' });
+      const input = { version, setup: false, settings: live.local.settings, choices };
+      const devices = this.devices();
+      const preview = await this.preview(live, view, input, bulk.action);
+      this.guard(live, true);
+      const plan = live.plan as Plan | undefined;
+      if (!plan || plan.token !== preview.token) throw stale();
+      const timer = setTimeout(() => {
+        if (live.plan === plan) { live.plan = undefined; resume(); this.schedule(); }
+      }, Math.max(0, plan.expiresAt - this.now()));
+      timer.unref?.();
+      plan.release = () => { clearTimeout(timer); resume(); };
+      return { ...preview, version, before: structuredClone(rules), devices, thisDeviceId: live.device,
+        localOnly: Object.keys(live.local.privateIds) };
+    } catch (error) {
+      resume();
+      throw error;
+    }
+  }
+  private async preview(live: Live, view: SyncView, input: GuidePreviewInput, bulk?: Plan['bulk']): Promise<GuidePreview> {
+    if (live.distribution.version !== input.version) throw stale();
+    const { settings, choices } = input;
+    if (!input.setup && hash(settings) !== hash(live.local.settings)) invalid('Review setup to change automatic sync settings.');
+    if (!bulk && (settings.targetIds.some(id => !live.mappings[id]) || new Set(settings.targetIds).size !== settings.targetIds.length))
+      invalid('Choose valid personal installation folders on this machine.');
+    const rows = new Map(view.rows.map(row => [row.itemId, row]));
+    const selected = new Set(choices.map(c => c.itemId));
+    if (selected.size !== choices.length) invalid('Choose each skill only once.');
+    const rules = structuredClone(live.distribution.rules);
+    if (input.setup && live.local.setup !== 'complete') {
+      for (const [itemId, rule] of Object.entries(rules)) {
+        if (!selected.has(itemId) && rows.has(itemId) && !rule.pending && assigned(rule, live.device) && !rule.variants[live.device])
+          choices.push({ itemId, action: 'skip' });
+      }
+    }
+    const snapshot = this.fingerprint(live, view, input);
+    const items: PlanItem[] = [];
+    for (const choice of choices) {
+      this.guard(live, true);
+      const row = rows.get(choice.itemId);
+      const item = bulk ? await this.planBulkItem(live, row, choice)
+        : await this.planItem(live, row ?? invalid('This skill is no longer available. Refresh your library.'), choice, settings.targetIds);
+      this.guard(live, true);
+      if (!item.step.problem && item.rule) rules[choice.itemId] = item.rule;
+      items.push(item);
+    }
+    const token = randomBytes(16).toString('hex'), expiresAt = this.now() + 10 * 60_000;
+    live.plan = { input, snapshot, token, expiresAt, items, bulk };
+    return structuredClone({ token, expiresAt, steps: items.map(i => i.step), rules, settings });
+  }
+
+  private async planBulkItem(live: Live, row: SyncRow | undefined, choice: GuideChoice): Promise<PlanItem> {
+    const { itemId, action } = choice;
+    if (!row) return { choice, step: { itemId, title: 'Unavailable skill', action: 'skip', revision: null,
+      targetIds: [], detail: '', problem: 'This skill is no longer available. Refresh your library.' } };
+    const old = live.distribution.rules[itemId];
+    const block = (problem: string) => ({ choice, step: stepFor(row, 'skip', '', problem) });
+    if (action === 'skip') {
+      if (row.local?.deleted) return block('This skill is in the trash.');
+      if (!old && !row.follow && !row.queued && !row.local?.approved && row.cloud.state === 'none')
+        return block('This draft is already local.');
+      const detail = row.local ? 'Keep local files and stop syncing here.' : 'Stop syncing here. No local files to keep or download.';
+      const step = stepFor(row, 'skip', detail + (row.queued ? ' Cancel queued uploads.' : ''));
+      step.revision = row.local?.revision ?? null;
+      return { choice, rule: changeRule(old, choice, live.device), step };
+    }
+    const problem = bulkProblem(row, old, live.device);
+    if (problem) return block(problem);
+    if (row.cloud.state === 'none') {
+      // Only a brand-new publication uses a transfer. Reuse approval, risk and signature checks with no install.
+      return this.planItem(live, row, choice, [], true);
+    }
+    // Core exclusions also apply when this desktop is itself excluded.
+    if (action === 'core' && old?.scope === 'core' && !assigned(old, live.device))
+      return block('Already in Core. This machine stays excluded. Review the assignment in Manage machines to change it.');
+    const rule = changeRule(old, choice, live.device);
+    const step = stepFor(row, 'assign', 'Use the published revision. Each machine checks its own sync permissions.');
+    return { choice, rule, step };
+  }
+
+  private async planItem(live: Live, row: SyncRow, choice: GuideChoice, targets: string[], publishing = false): Promise<PlanItem> {
+    const { itemId, action } = choice;
+    const old = live.distribution.rules[itemId], variant = old?.variants[live.device];
+    const local = live.local.managed[itemId];
+    if (choice.deviceIds) this.checkDevices(choice.deviceIds);
+    if (action === 'selected' && !choice.deviceIds?.length) invalid('Choose at least one machine for this skill.');
+    const rule = changeRule(old, choice, live.device);
+    if (rule && action === 'core' && choice.deviceIds && !publishing) {
+      if (!choice.deviceIds.length) invalid('Keep at least one machine in Core.');
+      rule.excluded = this.devices().map(d => d.id).filter(id => !choice.deviceIds!.includes(id));
+    }
+    const skip = (detail: string, problem = ''): PlanItem => ({ choice, rule, step: stepFor(row, 'skip', detail, problem) });
+    const assign = (detail: string): PlanItem => ({ choice, rule, step: stepFor(row, 'assign', detail) });
+    const block = (problem: string) => skip('Review this skill separately.', problem);
+    if (action === 'skip') return skip(old ? 'Skip this machine and keep local copies.' : 'Keep this skill local.');
+    if (!rule) return block('This skill has no Cloud assignment yet.');
+    const remove = action === 'removeCore' || action === 'removeHere';
+    const outgoing = publishing || (row.cloud.state === 'none' && (action === 'core' || action === 'selected') && !old);
+    if (!outgoing || row.cloud.state !== 'none') {
+      const problem = cloudProblem(row);
+      if (problem) return block(problem);
+    }
+    if (remove && !old) return block('This skill has no Cloud assignment yet.');
+    if (remove && variant) return assign('Stop following the shared version and preserve the customization here.');
+    const reviewed = publishing && row.cloud.current && live.libraryId
+      ? await this.deps.rpc('cloudLocal.conflictBase', { itemId, revision: row.local?.revision, libraryId: live.libraryId }) : null;
+    this.guard(live, true);
+    const promote = publishing && row.cloud.current && (variant?.base === row.cloud.current.revision || reviewed === row.cloud.current.revision);
+    if (variant && action !== 'returnCore' && !promote) {
+      if (!outgoing && (action === 'selected' || action === 'core')) return assign('Keep the customized version here.');
+      return block('Return to the shared version before replacing this customization.');
+    }
+    if (action === 'returnCore' && (!variant || variant.revision !== row.local?.revision || old.scope === 'removed'))
+      return block('Review the current customization first.');
+    if (old?.scope === 'removed' && action === 'receive') return block('Choose Core or selected machines to restore this skill.');
+    if (!outgoing && !old && action === 'core') rule.pending = false;
+    if (!outgoing && !remove && !assigned(rule, live.device)) return assign('Update the assigned machines.');
+    if (!outgoing && !remove && rule.pending && !row.cloud.current?.byThisMachine)
+      return assign('Wait for Sync all machines before installing here.');
+    const problem = localProblem(row);
+    if (problem) return block(problem);
+    if (outgoing) {
+      if (!row.local?.approved || row.can.publish) return block(row.can.publish || 'Approve this revision first.');
+      if (!promote && row.cloud.current && (local?.active ? local.revision !== row.cloud.current.revision : row.relation === 'diverged'))
+        return block('Review the new Cloud version before publishing local changes.');
+    } else if (!remove && action !== 'returnCore' && row.local && row.local.approved !== row.cloud.current?.revision &&
+      (row.relation === 'local-newer' || row.relation === 'diverged' || (local && row.local.approved !== local.revision)))
+      return block('Compare the local and Cloud revisions before replacing local changes.');
+    if (remove && !local?.active) return assign('Change the assignment and keep unmanaged copies.');
+    if (remove && local.revision !== row.local?.approved) return block('Review the changed local skill before removing copies.');
+    const places = destinations(row, targets);
+    if (!publishing && places.problem && (remove || assigned(rule, live.device))) return block(places.problem);
+    const request: TransferRequest = {
+      itemId, automatic: false, action: outgoing ? 'publish' : remove ? 'remove' : 'receive',
+      revision: outgoing ? row.local!.approved! : remove ? local.revision : row.cloud.current!.revision!,
+      targetIds: remove ? local.targetIds : !publishing && assigned(rule, live.device) ? places.targetIds : [],
+      ...(action === 'returnCore' ? { returnCore: true } : {}),
+    };
+    try {
+      const ticket = await this.transfers.preview(request, () => this.guard(live, true));
+      return { choice, rule, ticket, step: ticket.step };
+    } catch (error) {
+      this.guard(live, true);
+      return block(publicError(error).message);
+    }
+  }
+  private async beginBatch(live: Live, view: SyncView, { publish, setup }: { publish: boolean; setup?: boolean }) {
+    // Two blank folders (or two clones with an identity but no releases) can both discover an empty account.
+    // Claim the reviewed digest before changing even the reporting choice. Only verified discovery can join.
+    const first = publish && (!live.libraryId || view.rows.every(row => row.cloud.state === 'none'));
+    const scope = first ? this.deps.sync.guidedScope() : null;
+    const check = () => { this.guard(live, true); scope?.check(); };
+    check();
+    if (scope) {
+      const access = this.deps.cloud.libraryAccess();
+      if (!access) throw stale();
+      const decision = await live.transport.mutation('distribution:claimFirstLibrary', {
+        libraryId: scope.libraryId, keyGeneration: access.keyGeneration(), uploadsSince: this.deps.uploadsSince?.() ?? 0,
+      });
+      check();
+      if (!['claimed', 'existing', 'join', 'busy'].some(state => state === decision)) throw stale();
+      if (decision !== 'claimed' && !(decision === 'existing' && live.libraryId === scope.libraryId)) {
+        if (live.libraryId) throw new SyncError('LIBRARY_MISMATCH', 'Another library is being shared. Refresh Machines and open the matching library.');
+        throw new SyncError('JOIN_REQUIRED', 'Another machine started sharing. Refresh Machines and join the Cloud library when it appears. If setup stopped, try again later.');
+      }
+    }
+    if (setup && live.local.setup !== 'complete') {
+      // Retire a legacy "include future skills" choice before any change can trigger an inventory upload.
+      await this.deps.report([]);
+      check();
+      live.reported = hash([]);
+    }
+    if (!publish || live.libraryId) return;
+    live.creating = true;
+    try {
+      live.libraryId = await this.deps.sync.ensureLibrary(check);
+    } finally { live.creating = false; }
+    this.guard(live, true);
+    live.stops.splice(0).forEach(stop => stop());
+    this.watch(live);
+    await this.read(live, 0);
+  }
+  private remember(local: SavedGuide, step: GuideStep, active: boolean) {
+    const { itemId, revision, targetIds } = step;
+    if (!revision) throw stale();
+    delete local.privateIds[itemId];
+    local.managed[itemId] = { revision, targetIds: [...targetIds], active };
+  }
+  private async perform(live: Live, item: PlanItem) {
+    const guard = () => this.guard(live, true);
+    if (item.step.problem) return result(item.step, false);
+    if (!item.ticket) return result(item.step, true);
+    try {
+      guard();
+      return await this.transfers.apply(item.ticket, guard);
+    } catch (error) {
+      guard();
+      return result(item.step, false, publicError(error).message);
+    }
+  }
+  private async apply(live: Live, view: SyncView, plan: Plan) {
+    const { input, items } = plan;
+    const accepted = new Set(items.filter(item => !item.step.problem).map(item => item.choice.itemId));
+    if (plan.bulk === 'local') this.deps.sync.keepLocal(accepted);
+    const publish = items.some(item => item.step.action === 'publish' && !item.step.problem);
+    await this.beginBatch(live, view, { publish, setup: input.setup });
+    const local = structuredClone(live.local);
+    if (input.setup) {
+      local.setup = 'complete';
+      local.settings = input.settings;
+      local.mappings = Object.fromEntries(input.settings.targetIds.map(id => [id, live.mappings[id]]));
+    }
+    for (const row of view.rows) {
+      if (plan.bulk !== 'local' && row.follow && (input.setup || accepted.has(row.itemId))) {
+        this.guard(live, true);
+        await this.deps.sync.setFollow(row.itemId, false);
+      }
+    }
+    this.guard(live, true);
+    const rules = { ...live.distribution.rules };
+    const outcomes: GuideOutcome[] = [];
+    let interrupted = '';
+    for (const item of items) {
+      const { choice, step, rule } = item;
+      const { itemId } = choice;
+      if (item.ticket && !step.problem) {
+        try { await this.read(live, input.version); }
+        catch (error) {
+          if (!plan.bulk) throw error;
+          this.guard(live, true);
+          interrupted = publicError(error).message;
+          break;
+        }
+      }
+      const outcome = await this.perform(live, item);
+      this.guard(live, true);
+      outcomes.push(outcome);
+      if (!outcome.ok) continue;
+      if (rule) rules[itemId] = rule;
+      if (choice.action === 'skip') {
+        if (plan.bulk === 'local' || (!rule && view.rows.some(row => row.itemId === itemId && row.local))) local.privateIds[itemId] = true;
+        delete local.managed[itemId];
+      } else if (item.ticket && rule) {
+        this.remember(local, step, assigned(rule, live.device));
+        for (const id of step.targetIds) local.mappings[id] = live.mappings[id];
+      } else if (rule && assigned(rule, live.device)) delete local.privateIds[itemId];
+    }
+    // Keep the local restriction even if a concurrent assignment prevents writing the exclusion.
+    if (plan.bulk === 'local') this.save(live, local);
+    if (!interrupted) {
+      try { await this.write(live, rules); }
+      catch (error) {
+        if (!plan.bulk) throw error;
+        this.guard(live, true);
+        interrupted = publicError(error).message;
+      }
+    }
+    if (interrupted) {
+      // Publication and assignment are separate commits. A failed map write cannot undo a release.
+      live.outcomes = items.map(({ step }, index) => {
+        if (step.problem) return result(step, false);
+        const previous = outcomes[index];
+        if (previous && !previous.ok) return previous;
+        const detail = plan.bulk === 'local' ? 'Sync stopped here. The Cloud exclusion is unconfirmed.'
+          : previous && step.action === 'publish' ? 'Published. The assignment is unconfirmed.' : 'Assignment unconfirmed.';
+        return result(step, false, detail + ' ' + interrupted);
+      });
+      return;
+    }
+    if (plan.bulk !== 'local') {
+      this.resumeSharing(live, local);
+      this.save(live, local);
+    }
+    live.outcomes = outcomes;
+    if (plan.bulk) {
+      const saved = new Set(outcomes.filter(o => o.ok).map(o => o.itemId));
+      for (const id of saved) live.failed.delete(id);
+      live.review = live.review.filter(step => !saved.has(step.itemId));
+    } else {
+      live.failed.clear();
+      live.review = items.filter(i => i.step.problem).map(i => i.step);
+    }
+  }
+
+  private resumeSharing(live: Live, local: SavedGuide) {
+    const resumed = Object.keys(live.local.privateIds).filter(id => !local.privateIds[id]);
+    if (resumed.length) this.deps.sync.resumeSharing(resumed);
+  }
+
+  private async scope(live: Live, view: SyncView, input: GuideScopeInput) {
+    const { itemId, deviceIds, scope } = input;
+    if (input.version !== live.distribution.version) throw stale();
+    const old = live.distribution.rules[itemId], row = view.rows.find(r => r.itemId === itemId);
+    if (!old || !row || cloudProblem(row)) throw stale();
+    this.checkDevices(deviceIds);
+    if (!deviceIds.length) invalid('Keep at least one machine or remove the skill from Core.');
+    const next = changeRule(old, { itemId, action: scope, deviceIds }, live.device)!;
+    if (scope === 'core') {
+      const trusted = this.devices().map(d => d.id);
+      next.excluded = [...old.excluded.filter(id => !trusted.includes(id)), ...trusted.filter(id => !deviceIds.includes(id))];
+    }
+    await this.write(live, { ...live.distribution.rules, [itemId]: next });
+  }
+
+  private async afterApproval(live: Live, view: SyncView, input: GuideApprovalInput) {
+    const { action, itemId, revision, deviceIds } = input;
+    const row = view.rows.find(r => r.itemId === itemId);
+    if (!row || localProblem(row) || row.local?.approved !== revision) throw stale();
+    const local = structuredClone(live.local);
+    if (action === 'local') {
+      delete local.managed[itemId];
+      local.privateIds[itemId] = true;
+      this.save(live, local);
+      live.outcomes = [result(stepFor(row, 'skip', 'Kept local.'), true)];
+      return;
+    }
+    if (input.version !== live.distribution.version) throw stale();
+    const old = live.distribution.rules[itemId];
+    if (action === 'customize') {
+      if (!old || old.scope === 'removed' || cloudProblem(row) || !row.cloud.current?.revision) throw stale();
+      const reviewed = await this.deps.rpc('cloudLocal.conflictBase', { itemId, revision, libraryId: live.libraryId });
+      this.guard(live, true);
+      const base = typeof reviewed === 'string' && /^[a-f\d]{64}$/.test(reviewed) ? reviewed :
+        old.variants[live.device]?.base ?? local.managed[itemId]?.revision ?? row.cloud.current.revision;
+      const rule = { ...old, variants: { ...old.variants, [live.device]: { base, revision } } };
+      await this.write(live, { ...live.distribution.rules, [itemId]: rule });
+      live.outcomes = [result(stepFor(row, 'assign', 'Kept the customization on this machine.'), true)];
+      return;
+    }
+    if (action === 'publish' && (!old || old.scope === 'removed')) throw stale();
+    const choice: GuideChoice = action === 'publish'
+      ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
+      : { itemId, action, deviceIds };
+    // Approval confirms publishing. Local installs still require this machine's signed-build policy or a separate preview.
+    const item = await this.planItem(live, row, choice, [], true);
+    this.guard(live, true);
+    if (action === 'publish') {
+      item.rule = structuredClone(old);
+      delete item.rule.variants[live.device];
+    }
+    if (!item.step.problem) {
+      await this.beginBatch(live, view, { publish: true });
+      await this.read(live, input.version);
+    }
+    const outcome = await this.perform(live, item);
+    this.guard(live, true);
+    live.outcomes = [outcome];
+    if (!outcome.ok || !item.rule) return;
+    await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
+    this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
+    this.resumeSharing(live, local);
+    this.save(live, local);
+    await this.deps.sync.refresh();
+    this.guard(live);
+    await this.reconcile(live, this.deps.sync.view());
+  }
+
+  private async reconcile(live: Live, view: SyncView) {
+    if (live.local.setup !== 'complete' || !live.libraryId) return;
+    const review: GuideStep[] = [], outcomes: GuideOutcome[] = [];
+    const { version, rules } = live.distribution;
+    const trusted = this.deps.writeTrust();
+    const ready: (Task & { key: string })[] = [];
+    for (const row of view.rows) {
+      const { itemId } = row, rule = rules[itemId];
+      if (!rule) continue;
+      const task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
+      if (!task) { live.failed.delete(itemId); continue; }
+      const { step, request } = task;
+      const key = hash([request, row, rule, live.local.settings, live.mappings]);
+      const failure = live.failed.get(itemId);
+      if (failure?.key === key) step.problem ||= failure.problem;
+      if (view.readOnly) step.problem ||= 'Check your Kiln Cloud access before syncing.';
+      if (step.problem) review.push(step);
+      else ready.push({ ...task, key });
+    }
+    // Collect all review items even if a live change interrupts the first transfer.
+    live.review = review;
+    if (ready.length > maxAutomaticBatch) this.schedule();
+    for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
+      const { itemId } = request;
+      const changes = live.changed;
+      const guard = () => {
+        this.guard(live, true);
+        if (!this.deps.writeTrust() || changes !== live.changed) throw stale();
+      };
+      let outcome: GuideOutcome;
+      try {
+        guard();
+        const ticket = await this.transfers.preview(request, guard);
+        guard();
+        if (ticket.step.problem) outcome = result(ticket.step, false);
+        else {
+          // Re-read the signed assignment just before writing. A live invalidation during apply also trips the guard.
+          await this.read(live, version);
+          guard();
+          if (request.targetIds.length) {
+            const catalog = await this.deps.rpc('cloudLocal.catalog', {}) as ReturnType<CloudLocal['catalog']>;
+            guard();
+            if (request.targetIds.some(id => catalog.targets.find(t => t.targetId === id)?.mapping !== live.local.mappings[id])) throw stale();
+          }
+          outcome = await this.transfers.apply(ticket, guard);
+        }
+      } catch (error) {
+        this.guard(live);
+        if (live.changed !== changes || live.distribution.version !== version) { this.schedule(); break; }
+        outcome = result(step, false, publicError(error).message);
+      }
+      this.guard(live);
+      outcomes.push(outcome);
+      if (outcome.ok) {
+        const local = structuredClone(live.local);
+        this.remember(local, step, request.action !== 'remove');
+        this.save(live, local);
+        live.failed.delete(itemId);
+      } else {
+        live.failed.set(itemId, { key, problem: outcome.detail });
+        review.push({ ...step, problem: outcome.detail });
+      }
+    }
+    this.guard(live);
+    if (outcomes.length) live.outcomes = outcomes;
+    const count = outcomes.filter(o => o.ok).length;
+    if (count) {
+      await this.report(live);
+      this.guard(live);
+      if (live.local.settings.notifications) this.deps.notify?.(`Kiln Cloud synced ${count} skill${count === 1 ? '' : 's'} on this machine.`);
+    }
+  }
+}

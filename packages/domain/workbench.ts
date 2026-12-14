@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { youtubeAuthSchema, analysisSchema, scoreSchema, approvalSchema, authoringSchema, distinctSchema, hashSchema, idSchema, itemSchema, observationSchema, revisionSchema, statusSchema, targetSchema, trialSchema, type Activity, type Analysis, type Authoring, type DuplicateGroup, type Installs, type Item, type ItemDetail, type Observation, type ProviderId, type RepositoryState, type Revision, type Score, type ScoreSummary, type Settings, type SkillListing, type Snapshot, type Usage } from '../protocol/schema';
+import { youtubeAuthSchema, analysisSchema, scoreSchema, approvalSchema, authoringSchema, distinctSchema, hashSchema, idSchema, itemSchema, observationSchema, revisionSchema, statusSchema, standardTargetSchema, targetSchema, trialSchema, type Activity, type Analysis, type Authoring, type DuplicateGroup, type Installs, type Item, type ItemDetail, type Observation, type ProviderId, type RepositoryState, type Revision, type Score, type ScoreSummary, type Settings, type SkillListing, type Snapshot, type Usage } from '../protocol/schema';
 import { atomicWrite, bundleFiles, digest, noLinks, now, readJson, safeRelative, withLock, writeJson } from '../storage/files';
 import { RecordFolder } from '../storage/records';
 import { SearchIndex } from '../storage/search';
@@ -20,6 +20,7 @@ import { collectionPath, collectionTree, isWithin, leafOf, parentOf, placeCollec
 import { defaultTags, distinctKeys, duplicateGroups, signature, type Signature } from './duplicates';
 import { flagOnlyChange, listingChars, readInvocation } from './invocation';
 import { entryTypes } from '../agent/distill';
+import { checkDestination, resolveDestinations } from './skill-destinations';
 
 const themeSetting = z.enum(['light', 'dark', 'system']);
 const localExclusions = z.array(z.string()).catch([]).default([]);
@@ -1169,7 +1170,7 @@ export class Workbench {
     writeJson(file, event); this.observationRecords.forget(path.basename(file)); return { duplicate: false };
   }
   enroll(input: unknown) {
-    const data = targetSchema.omit({ id: true, machine: true }).parse(input);
+    const data = standardTargetSchema.omit({ id: true, machine: true }).parse(input);
     invariant(!data.skillFolder || data.provider === 'codex', 'INVALID_TARGET', 'The Codex-specific folder belongs to a Codex environment.');
     invariant(path.isAbsolute(data.root) && fs.statSync(data.root).isDirectory(), 'INVALID_PATH', 'Choose an existing absolute target folder.'); noLinks(data.root);
     invariant(!path.resolve(data.root).startsWith(path.resolve(this.canonical)), 'INVALID_TARGET', 'The canonical library cannot also be a deployment target.');
@@ -1178,6 +1179,20 @@ export class Workbench {
       if (existing) return existing;
       const target = targetSchema.parse({ ...data, id: randomUUID(), machine: 'local' }); this.writeRecord(this.targetRecords, target.id, target); return target;
     });
+  }
+  private destinationRoots(home: string, projects: string[]) {
+    return { home, library: this.root, privateRoot: path.dirname(this.local), projects: [...projects, ...this.targets().filter(t => t.scope === 'project').map(t => t.root)] };
+  }
+  checkDestination(input: unknown, home = process.env.KILN_HOME ?? os.homedir(), projects: string[] = []) {
+    return checkDestination(input, this.destinationRoots(home, projects));
+  }
+  prepareDestinations(input: unknown, home = process.env.KILN_HOME ?? os.homedir(), projects: string[] = []) {
+    return this.mutate(() => {
+      const targets = this.targets();
+      const selected = resolveDestinations(input, this.destinationRoots(home, projects), targets);
+      for (const target of selected) if (!targets.some(t => t.id === target.id)) this.writeRecord(this.targetRecords, target.id, target);
+      return selected.map(t => t.id);
+    }, undefined, false);
   }
   /** Forgets an enrolled environment. Files already installed there stay as they are; their receipts become historical. */
   removeTarget(input: unknown) {
@@ -1597,9 +1612,10 @@ export class Workbench {
    * revision is approved on this machine (that approval and its installed copies stay as they are), or already this revision.
    * Working files edited outside Kiln are saved as a draft first, and then block it like any draft. `expect` is the current
    * revision the caller previewed (null for an item it found absent). `guard` runs under the library lock before anything is
-   * written (Git checks). Never approves and never installs.
+   * written (Git checks). Only the dedicated conflict review can supply `reviewedDraft`, separately from untrusted
+   * input, to resolve that exact local draft. Its immutable revision stays in history. Never approves and never installs.
    */
-  adoptRevision(input: unknown, guard?: () => void): { item: Item; created: boolean; changed: boolean } {
+  adoptRevision(input: unknown, guard?: () => void, conflict?: { reviewedDraft: string; beforeSave: () => void }): { item: Item; created: boolean; changed: boolean } {
     const data = z.strictObject({ itemId: idSchema, expect: hashSchema.nullable(), hash: hashSchema, hashVersion: z.union([z.literal(1), z.literal(2)]), value: authoringSchema, summary: z.string().trim().min(1).max(500), author: z.string().trim().min(1).max(100) }).parse(input);
     const value = data.value;
     invariant(value.kind === 'skill', 'NOT_A_SKILL', 'Only skills can be received.');
@@ -1610,6 +1626,7 @@ export class Workbench {
     return this.mutate(() => {
       guard?.();
       const save = (item: Item, revision: Revision) => {
+        conflict?.beforeSave();
         this.cleanSaved.add(`${item.id}:${revision.hash}`); this.persistSoon();
         const journal = path.join(this.canonical, '.transactions', `${item.id}.json`);
         writeJson(journal, { item, revision });
@@ -1629,7 +1646,7 @@ export class Workbench {
       invariant(item.kind === 'skill', 'NOT_A_SKILL', 'This item is not a skill here.');
       invariant(!item.conflictHeads?.length, 'GIT_CONFLICT', 'This skill has an unresolved conflict from GitHub. Resolve it first.');
       if (item.revision === data.hash) return { item, created: false, changed: false };
-      invariant(this.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local'), 'LOCAL_DRAFT_CONFLICT', 'This skill has a draft here that is not approved. Approve or restore it first; your draft was not replaced.');
+      invariant(item.revision === conflict?.reviewedDraft || this.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local'), 'LOCAL_DRAFT_CONFLICT', 'This skill has a draft here that is not approved. Approve or restore it first; your draft was not replaced.');
       const { content: _content, files: _files, ...metadata } = value;
       // The item stays filed where it is here: collections are organisation, and moving never makes a revision.
       const updated: Item = { ...item, ...metadata, collection: item.collection, revision: data.hash, status: 'captured', updatedAt: now() };

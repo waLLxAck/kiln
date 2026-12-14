@@ -17,6 +17,7 @@ import './installs.css';
 import { canKeep, keepExplanation } from './KeepChanges';
 import { InvocationToggle } from './Invocation';
 import { McpInstalls } from './Mcp';
+import { SkillMachines, useLibraryOverview } from './LibraryCloud';
 
 const closedKey = 'kiln-rail-closed';
 const closedSections = (): string[] => { try { const value = JSON.parse(localStorage.getItem(closedKey) ?? '[]'); return Array.isArray(value) ? value : []; } catch { return []; } };
@@ -62,6 +63,7 @@ export type RailProps = {
  */
 export function ItemRail({ detail, snapshot, providers, installations, events, sameTitle, editing, perform, refresh, onAction, onToggleInstall, onSetup, onMachines, onInvocation, onOpenTests, onOpenHistory, approveInHeader = false, sourceInHeader = false, places = new Map() }: RailProps) {
   const { item, revision } = detail;
+  const overview = useLibraryOverview(), guide = overview.guide;
   const [tag, setTag] = useState('');
   const isSource = item.kind === 'source';
   const shelved = ['archived', 'rejected'].includes(item.status);
@@ -155,6 +157,10 @@ export function ItemRail({ detail, snapshot, providers, installations, events, s
       {item.kind === 'instruction'
         ? <button className="rail-mini" disabled={!approvals.length} title={approvals.length ? 'Install an approved revision, including an earlier one, into a folder Kiln manages.' : 'Approve a revision first; only approved revisions are installed.'} onClick={() => onAction('deploy')}><Rocket size={12} />Install an approved revision…</button>
         : !item.deletedAt && <button className="rail-mini" title="Install into a project folder on this machine: one you used before, or any folder." onClick={() => onAction('install-project')}><FolderPlus size={12} />Install into project…</button>}
+    </Section>}
+
+    {item.kind === 'skill' && !item.deletedAt && guide && <Section id="cloud" title="Machines and versions" count={guide.devices.length}>
+      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} />
     </Section>}
 
     {item.kind === 'mcp' && <McpInstalls item={item} valid={!detail.validation.length} approved={currentApproved} perform={perform} refresh={refresh}>{(count, tone, body) => <Section id="installs" title="Installs" count={count} tone={tone}>{body}</Section>}</McpInstalls>}

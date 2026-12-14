@@ -3,7 +3,7 @@
 import './fonts/fonts.css';
 import './styles.css';
 import { downloadButton, refineMacDownload, siteFooter, siteHeader } from './chrome';
-import { cloudGuide, downloads, installGuide, kofi, primaryDownload, releases, selfHostGuide, support, version } from './content';
+import { cloudGuide, downloads, guidedSyncGuide, installGuide, kofi, primaryDownload, releases, selfHostGuide, support, version } from './content';
 import { bindTidy, drawDoodle, folderMarks, folderNotes, foldersMarkup } from './folders';
 import { createInk } from './ink';
 import { bindNewSkills, newSkillMarks, newSkillNotes, newSkillsMarkup } from './new-skills';
@@ -40,10 +40,11 @@ function screenshotsMarkup() {
 // Pages also builds before the tag ships. Only describe controls in the download actually offered.
 const release = /^(\d+)\.(\d+)\.\d+$/.exec(version);
 const hasLocalAndCloud = release && (Number(release[1]) > 0 || Number(release[2]) >= 26);
+const hasGuidedSync = release && (Number(release[1]) > 0 || Number(release[2]) >= 27);
 
 function closing() {
   const library = hasLocalAndCloud
-    ? 'Start with a free local library to keep it on this machine without GitHub. With a GitHub library, Kiln publishes the exact revision you approve to your repository.'
+    ? 'Start with a free local library to keep it on this machine without GitHub. In a GitHub library, Kiln publishes your own approvals to your repository. Publishing a skill received from Cloud to GitHub takes separate confirmation.'
     : 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.';
   const signIn = version === '0.26.0'
     ? 'Sign in with Google in your browser and enter the code from Kiln.'
@@ -58,6 +59,10 @@ function closing() {
     ['Is Kiln free?', `Yes. The app, CLI and GitHub sync are free and MIT licensed. No subscription required. If Kiln saves you time, you can <a href="${kofi}">support it on Ko-fi</a>. <a href="${support}">Other ways to help</a>.`],
     ['Do I need Kiln Cloud?', `No. You can <a href="${selfHostGuide}">run your own server</a> if you want sync without GitHub. The hosted development pilot is invitation-only. Use only synthetic, non-sensitive data. There’s no public signup or payment.${connect}`],
   ];
+  if (hasGuidedSync) faq.push([
+    'How do I sync skills across machines?',
+    `The regular download includes <a href="${guidedSyncGuide}">guided Cloud sync</a>. Choose Core for all trusted machines, Selected machines for a few, or Local only. Review skills and folders before you confirm the first upload, or choose Later for manual sync. Check Cloud status in the sidebar and compare copies in Machines. The hosted pilot requires local confirmation for installs, updates and removals.`,
+  ]);
   return `<section class="closing" id="download" aria-labelledby="download-title">
     <div class="get-kiln">
       <h2 id="download-title">Point it at your own skill folders.</h2>

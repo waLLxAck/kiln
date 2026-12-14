@@ -1,4 +1,5 @@
-import { skillLocation, skillLocationLabel, targetSkillsFolder, sharedSkillReaders, compatibilityChecked } from '../../../packages/providers/skill-locations';
+import { useSkillApproval } from './CloudSkillApproval';
+import { skillLocation, skillLocationLabel, targetSkillLabel, targetSkillsFolder, sharedSkillReaders, compatibilityChecked } from '../../../packages/providers/skill-locations';
 import { agentFolder } from '../../../packages/domain/agent-folder';
 import { useContext, useState } from 'react';
 import { Check, CircleArrowUp, Download, FileDiff, FolderOpen, Link2, Settings, TriangleAlert } from 'lucide-react';
@@ -35,8 +36,8 @@ function toggleLocations(item: Item, providers: Provider[], targets: Target[]) {
   return providers.filter(p => item.kind === 'agent' ? p.id === item.agent?.provider : p.id !== 'copilot').map(p => ({ provider: p, target: personalTarget(targets, providers, p.id) })).filter(l => l.target) as { provider: Provider; target: Target }[];
 }
 export const toggleTargets = (item: Item, providers: Provider[], targets: Target[]) => toggleLocations(item, providers, targets).map(l => l.target);
-/** Personal copies in the client-specific Codex or Copilot folders, listed in their own disclosure under the toggles. */
-export const clientSpecific = (item: Item, copy: Installation) => item.kind === 'skill' && copy.scope !== 'project' && (copy.location === 'codex' || copy.location === 'copilot');
+/** Separate personal copies, listed in their own disclosure under the toggles. */
+export const clientSpecific = (item: Item, copy: Installation) => item.kind === 'skill' && copy.scope !== 'project' && (copy.location === 'codex' || copy.location === 'copilot' || copy.location === 'custom');
 /** Primary folders stay visible; client-specific copies are available on demand. */
 export function SkillToggles({ item, providers, snapshot, installations, onToggle, onSetup }: { item: Item; providers: Provider[]; snapshot: Snapshot; installations: Installation[]; onToggle: (provider: ProviderId, targetId?: string) => void; onSetup: () => void }) {
   const locations = toggleLocations(item, providers, snapshot.targets);
@@ -45,11 +46,11 @@ export function SkillToggles({ item, providers, snapshot, installations, onToggl
   const toggle = (provider: Provider, target: Target) => {
     const { state } = skillState(item, target, installations);
     return <button key={target.id} className={`skill-toggle ${state}`} title={`${stateHint[state]} ${target.root}/${item.kind === 'agent' ? agentFolder(target.provider, target.scope) : targetSkillsFolder(target)}`} aria-pressed={state !== 'off'} onClick={() => onToggle(provider.id, target.id)}>
-      {state === 'on' ? <Check size={14} /> : state === 'linked' ? <Link2 size={14} /> : state === 'off' ? <Download size={14} /> : state === 'outdated' ? <CircleArrowUp size={14} /> : <TriangleAlert size={14} />}<span>{item.kind === 'agent' ? provider.label : skillLocationLabel[skillLocation(target)]}</span><small>{state === 'off' ? 'Install' : state === 'on' ? 'Installed' : state === 'outdated' ? 'Update' : state === 'found' ? 'found' : state === 'linked' ? 'linked' : state === 'differs' ? 'differs' : 'edited'}</small>
+      {state === 'on' ? <Check size={14} /> : state === 'linked' ? <Link2 size={14} /> : state === 'off' ? <Download size={14} /> : state === 'outdated' ? <CircleArrowUp size={14} /> : <TriangleAlert size={14} />}<span>{item.kind === 'agent' ? provider.label : targetSkillLabel(target)}</span><small>{state === 'off' ? 'Install' : state === 'on' ? 'Installed' : state === 'outdated' ? 'Update' : state === 'found' ? 'found' : state === 'linked' ? 'linked' : state === 'differs' ? 'differs' : 'edited'}</small>
     </button>;
   };
   return <div className="installation-locations"><div className="skill-toggles" role="group" aria-label="Installed for">{locations.map(({ provider, target }) => toggle(provider, target))}{!locations.length && <button className="button" onClick={onSetup}><Settings size={15} />Set up install locations</button>}</div>
-    {item.kind === 'skill' && <details className="other-copies"><summary>Client-specific copies{extras.length ? ` (${extras.length})` : ''}</summary><p className="small muted">These are separate folders. Codex and Copilot can also read the shared Agents installation. Folder presence does not prove a client has loaded it.</p><div className="skill-toggles">{extraTargets.map(target => toggle(providers.find(p => p.id === target.provider)!, target))}</div>{extras.map(copy => <div key={copy.destination}><b>{skillLocationLabel[copy.location!]}</b><span className="muted small"> · {copy.linked ? 'linked' : copy.matches ? 'matches library' : 'differs from library'}</span><code className="path-text">{copy.destination}</code></div>)}{!extras.length && <p className="small muted">No client-specific copies found in the configured homes or projects.</p>}<button className="text-button" onClick={onSetup}>Manage locations in Settings</button></details>}
+    {item.kind === 'skill' && <details className="other-copies"><summary>Client-specific copies{extras.length ? ` (${extras.length})` : ''}</summary><p className="small muted">These are separate folders. Codex and Copilot can also read the shared Agents installation. Folder presence does not prove a client has loaded it.</p><div className="skill-toggles">{extraTargets.map(target => toggle(providers.find(p => p.id === target.provider)!, target))}</div>{extras.map(copy => <div key={copy.destination}><b>{copy.location === 'custom' ? extraTargets.find(t => t.id === copy.targetId)?.name ?? skillLocationLabel.custom : skillLocationLabel[copy.location!]}</b><span className="muted small"> · {copy.linked ? 'linked' : copy.matches ? 'matches library' : 'differs from library'}</span><code className="path-text">{copy.destination}</code></div>)}{!extras.length && <p className="small muted">No client-specific copies found in the configured homes or projects.</p>}<button className="text-button" onClick={onSetup}>Manage locations in Settings</button></details>}
   </div>;
 }
 
@@ -67,23 +68,31 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const { state, installation } = skillState(item, target, installations);
   const github = useContext(PublishesToGitHub);
   // Project copies name their project, since every project has its own Claude or Agents folder.
-  const label = `${target.scope === 'project' ? `${target.name} · ` : ''}${item.kind === 'agent' ? provider.label : skillLocationLabel[skillLocation(target)]}`;
+  const label = `${target.scope === 'project' ? `${target.name} · ` : ''}${item.kind === 'agent' ? provider.label : targetSkillLabel(target)}`;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   // A "differs" or "drifted" verdict opens with the file comparison visible, so the decision is made on evidence rather than a label.
   const [comparing, setComparing] = useState(state === 'differs' || state === 'drifted');
-  const destination = installation?.destination ?? (item.kind === 'agent' ? `${target.root}/${agentFolder(target.provider, target.scope)}/${item.agent?.filename}` : `${target.root}/${targetSkillsFolder(target)}\\${item.title}`);
-  const run = async (action: () => Promise<{ method?: string; destination: string }>, message: string) => { setBusy(true); setError(''); try { const result = await action(); onDone(message.replace('{method}', result.method ?? '')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); } };
-  const install = (replace = false) => run(() => api('skills.install', { itemId: item.id, targetId: target.id, replace, confirm: true }), `${item.title}: {method} for ${label}. Start a new client session to use it.`);
+  // A skill's folder name comes from SKILL.md, which can differ from the library title. Show its exact parent until installed.
+  const destination = installation?.destination ?? (item.kind === 'agent' ? `${target.root}/${agentFolder(target.provider, target.scope)}/${item.agent?.filename}`
+    : target.skillFolder === 'custom' ? target.root : `${target.root}/${targetSkillsFolder(target)}`);
+  const run = async (action: () => Promise<{ method?: string; destination: string; note?: string }>, message: string) => { setBusy(true); setError(''); try { const result = await action(); onDone(message.replace('{method}', result.method ?? '') + (result.note ?? '')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); } };
+  const install = (replace = false) => run(async () => {
+    const { value, note } = await approval.approve(() => api<{ method: string; destination: string }>('skills.install', {
+      itemId: item.id, targetId: target.id, expectRevision: item.revision, replace, confirm: true,
+    }));
+    return { ...value, note };
+  }, `${item.title}: {method} for ${label}. Start a new client session to use it.`);
   const remove = (force = false) => run(() => api('skills.remove', { itemId: item.id, targetId: target.id, force, confirm: true }), `${item.title} removed from ${label} ({method}). The item stays in your library.`);
   const reveal = () => void api('desktop.revealPath', { path: destination }).catch(e => setError(String(e)));
   const update = () => run(async () => ({ destination, method: updateMessage(item.title, await api<UpdateResult>('skills.update', { itemId: item.id, targetId: target.id })) }), '{method}');
   const keeping = state === 'differs' || state === 'drifted';
   const [kept, setKept] = useState<KeepResult | null>(null);
+  const approval = useSkillApproval(!kept && !approved && state !== 'on' && state !== 'outdated' ? item : undefined, busy);
   if (kept) return <KeptDialog item={item} targetId={target.id} result={kept} installations={installations} onDone={onDone} />;
   const titles: Record<SkillState, string> = { off: `Install for ${label}`, on: `Remove from ${label}`, outdated: `Update available in ${label}`, linked: `Linked copy in ${label}`, found: `Existing copy in ${label}`, differs: `Different version in ${label}`, drifted: `Edited copy in ${label}` };
   return <Modal title={titles[state]} subtitle={item.title} onClose={onClose} wide={comparing}>
     <code className="path-text">{destination}</code>
-    {state === 'off' && <><p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln copies SKILL.md and the bundled files into this folder.'} Clients that read this location can use it in new sessions.</p>{!approved && <p className="notice">{approvesOnInstall(github)}</p>}</>}
+    {state === 'off' && <><p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln creates a folder here using the name in SKILL.md and copies the skill into it.'} Clients that read this location can use it in new sessions.</p>{!approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}</>}
     {state === 'on' && <p>The installed copy is deleted. Your library keeps the item, its history and approvals, and you can install it again later.</p>}
     {state === 'linked' && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer. Removing deletes only the link; the folder it points to is untouched. Replacing it turns it into a real copy managed by Kiln.</p>}
     {state === 'found' && <p>These files are byte-for-byte the same as the approved version, but Kiln did not put them there. Letting Kiln manage the folder records ownership without rewriting anything, so future updates and removal work from here.</p>}
@@ -93,17 +102,18 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     {keeping && <p className="notice">{keepExplanation}</p>}
     {installation && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
     {installation && comparing && <FolderComparison itemId={item.id} targetId={target.id} />}
+    {approval.fields}
     <InlineError error={error} />
     <div className="modal-actions">
       {state !== 'off' && <button className="button" onClick={reveal}><FolderOpen size={14} />Open folder</button>}
       <button className="button" onClick={onClose}>Cancel</button>
-      {state === 'off' && <button className="button primary" disabled={busy} onClick={() => void install()}>Install</button>}
+      {state === 'off' && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>Install</button>}
       {state === 'on' && <button className="button primary" disabled={busy} onClick={() => void remove()}>Remove</button>}
       {state === 'outdated' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove</button><button className="button primary" disabled={busy} onClick={() => void update()}><CircleArrowUp size={14} />Update</button></>}
-      {state === 'linked' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove link</button><button className="button primary" disabled={busy} onClick={() => void install()}>Replace with a copy</button></>}
-      {state === 'found' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove</button><button className="button primary" disabled={busy} onClick={() => void install()}>Let Kiln manage it</button></>}
+      {state === 'linked' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove link</button><button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>Replace with a copy</button></>}
+      {state === 'found' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove</button><button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>Let Kiln manage it</button></>}
       {keeping && <KeepButton item={item} targetId={target.id} disabled={busy} onKept={setKept} onError={setError} reload={reload} />}
-      {(state === 'differs' || state === 'drifted') && <><button className="button danger-text" disabled={busy} onClick={() => void remove(true)}>Remove anyway</button><button className="button primary" disabled={busy} onClick={() => void install(true)}>{state === 'drifted' ? 'Reinstall approved version' : 'Replace with approved version'}</button></>}
+      {(state === 'differs' || state === 'drifted') && <><button className="button danger-text" disabled={busy} onClick={() => void remove(true)}>Remove anyway</button><button className="button primary" disabled={busy || !approval.ready} onClick={() => void install(true)}>{state === 'drifted' ? 'Reinstall approved version' : 'Replace with approved version'}</button></>}
     </div>
   </Modal>;
 }

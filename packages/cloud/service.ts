@@ -12,9 +12,8 @@
  * so (and slow retries), never an unsigned request.
  *
  * What leaves the machine: public keys; the machine's label, platform and Kiln version, encrypted with the library key; and,
- * only once the person turns sharing on for this library, the encrypted inventory of the skills they chose. Turning sharing on
- * or changing it needs the token of the preview the person saw (`preview`), which names this session and library and lists
- * the locations and skills a choice may name; stopping needs nothing and works offline.
+ * only once the person turns sharing on for this library, the encrypted inventory of the skills they chose. Manual sharing
+ * needs the token of the preview the person saw. Guided setup replaces that choice with its exact managed items.
  *
  * Trust (trust.ts): fingerprints are derived here, never taken from the server. Trusting a machine pins exactly its keys; a newly
  * trusted machine uses the library key only after the person also confirms the fingerprint of the machine that trusted it.
@@ -28,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { CLOUD_LIMITS, CLOUD_PROTOCOL, DEVICE_AUDIENCE, canonical, envelopeDigest, payloadAad, readEnrollmentRequest, sha256Hex, utf8, type CanonicalValue } from '../protocol/cloud';
+import { releaseItemKey, releaseLibraryId } from '../protocol/releases';
 import { atomicWrite } from '../storage/files';
 import { buildInventory, compareInventories, itemsByName, sharedUnder, skillKey, type CloudColumn, type CloudComparison, type ItemScope, type SkillLocation } from '../fleet/cloud-compare';
 import { createDeviceSecrets, decryptPayload, encryptPayload, newLibraryKey, signEnvelope, signStatement, unwrapLibraryKey, wrapLibraryKey, type DeviceSecrets } from './crypto';
@@ -122,6 +122,8 @@ const nameSettings = z.object({
 const localKey = z.string().regex(/^[a-f0-9]{64}$/);
 const settingsSchema = nameSettings.extend({
   schemaVersion: z.literal(3),
+  // Marker only. GuidedSync must supply the current selection again after every restart.
+  guided: z.literal(true).optional(),
   sharing: nameSharing.extend({
     scope: localKey.nullable(), library: localInventorySchema.shape.library,
     // Only these scope-bound keys decide consent. The folder names above are display labels, never a fallback.
@@ -149,6 +151,36 @@ const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, s
 const choiceDigest = (s: Settings['sharing']) => sha256Hex(canonical({ scope: s.scope, library: s.library, locations: [...s.locations].sort(), items: [...s.items].sort(), excludedItems: [...s.excludedItems].sort(), later: s.later }));
 const sameLibrary = (s: Settings['sharing'], local: LocalInventory) => s.scope === local.scope && s.library === local.library;
 const itemKey = (scope: string, item: string) => sha256Hex(`kiln-report-item/1\n${scope}\n${item}`);
+const managedIds = z.array(z.string().uuid());
+
+/** An external folder can be attributed by name alone. Only a Kiln-owned copy of an approved item can
+ * appear in a guided report. A newer draft's title is already withheld by DeploymentService.cloudInventory. */
+function guidedCopies(local: LocalInventory) {
+  const approved = new Set(local.skills.filter(skill => skill.approved).map(skill => skill.item));
+  return local.copies.filter(copy => copy.state !== 'external' && copy.approved && approved.has(copy.item));
+}
+
+/** Use the same identity for a guided row and an older UUID row in the live comparison. Keep the original
+ * decrypted inventory unchanged for legacy remote requests, whose install facts require a UUID. */
+function compareReports(account: string, columns: CloudColumn[], local: Pick<LocalInventory, 'library' | 'skills'>) {
+  if (!columns.some(c => c.inventory?.skills.some(s => s.item?.length === 64))) return compareInventories(columns, local);
+  const keys = new Map<string, string>();
+  function key(library: string, item: string) {
+    if (item.length === 64) return item;
+    const id = library + item;
+    if (!keys.has(id)) keys.set(id, releaseItemKey(account, library, item));
+    return keys.get(id)!;
+  }
+  const keyed = columns.map(column => {
+    const inv = column.inventory, lib = inv?.library;
+    if (!lib) return column;
+    const skills = inv.skills.map(s => ({ ...s, item: s.item && key(lib, s.item) }));
+    const excluded = column.excluded?.map(s => typeof s === 'string' ? s : { ...s, item: key(lib, s.item) });
+    return { ...column, inventory: { ...inv, skills }, excluded };
+  });
+  const lib = local.library;
+  return compareInventories(keyed, lib ? { library: lib, skills: local.skills.map(s => ({ ...s, item: key(lib, s.item) })) } : local);
+}
 
 /** Resolve before the wire format can drop local IDs. A remote grant may also cover an explicitly wanted first
  * install in a shared location. Under "later" allow those additions, never the whole catalog or an unseen namesake. */
@@ -292,6 +324,8 @@ export class CloudService {
   private keyWork: Promise<void> | null = null;
   private generation = 0;
   private shareEpoch = 0;
+  private guided: { ids: string[]; libraryId?: string | null } | null = null;
+  private switchingLibrary = false;
   /** Bumped whenever this machine starts using another library; a read of the local inventory started before is stale. */
   private libraryEpoch = 0;
   private previewSeq = 0;
@@ -428,7 +462,7 @@ export class CloudService {
     // deletes inventories, so it must be redone). A changed choice waits until its own upload is done.
     const status: CloudSharing['status'] = !s.enabled ? 'off' : s.scope === null || (this.local && !sameLibrary(s, this.local)) ? 'paused'
       : this.local && s.sharedAt !== null && settings.sharedDigest !== '' && settings.sharedChoice === choiceDigest(s) && settings.sharedKeyGeneration === this.fleet?.keyGeneration && !settings.removalPending ? 'shared' : 'waiting';
-    return { enabled: s.enabled, locations: [...s.locations], skills: [...s.skills], excluded: [...s.excluded], later: s.later, sharedAt: s.sharedAt, status, removalPending: settings.removalPending, ...(s.enabled && s.scope === null ? { needsReview: true } : {}) };
+    return { enabled: s.enabled, locations: [...s.locations], skills: [...s.skills], excluded: [...s.excluded], later: s.later, sharedAt: s.sharedAt, status, removalPending: settings.removalPending, ...(settings.guided ? { guided: true } : s.enabled && s.scope === null ? { needsReview: true } : {}) };
   }
   private machines(): CloudMachine[] {
     const fleet = this.fleet, record = this.record!, now = this.now(), view = this.trustView, sharing = this.sharing();
@@ -452,18 +486,25 @@ export class CloudService {
     return [self, ...others.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name))];
   }
   /** The choice this machine shares under, when it applies to the library in use; null when off or made for another library. */
-  private consent() { return this.local && reportScope(this.settings!.sharing, this.local); }
+  private consent() {
+    const scope = this.local && reportScope(this.settings!.sharing, this.local);
+    if (!this.settings!.guided || !this.local) return scope;
+    return scope ?? { locations: this.local.locations, items: new Set<string>() };
+  }
   /** Skills in this machine's shared locations that the person left out. */
   private ownExcluded(consent = this.consent()) {
     if (!consent || !this.local) return [];
-    return this.local.copies.filter(c => consent.locations.includes(c.location) && !sharedUnder(consent, c)).map(({ item, name }) => ({ item, name }));
+    const eligible = this.settings!.guided ? new Set(guidedCopies(this.local)) : null;
+    return this.local.copies.filter(c => consent.locations.includes(c.location) && (!sharedUnder(consent, c) || (eligible && !eligible.has(c))))
+      .map(({ item, name }) => ({ item, name }));
   }
   private compare(): CloudComparison {
     if (this.comparison) return this.comparison;
     const local = this.local, consent = this.consent();
+    const visible = local && this.settings!.guided ? { ...local, copies: guidedCopies(local) } : local;
     // This machine's own column is live: what it shares (and what it left out) when sharing, otherwise everything it has.
-    const own: CloudColumn = local
-      ? { id: this.record!.deviceId, inventory: buildInventory(local, consent ?? { locations: [...skillLocations], items: new Set(local.copies.map(c => c.item)) }, this.now()), excluded: this.ownExcluded(consent) }
+    const own: CloudColumn = visible
+      ? { id: this.record!.deviceId, inventory: buildInventory(visible, consent ?? { locations: [...skillLocations], items: new Set(visible.copies.map(c => c.item)) }, this.now()), excluded: this.ownExcluded(consent) }
       : { id: this.record!.deviceId, inventory: null, stale: true };
     const columns: CloudColumn[] = [own];
     for (const d of this.fleet?.devices ?? []) {
@@ -471,7 +512,7 @@ export class CloudService {
       const inventory = this.inventoryOf(d.id);
       columns.push({ id: d.id, inventory, unreadable: Boolean(d.inventory) && !inventory, stale: inventory ? this.now() - inventory.reportedAt > STALE_REPORT_MS : false });
     }
-    const comparison = compareInventories(columns, local ?? { library: null, skills: [] });
+    const comparison = compareReports(this.record!.accountId, columns, local ?? { library: null, skills: [] });
     // The comparison uses library/item IDs to distinguish collisions. The renderer needs only a stable row key.
     for (const row of comparison.rows) if (row.collision) row.key = `collision:${sha256Hex(row.key)}`;
     return this.comparison = comparison;
@@ -483,6 +524,7 @@ export class CloudService {
    */
   async preview(): Promise<CloudPreview> {
     this.requirePhase(['connected']);
+    this.requireManualSharing();
     const s = this.session(); if (!s) this.stale();
     const libraryEpoch = this.libraryEpoch, epoch = this.shareEpoch, seq = ++this.previewSeq;
     this.offer = null;
@@ -722,7 +764,13 @@ export class CloudService {
     this.active = { generation, record: this.record!, transport: this.sessionTransport(transport, generation) };
     this.phase = 'connecting'; this.changed();
     if (generation !== this.generation) return;
-    this.stops.push(transport.onConnection(connected => { if (generation !== this.generation) return; this.online = connected; this.changed(); }));
+    this.stops.push(transport.onConnection(connected => {
+      if (generation !== this.generation) return;
+      const resumed = connected && !this.online;
+      this.online = connected;
+      if (resumed && this.authenticated) this.syncSoon(0);
+      this.changed();
+    }));
     this.authorize(generation);
     this.stops.push(transport.watch('devices:me', {}, value => this.onMe(generation, value), error => this.onWatchError(generation, error)));
     this.stops.push(this.lifecycle.watch(generation, transport));
@@ -972,6 +1020,11 @@ export class CloudService {
     if (this.needsRotation()) this.rotate(generation);
     this.lifecycle.fleetChanged();
     const mine = fleet.devices.find(d => d.id === record.deviceId), settings = this.settings!;
+    // A lost choice (including damaged settings) never leaves a stale report shared indefinitely.
+    if (mine?.inventory && !settings.sharing.enabled && !settings.removalPending) {
+      settings.removalPending = true;
+      try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+    }
     if ((settings.sharing.enabled && (!mine?.inventory || settings.sharedKeyGeneration !== fleet.keyGeneration)) || settings.removalPending) this.syncSoon(0);
     this.changed();
   }
@@ -1142,6 +1195,43 @@ export class CloudService {
     await this.ensureProfile(); this.changed();
     return this.state();
   }
+  private requireManualSharing() {
+    if (this.switchingLibrary) this.stale();
+    if (this.settings?.guided) throw new CloudError('CLOUD_STATE', 'Manage the skills this machine reports in Cloud sync settings.');
+  }
+  /**
+   * Main process only. GuidedSync has checked the session, library and confirmed setup. Change the
+   * choice synchronously, before even reading the worker, so no earlier preview or upload can proceed.
+   * [] owns the report and withdraws it. null leaves guided mode without reviving manual consent.
+   */
+  reportGuided(ids: string[] | null, libraryId?: string | null) {
+    const settings = this.settings;
+    if (!settings || !this.active || (ids !== null && (this.phase !== 'connected' || this.switchingLibrary))) return;
+    const next = ids === null ? null : [...new Set(managedIds.parse(ids))].sort();
+    const old = this.guided;
+    const expected = libraryId === undefined && this.local?.library ? releaseLibraryId(this.active.record.accountId, this.local.library) : libraryId;
+    if (next === null ? !settings.guided : old && old.libraryId === expected &&
+        next.length === old.ids.length && next.every((id, i) => id === old.ids[i])) return;
+    const previous = settings.sharing;
+    const allowed = new Set(next);
+    // Withdraw a broader report first, including if uploads are paused or an earlier upload is still in flight.
+    if ((previous.enabled || previous.sharedAt !== null) &&
+        (!old || old.libraryId !== expected || !next?.length || old.ids.some(id => !allowed.has(id)))) settings.removalPending = true;
+    this.shareEpoch++; this.offer = null;
+    this.guided = next === null ? null : { ids: next, libraryId: expected };
+    settings.guided = next === null ? undefined : true;
+    settings.sharing = { ...defaultSettings(settings.name).sharing, enabled: !!next?.length, sharedAt: previous.sharedAt };
+    settings.sharedDigest = ''; settings.sharedChoice = ''; settings.sharedKeyGeneration = 0;
+    try { this.writeSettings(); }
+    catch (error) {
+      // Never authorize a new selection if the legacy choice could not be retired durably.
+      this.guided = null; settings.sharing.enabled = false;
+      throw error;
+    } finally {
+      this.syncSoon(0);
+      this.changed();
+    }
+  }
   /**
    * Turns sharing on, or changes what is shared, for the library in use: the chosen locations and skills, from the preview the
    * person saw (`token`, see `Offer`). The choice is bound to that library, so choosing another library later pauses sharing
@@ -1150,6 +1240,7 @@ export class CloudService {
    * stopped or the session ended while this machine's library was read. Off: see `stopSharing`.
    */
   async share(input: unknown) {
+    this.requireManualSharing();
     const value = sharingSchema.parse(input);
     if (!value.enabled) return this.stopSharing();
     this.requirePhase(['connected']);
@@ -1226,7 +1317,13 @@ export class CloudService {
     if (!['connected', 'connecting', 'pending', 'confirm'].includes(this.phase)) return;
     // Coming back to Kiln after fixing the clock: ask for a session at once instead of at the next slow retry.
     this.reauthorize(false);
-    this.syncSoon(this.timing.publishDelayMs);
+    this.syncSoon(this.settings?.removalPending ? 0 : this.timing.publishDelayMs);
+  }
+  /** Cancel work before the worker can attach another library, even if opening it eventually fails. */
+  libraryChanging() {
+    this.switchingLibrary = true;
+    this.shareEpoch++; this.libraryEpoch++; this.offer = null;
+    this.local = null; this.localSeq++; this.comparison = null;
   }
   /**
    * This machine now uses another library. Whatever was being shared from the previous one stops, an open preview no longer
@@ -1234,9 +1331,11 @@ export class CloudService {
    * library is deleted.
    */
   libraryChanged() {
+    this.switchingLibrary = false;
     this.shareEpoch++; this.libraryEpoch++; this.offer = null;
     this.local = null; this.localSeq++;
     if (!['connected', 'connecting', 'pending', 'confirm'].includes(this.phase)) return;
+    if (this.settings?.guided) { this.reportGuided(null); return; }
     this.changed();
     this.syncSoon(0);
   }
@@ -1324,7 +1423,12 @@ export class CloudService {
     this.syncTimer = this.later(ms, () => {
       this.syncTimer = null;
       if (generation !== this.generation) return;
-      void this.readLocal().catch(() => {}).then(() => generation === this.generation ? this.sync(false) : undefined).catch(error => {
+      // Active choices read inside syncOnce, after pending withdrawals. Deleting a report must not
+      // depend on a healthy worker or a readable library.
+      const settings = this.settings;
+      const read = settings?.removalPending || (settings?.sharing.enabled && (settings.sharing.scope || this.guided))
+        ? Promise.resolve() : this.readLocal().catch(() => {});
+      void read.then(() => generation === this.generation ? this.sync(false) : undefined).catch(error => {
         if (generation !== this.generation) return;
         this.error = error instanceof CloudError ? error.message : cloudErrorMessage(error); this.changed();
         if (!waitsForAccess(error)) this.syncSoon(this.timing.syncRetryMs);
@@ -1358,14 +1462,27 @@ export class CloudService {
    */
   private async syncOnce(force: boolean, remote?: { valid(): boolean; authorize?: () => Promise<void> }): Promise<SyncOutcome> {
     const s = this.session(), settings = this.settings;
-    if (!s || !settings) return 'off';
+    if (!s || !settings || this.switchingLibrary) return 'off';
     const epoch = this.shareEpoch, live = () => this.alive(s) && epoch === this.shareEpoch && (!remote || remote.valid());
     try {
       let local: LocalInventory | null = null;
       const sharing = settings.sharing;
-      if (sharing.enabled && sharing.scope !== null) {
+      if (!settings.removalPending && sharing.enabled && (sharing.scope !== null || this.guided)) {
         local = await this.readLocal();
         if (!live()) return 'stopped';
+        const libraryId = this.guided && local.library && releaseLibraryId(s.record.accountId, local.library);
+        if (this.guided && libraryId && (this.guided.libraryId === undefined || this.guided.libraryId === libraryId)) {
+          // Bind once per selection. Installation events re-read the copies, including a newly enrolled
+          // standard location, but never add another item or follow a library identity change.
+          if (!sharing.scope) {
+            this.guided.libraryId = libraryId;
+            const scope = local.scope;
+            sharing.scope = scope; sharing.library = local.library;
+            sharing.items = this.guided.ids.map(id => itemKey(scope, id));
+          }
+          if (sameLibrary(sharing, local)) sharing.locations = [...local.locations];
+          this.comparison = null;
+        }
         if (remote && !sameLibrary(sharing, local)) return 'stopped';
         // Joining the account library on an empty machine assigns its first identity. There are no item choices
         // to transfer. Pin that identity before reporting additions under the explicit future-skills opt-in.
@@ -1385,16 +1502,23 @@ export class CloudService {
         this.writeSettings(); this.changed();
         this.log('inventory.removed');
         if (!live()) return 'stopped';
+        if (!local && sharing.enabled) { this.syncSoon(0); return 'waiting'; }
       }
       if (!settings.sharing.enabled) return 'off';
       if (!local || !sameLibrary(settings.sharing, local)) return 'paused';
       if (this.options.canReport?.('inventory') === false) return 'waiting';
-      const facts = local.library ? this.options.requestFacts?.() : null;
+      const facts = local.library && !settings.guided ? this.options.requestFacts?.() : null;
       const scope = reportScope(settings.sharing, local, facts);
       if (!scope) return 'paused';
       const fleet = this.fleet, key = this.encryptionKey();
       if (!fleet || !key || !this.authenticated || !this.online) return 'waiting';
-      const payload = buildInventory(local, scope, this.now());
+      const copies = settings.guided ? guidedCopies(local) : local.copies;
+      const payload = buildInventory({ ...local, copies }, scope, this.now(), settings.guided === true);
+      if (settings.guided) {
+        if (!payload.library) return 'paused';
+        if (copies.length !== local.copies.length) payload.complete = false;
+        for (const skill of payload.skills) if (skill.item) skill.item = releaseItemKey(s.record.accountId, payload.library, skill.item);
+      }
       // Restrict the remote report by item before handing the name-based facts helper any library rows. A namesake
       // that isn't installed, or that was left out, can never contribute a revision, an ID or an install preference.
       if (facts && payload.library) {
@@ -1507,6 +1631,7 @@ export class CloudService {
   /** Used also on quit, which must not forget stored choices or retire the device. */
   private detach() {
     this.generation++; this.shareEpoch++;
+    this.guided = null;
     const transport = this.transport; this.transport = null; this.active = null;
     this.phase = this.vault ? 'signedOut' : 'unconfigured'; this.error = ''; this.reason = '';
     this.record = null; this.settings = null; this.me = null; this.token = null; this.releaseEnrollment(); this.admitter = null; this.stored = false; this.offer = null;
@@ -1547,14 +1672,21 @@ export class CloudService {
     try {
       const value = JSON.parse(fs.readFileSync(this.vault!.settingsFile, 'utf8'));
       if (value.enrollment !== undefined && value.enrollment !== this.settingsOwner()) return null;
-      return parseSettings(value);
+      const settings = parseSettings(value);
+      if (settings.guided) settings.sharing = { ...defaultSettings(settings.name).sharing, sharedAt: settings.sharing.sharedAt };
+      return settings;
     } catch { return null; }
   }
   private writeSettings() {
     if (!this.settings || !this.record) return;
     try {
       fs.mkdirSync(this.options.folder, { recursive: true, mode: 0o700 });
-      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, enrollment: this.settingsOwner() }, null, 2));
+      // A previous build, damaged guide store or stale selection must not turn guided items into
+      // manual consent. Only GuidedSync can authorize reporting again, even for the same library.
+      const sharing = this.settings.guided
+        ? { ...defaultSettings(this.settings.name).sharing, sharedAt: this.settings.sharing.sharedAt }
+        : this.settings.sharing;
+      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, sharing, enrollment: this.settingsOwner() }, null, 2));
     } catch { throw new CloudError('CLOUD_SETTINGS', 'Kiln couldn’t save this machine’s Cloud settings. Check file permissions and try again.'); }
   }
 }

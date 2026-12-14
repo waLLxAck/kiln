@@ -49,7 +49,7 @@ import type { CloudTransport } from './transport';
 import type { SyncEntitlement } from './access';
 import type { LibraryAccess } from './lifecycle';
 import type { CloudState } from './view';
-import { RELEASE_LIMITS, releaseItemKey, releaseLibraryId } from '../protocol/releases';
+import { RELEASE_LIMITS, releaseItemKey, releaseLibraryId, verifyReleaseStatement } from '../protocol/releases';
 import type { CloudOrigins } from './origins.mjs';
 import { atomicWrite } from '../storage/files';
 import type { CloudLocal, FreezePreview } from '../domain/cloud-local';
@@ -58,7 +58,8 @@ import { chooseLocations, choosePlace, placeProblem, resolvePlaces, type Place, 
 
 const TOKEN_TTL_MS = 15 * 60_000;
 const QUEUE_MAX = 200;
-const LOCATIONS = ['agents', 'claude', 'codex', 'copilot'] as const;
+const STANDARD_LOCATIONS = ['agents', 'claude', 'codex', 'copilot'] as const;
+const LOCATIONS = [...STANDARD_LOCATIONS, 'custom'] as const;
 export type SyncLocation = typeof LOCATIONS[number];
 
 export class SyncError extends Error { constructor(readonly code: string, message: string) { super(message); this.name = 'SyncError'; } }
@@ -122,7 +123,7 @@ export type QueueEntry = z.infer<typeof queueEntrySchema>;
 const librarySchema = z.strictObject({
   follow: z.record(uuid, z.strictObject({ since: z.number() })).default({}),
   /** Locations wanted before choices were per target, or whose target is still to be chosen (sync-places.ts). */
-  wanted: z.record(uuid, z.array(z.enum(LOCATIONS)).max(LOCATIONS.length)).default({}),
+  wanted: z.record(uuid, z.array(z.enum(STANDARD_LOCATIONS)).max(STANDARD_LOCATIONS.length)).default({}),
   /** Exactly which personal targets Sync here installs each skill into, bound to their location and mapping (sync-places.ts). */
   places: z.record(uuid, z.array(z.strictObject({ targetId: uuid, location: z.enum(LOCATIONS), mapping: z.string().regex(/^[a-f0-9]{32}$/) })).max(64)).default({}),
   excluded: z.record(uuid, z.literal(true)).default({}),
@@ -214,7 +215,7 @@ class SyncStore implements HeadMemory {
 // What the renderer sees
 
 /** `current`: a copy Kiln wrote, unchanged since, that holds exactly the files of the revision current in Kiln Cloud (also when only its title or description differ). */
-export type CopyView = { targetId: string; location: SyncLocation; folder: string; state: 'installed' | 'outdated' | 'drifted' | 'external'; linked: boolean; revision: string | null; receiptId: string | null; current: boolean };
+export type CopyView = { targetId: string; location: SyncLocation; folder: string; state: 'installed' | 'outdated' | 'drifted' | 'external'; linked: boolean; revision: string | null; receiptId: string | null; current: boolean; matchesCurrent?: boolean };
 /**
  * One personal location on this machine (an enrolled target). Several can install into the same kind of location (two homes):
  * `label` tells them apart (by profile, else name, else folder), `shared` says another target installs into the same kind, and
@@ -223,7 +224,7 @@ export type CopyView = { targetId: string; location: SyncLocation; folder: strin
 export type SyncTarget = { targetId: string; location: SyncLocation; label: string; name: string; profile: string; place: string; shared: boolean };
 /** Where a skill is wanted, resolved now: `targetId` when it names exactly one target, otherwise `problem`, `reason` and the targets to choose from. */
 export type SyncPlace = { location: SyncLocation; targetId: string | null; problem: PlaceProblem | null; reason: string | null; choices: string[] };
-export type ReleaseView = { releaseId: string; revision: string | null; name: string | null; title: string | null; rendered: string | null; publishedAt: number; byThisMachine: boolean; readable: boolean };
+export type ReleaseView = { releaseId: string; prior?: string | null; revision: string | null; name: string | null; title: string | null; rendered: string | null; publishedAt: number; byThisMachine: boolean; readable: boolean };
 export type SyncRelation = 'same' | 'metadata' | 'cloud-newer' | 'local-newer' | 'diverged' | 'account-only' | 'local-only' | 'withdrawn' | 'unreadable';
 export type SyncRow = {
   itemId: string; itemKey: string | null; title: string; name: string;
@@ -235,7 +236,7 @@ export type SyncRow = {
   relation: SyncRelation;
   follow: boolean; included: boolean;
   /** The kinds of location wanted; `places` says which targets exactly. */
-  wanted: SyncLocation[]; places: SyncPlace[];
+  wanted: SyncLocation[]; places: SyncPlace[]; placesChosen?: boolean;
   copies: CopyView[]; missing: { targetId: string; location: SyncLocation; folder: string; receiptId: string }[];
   queued: { id: string; state: QueueEntry['state']; reason: string; revision: string } | null;
   /** What can be done with this row now, each with why not. */
@@ -308,7 +309,7 @@ const args = {
   publish: z.strictObject({ token: z.string().regex(/^[a-f0-9]{32}$/), acknowledgeFindings: z.boolean().default(false), replaceWithdrawn: z.boolean().default(false), follow: z.boolean().optional(), confirm: z.literal(true) }),
   approve: z.strictObject({ token: z.string().regex(/^[a-f0-9]{32}$/), note: z.string().trim().max(4000).default(''), evidence: z.array(uuid).max(100).default([]), waivedChecks: z.string().trim().max(2000).default(''), confirm: z.literal(true) }),
   follow: z.strictObject({ itemId: uuid, follow: z.boolean() }),
-  wanted: z.strictObject({ itemId: uuid, locations: z.array(z.enum(LOCATIONS)).max(LOCATIONS.length) }),
+  wanted: z.strictObject({ itemId: uuid, locations: z.array(z.enum(STANDARD_LOCATIONS)).max(STANDARD_LOCATIONS.length) }),
   place: z.strictObject({ itemId: uuid, targetId: uuid, wanted: z.boolean() }),
   include: z.strictObject({ itemId: uuid, included: z.boolean() }),
   sync: z.strictObject({ itemIds: z.array(uuid).max(5000).optional() }),
@@ -338,6 +339,9 @@ export class CloudSync {
   private bound: string | null = null;
   /** Per item, bumped by every opt-in change: a publish confirmed before a later change doesn't override that change. */
   private followChoices = new Map<string, number>();
+  /** While the Library review is open, a refresh must not send the skills being reviewed. */
+  private reviewing?: Set<string>;
+  private localChoices = new Map<string, number>();
   private placeEpoch = 0;
   private consents = new Map<string, Held>();
   /** Queued publications being tried right now. Kept across sessions, so a late try is never doubled by a new one. */
@@ -426,12 +430,14 @@ export class CloudSync {
   close() { this.closed = true; this.libraryEpoch++; this.reset(); }
   private leaveLibrary() {
     this.epoch++; this.libraryEpoch++;
+    this.reviewing = undefined; this.localChoices.clear();
     this.clearExports(); this.followChoices.clear();
     this.consents.clear(); this.heads.clear(); this.catalog = null; this.choices = []; this.error = ''; this.refreshedAt = null;
     if (this.live) { this.live.stopWatch?.(); this.live.stopWatch = null; this.live.watching = null; this.live.store.flush(); }
   }
   private reset() {
     this.epoch++;
+    this.reviewing = undefined; this.localChoices.clear();
     this.clearExports(); this.followChoices.clear();
     const live = this.live;
     this.live = null;
@@ -493,6 +499,48 @@ export class CloudSync {
   }
   private libraryIdOf(live: Live, catalog: Catalog) { return catalog.library ? releaseLibraryId(live.accountId, catalog.library) : null; }
   private itemKeyOf(live: Live, library: string, itemId: string) { return releaseItemKey(live.accountId, library, itemId); }
+
+  /** Main process only. The distribution rules and releases use this same opaque account-scoped ID. */
+  libraryId(): string | null {
+    const live = this.session();
+    return live && this.catalog ? this.libraryIdOf(live, this.catalog) : null;
+  }
+
+  // Reserve one identity in memory across the first batch. Only confirmation may put it on disk.
+  private reserved?: { epoch: number; folder: string; identity: string };
+  guidedScope() {
+    const work = this.begin(this.require()), uploads = this.uploadsSince(), places = this.placeEpoch, expires = this.now() + TOKEN_TTL_MS;
+    const initial = (this.catalog ?? refuse('NOT_READY', 'Read this library before setting up sync.')).library;
+    if (!initial && (this.reserved?.epoch !== work.epoch || this.reserved.folder !== work.library)) {
+      this.reserved = { epoch: work.epoch, folder: work.library, identity: token() };
+    }
+    const library = initial ?? this.reserved!.identity;
+    const check = () => {
+      this.check(work);
+      this.writable();
+      if (this.now() >= expires || this.uploadsSince() !== uploads || this.placeEpoch !== places ||
+        (this.catalog?.library !== library && this.catalog?.library !== initial)) throw new Stopped();
+    };
+    check();
+    return { library, libraryId: releaseLibraryId(work.live.accountId, library), check };
+  }
+
+  async ensureLibrary(guard: () => void): Promise<string> {
+    guard();
+    const work = this.begin(this.require());
+    if (!this.catalog) await this.readCatalog(work);
+    this.check(work);
+    const scope = this.guidedScope();
+    if (!this.catalog!.library) {
+      guard(); scope.check();
+      await this.deps.rpc('cloudLocal.identity', { adopt: scope.library, expectedLibrary: work.library, confirm: true });
+      this.check(work);
+      await this.readCatalog(work);
+    }
+    guard(); scope.check();
+    if (this.catalog!.library !== scope.library) throw new Stopped();
+    return scope.libraryId;
+  }
 
   /**
    * Lists the account library again: this library's heads (verified, remembered against rollback), the libraries a library without
@@ -610,7 +658,7 @@ export class CloudSync {
   private releaseView(live: Live, release: VerifiedRelease | null): ReleaseView | null {
     if (!release) return null;
     const r = release.revision;
-    return { releaseId: release.releaseId, revision: r?.revision ?? null, name: r?.name ?? null, title: r?.title ?? null, rendered: r?.rendered ?? null, publishedAt: release.publishedAt, byThisMachine: release.manifest.author === live.deviceId, readable: Boolean(r) };
+    return { releaseId: release.releaseId, prior: release.manifest.prior, revision: r?.revision ?? null, name: r?.name ?? null, title: r?.title ?? null, rendered: r?.rendered ?? null, publishedAt: release.publishedAt, byThisMachine: release.manifest.author === live.deviceId, readable: Boolean(r) };
   }
   private rows(live: Live, catalog: Catalog, libraryId: string | null, store: LibraryStore): SyncRow[] {
     const rows: SyncRow[] = [], seen = new Set<string>(), access = this.access(), readOnly = access !== 'active';
@@ -646,9 +694,11 @@ export class CloudSync {
         local: skill ? { revision: skill.revision, status: skill.status, deleted: skill.deleted, approved: approved?.revision ?? null, approvedTitle: approved?.title ?? null, approvedReceived: Boolean(approved?.received), heldFromGitHub: Boolean(approved?.heldFromGitHub), receivedRevisions: skill.received } : null,
         cloud: { state: cloudState, seq: head?.seq ?? 0, current, tip, candidates: (head?.candidates ?? []).map(c => this.releaseView(live, c)!), history: head?.history.length ?? 0, problems: head?.problems.length ?? 0 },
         relation, follow: Boolean(store.follow[itemId]), included: !store.excluded[itemId], wanted,
+        placesChosen: store.places[itemId] !== undefined || store.wanted[itemId] !== undefined,
         places: places.map(p => ({ location: p.location as SyncLocation, targetId: p.targetId, problem: p.problem, reason: placeProblem(p), choices: p.choices })),
         copies: (skill?.copies ?? []).map(({ written, ...copy }) => ({
           ...copy, location: copy.location as SyncLocation,
+          matchesCurrent: !copy.linked && copy.matches && Boolean(current?.rendered) && skill?.rendered === current?.rendered,
           current: (copy.state === 'installed' || copy.state === 'outdated') && !copy.linked && Boolean(current?.revision) && (copy.revision === current!.revision || (written !== null && written === current!.rendered)),
         })), missing: (skill?.missing ?? []) as SyncRow['missing'],
         queued: queued ? { id: queued.id, state: queued.state, reason: queued.reason, revision: queued.revision } : null,
@@ -716,7 +766,7 @@ export class CloudSync {
     const catalog = await this.readCatalog(this.begin(this.require()));
     this.dropSyncConsents();
     const choice = chooseLocations(locations, catalog.targets);
-    return this.choose(itemId, l => { l.places[itemId] = choice.bindings; l.wanted[itemId] = choice.locations as SyncLocation[]; });
+    return this.choose(itemId, l => { l.places[itemId] = choice.bindings; l.wanted[itemId] = choice.locations.filter(location => location !== 'custom'); });
   }
   /** Wants (or no longer wants) a skill in one exact personal target; refused places of its location are resolved by wanting it. */
   private async setPlace(itemId: string, targetId: string, wanted: boolean) {
@@ -726,7 +776,7 @@ export class CloudSync {
     const places = placesOf(catalog, live.store.peek(libraryId), itemId, catalog.skills.find(s => s.itemId === itemId) ?? null);
     this.dropSyncConsents();
     const choice = choosePlace(places, target, wanted);
-    return this.choose(itemId, l => { l.places[itemId] = choice.bindings; l.wanted[itemId] = choice.locations as SyncLocation[]; });
+    return this.choose(itemId, l => { l.places[itemId] = choice.bindings; l.wanted[itemId] = choice.locations.filter(location => location !== 'custom'); });
   }
 
   // -------------------------------------------------------------------------------------------------------------------------
@@ -754,9 +804,9 @@ export class CloudSync {
     const ready = !blocked.length;
     const id = ready || preview.scrub.length ? this.consent(work, { kind: 'publish', itemId, revision: approved.revision, digest: preview.digest, prior: prior ?? NO_PRIOR, withdrawn: Boolean(head?.withdrawn), findings: preview.findings.length > 0, cleanable: preview.scrub.length > 0 }) : null;
     return {
-      token: id, ready, blocked, itemId, revision: approved.revision, current: preview.current, title: preview.title, name: preview.name, description: preview.description,
+      token: id, ready, blocked, itemId, revision: approved.revision, rendered: preview.rendered, current: preview.current, title: preview.title, name: preview.name, description: preview.description,
       files: preview.files, fileCount: preview.fileCount, totalBytes: preview.totalBytes, invocation: preview.invocation,
-      findings: preview.findings, scrub: preview.scrub, approval: preview.approval,
+      findings: preview.findings, scrub: preview.scrub, approval: preview.approval, risk: preview.risk,
       head: { state: !head ? 'none' : head.withdrawn ? 'withdrawn' : head.conflict ? 'conflict' : head.current ? 'current' : 'unverified', current: this.releaseView(live, head?.current ?? null), withdrawn: Boolean(head?.withdrawn), candidates: head?.candidates.length ?? 0 },
       follow: Boolean(libraryId && live.store.peek(libraryId).follow[itemId]),
     };
@@ -776,12 +826,13 @@ export class CloudSync {
     if (held.findings && !input.acknowledgeFindings) refuse('FINDINGS_NOT_ACKNOWLEDGED', 'Review the likely secrets and personal paths, and confirm publishing them.');
     if (held.withdrawn && !input.replaceWithdrawn) refuse('WITHDRAWN', 'This skill is withdrawn in Kiln Cloud. Confirm that this publication replaces the withdrawal.');
     const followChoice = this.followChoices.get(held.itemId) ?? 0;
+    const localChoice = this.localChoices.get(held.itemId);
     // Freezing gives the library its identity if it has none, and checks again, under the library lock, everything the preview showed.
     const frozen = await this.deps.rpc('cloudLocal.freeze', { itemId: held.itemId, revision: held.revision, expect: held.digest, acknowledgeFindings: input.acknowledgeFindings, confirm: true }) as { bundle: PortableBundle; library: string };
     // Signed out, another session or library meanwhile: nothing is queued, followed or sent.
     this.check(work);
     this.writable();
-    if (held.uploadsSince !== this.uploadsSince()) throw new Stopped();
+    if (held.uploadsSince !== this.uploadsSince() || localChoice !== this.localChoices.get(held.itemId)) throw new Stopped();
     const libraryId = releaseLibraryId(live.accountId, frozen.library);
     const entry: QueueEntry = {
       id: token(), libraryId, library: frozen.library, itemId: held.itemId, revision: held.revision, digest: held.digest, prior: held.prior, acknowledged: input.acknowledgeFindings,
@@ -800,6 +851,42 @@ export class CloudSync {
     await this.refresh().catch(() => {});
     return result;
   }
+
+  /** A batch never leaves an upload behind for an unguarded retry. The normal Publish preview and
+   * freeze still bind approval, disclosure, version and prior head. A race at the server creates a candidate. */
+  async publishGuided(id: string, guard: () => void) {
+    const held = this.take(id, 'publish'), work = this.begin(this.require()), { live } = work;
+    const check = () => {
+      guard(); this.check(work); this.writable();
+      if (held.uploadsSince !== this.uploadsSince() || held.findings || held.withdrawn || held.expiresAt <= this.now()) throw new Stopped();
+    };
+    check();
+    const libraryId = await this.ensureLibrary(check);
+    check();
+    const library = this.catalog!.library!, itemKey = this.itemKeyOf(live, library, held.itemId);
+    const head = await this.freshHead(work, libraryId, itemKey);
+    check();
+    const prior = priorOf(head);
+    if (!prior || prior.seq !== held.prior.seq || prior.releaseId !== held.prior.releaseId ||
+      (head && (!head.current || head.conflict || head.problems.length))) throw new Stopped();
+    const { bundle } = await this.deps.rpc('cloudLocal.freeze', {
+      itemId: held.itemId, revision: held.revision, expect: held.digest, confirm: true, expectedLibrary: library,
+    }) as { bundle: PortableBundle };
+    check();
+    expectBundle(bundle, { item: held.itemId, library, revision: held.revision });
+    const releaseId = token();
+    const result = await this.sendRelease(live, { library: libraryId, itemKey, releaseId }, bundle, held.prior, check);
+    check();
+    live.store.change(libraryId, l => { l.published[held.itemId] = { revision: held.revision, releaseId, at: this.now() }; });
+    if (result.state !== 'current') refuse('CONFLICT', 'Another version arrived during sync. Compare both versions before installing.');
+    return releaseId;
+  }
+
+  private sendRelease(live: Live, scope: { library: string; itemKey: string; releaseId: string }, bundle: PortableBundle, prior: PriorState, guard?: () => void) {
+    const prepared = live.client.prepare(scope);
+    const revision: ReleaseRevision = { schemaVersion: 1, library: bundle.library, item: bundle.item, revision: bundle.revision, hashVersion: bundle.hashVersion, rendered: bundle.rendered, name: bundle.name, title: bundle.authoring.title.slice(0, 200) };
+    return live.client.publish(prepared, { ciphertext: sealBundle(bundle, prepared.contentKey, prepared.context), revision, prior }, guard);
+  }
   async setFollow(itemId: string, follow: boolean) {
     if (follow) this.writable();
     // Turning it off also drops the publications it queued that haven't gone out; one already on its way stops before it is sent.
@@ -807,6 +894,40 @@ export class CloudSync {
     this.followChoices.set(itemId, (this.followChoices.get(itemId) ?? 0) + 1);
     if (follow) void this.refresh().catch(() => {});
     return row;
+  }
+  /** Main process only. A temporary hold changes no stored opt-in or confirmed publication. */
+  holdPublications(itemIds: string[]) {
+    this.require();
+    const held = this.reviewing = new Set(itemIds);
+    return () => { if (this.reviewing === held) this.reviewing = undefined; };
+  }
+  /** One confirmed Local only choice supersedes old manual and automatic publication requests,
+   * including a freeze in progress. Preserve every existing release, receipt and folder choice. */
+  keepLocal(ids: Set<string>) {
+    if (!ids.size) return;
+    const live = this.require(), libraryId = this.libraryId();
+    if (libraryId) live.store.change(libraryId, library => {
+      for (const id of ids) {
+        delete library.follow[id];
+        library.excluded[id] = true;
+      }
+      library.queue = library.queue.filter(entry => !ids.has(entry.itemId));
+    });
+    for (const id of ids) this.localChoices.set(id, (this.localChoices.get(id) ?? 0) + 1);
+    for (const [key, consent] of this.consents)
+      if (consent.kind === 'publish' && ids.has(consent.itemId)) this.consents.delete(key);
+    this.dropSyncConsents();
+    this.changed();
+  }
+  /** Called only after an explicit choice to share a previously private skill again. */
+  resumeSharing(ids: string[]) {
+    const live = this.require(), libraryId = this.libraryId();
+    if (!libraryId) return;
+    live.store.change(libraryId, library => {
+      for (const id of ids) delete library.excluded[id];
+    });
+    this.dropSyncConsents();
+    this.changed();
   }
   /**
    * Opted-in skills: a new local approval that isn't in Kiln Cloud yet is queued, naming the head as seen now. Received revisions are
@@ -821,7 +942,7 @@ export class CloudSync {
       const store = live.store.peek(libraryId), opted = store.follow[itemId];
       // Let retryAll drain confirmed publications before trying to add more.
       if (store.queue.length >= QUEUE_MAX) return;
-      if (!opted) continue;
+      if (!opted || this.reviewing?.has(itemId)) continue;
       const skill = catalog.skills.find(s => s.itemId === itemId), approved = skill?.approved;
       if (!skill || skill.deleted || !approved || approved.received || !catalog.library) continue;
       if (store.published[itemId]?.revision === approved.revision || store.queue.some(e => e.itemId === itemId && e.revision === approved.revision)) continue;
@@ -833,7 +954,7 @@ export class CloudSync {
       // Turned off (or on again) while the preview was read: that choice stands, and this pass queues nothing for it.
       const now = live.store.peek(libraryId);
       if (now.queue.length >= QUEUE_MAX) return;
-      if (now.follow[itemId] !== opted || now.published[itemId]?.revision === approved.revision || now.queue.some(e => e.itemId === itemId && e.revision === approved.revision)) continue;
+      if (this.reviewing?.has(itemId) || now.follow[itemId] !== opted || now.published[itemId]?.revision === approved.revision || now.queue.some(e => e.itemId === itemId && e.revision === approved.revision)) continue;
       if (preview.received) continue;
       const prior = priorOf(head);
       const reason = !preview.ready ? preview.blocked[0]?.message ?? 'This revision can’t be published as it is.'
@@ -855,7 +976,7 @@ export class CloudSync {
       if (this.readOnly()) return;
       // As the queue is now: one dropped, or turned off, during an earlier try is not tried.
       const entry = work.live.store.peek(libraryId).queue.find(e => e.id === id);
-      if (entry?.state !== 'waiting') continue;
+      if (entry?.state !== 'waiting' || this.reviewing?.has(entry.itemId)) continue;
       await this.attempt(work, entry, null).catch(error => { if (!(error instanceof Dropped)) throw error; });
     }
   }
@@ -884,6 +1005,7 @@ export class CloudSync {
       this.writable();
       if ((entry.uploadsSince ?? null) !== this.uploadsSince()) refuse('ACCESS_CHANGED', 'Kiln Cloud access changed. Review and publish this skill again.');
       if (queued()?.state !== 'waiting') throw new Dropped('This publication was dropped before it went out.');
+      if (this.reviewing?.has(entry.itemId)) throw new Dropped('Review this skill in Library before publishing.');
       if (entry.origin === 'follow' && !live.store.peek(entry.libraryId).follow[entry.itemId]) throw new Dropped('Publishing future approvals was turned off before this went out.');
     };
     const update = (change: Partial<QueueEntry>) => { if (queued()) live.store.change(entry.libraryId, l => { l.queue = l.queue.map(e => e.id === entry.id ? { ...e, ...change } : e); }); };
@@ -914,10 +1036,8 @@ export class CloudSync {
       if (already) { sent = true; result = { state: (await this.freshHead(work, entry.libraryId, itemKey))?.tip?.releaseId === entry.releaseId ? 'current' : 'candidate' }; }
       else {
         ready();
-        const prepared = live.client.prepare({ library: entry.libraryId, itemKey, releaseId: entry.releaseId });
-        const revision: ReleaseRevision = { schemaVersion: 1, library: bundle.library, item: bundle.item, revision: bundle.revision, hashVersion: bundle.hashVersion, rendered: bundle.rendered, name: bundle.name, title: bundle.authoring.title.slice(0, 200) };
         sent = true;
-        result = await live.client.publish(prepared, { ciphertext: sealBundle(bundle, prepared.contentKey, prepared.context), revision, prior: entry.prior });
+        result = await this.sendRelease(live, { library: entry.libraryId, itemKey, releaseId: entry.releaseId }, bundle, entry.prior, ready);
       }
       // Published: that stands. Recorded in this account's store unless its session ended (a later try finds it by release ID).
       if (!live.store.retired) live.store.change(entry.libraryId, l => { l.queue = l.queue.filter(e => e.id !== entry.id); l.published[entry.itemId] = { revision: entry.revision, releaseId: entry.releaseId, at: this.now() }; });
@@ -963,25 +1083,52 @@ export class CloudSync {
     if (wanted && !release && head.history.includes(wanted)) { release = await live.client.published({ library: libraryId, itemKey, releaseId: wanted }); this.check(work); }
     return { libraryId, itemKey, head, release: release ?? refuse('NOT_FOUND', wanted ? 'That version isn’t in Kiln Cloud any more.' : head.withdrawn ? 'This skill is withdrawn in Kiln Cloud.' : 'Nothing is current for this skill in Kiln Cloud.') };
   }
-  /** Downloads, verifies and opens one release, and keeps it in the worker's private cache: the cache of the library it was asked for. */
-  private async fetchBundle(work: Work, release: VerifiedRelease) {
+  /** Conflict review can read an exact current, waiting or historical release. Never exposed as a renderer method. */
+  async verifiedBundle(itemId: string, releaseId: string): Promise<PortableBundle> {
+    const work = this.begin(this.require());
+    const { release } = await this.releaseFor(work, itemId, releaseId);
+    return this.openRelease(work, release);
+  }
+  private async openRelease(work: Work, release: VerifiedRelease) {
+    this.check(work);
     const downloaded = await work.live.client.download(release);
     this.check(work);
-    const bundle = expectBundle(openBundle(downloaded.ciphertext, downloaded.contentKey, downloaded.context), downloaded.revision);
+    if (downloaded.release.signature !== release.signature) throw new Stopped();
+    return expectBundle(openBundle(downloaded.ciphertext, downloaded.contentKey, downloaded.context), downloaded.revision);
+  }
+  /** Guided approval requires the actual signing device to be pinned. A key rewrapped by another
+   * device can recover an older release for manual review, but cannot transfer approval by itself. */
+  async guidedCurrent(itemId: string, expected?: string) {
+    const work = this.begin(this.require()), { head, release } = await this.releaseFor(work, itemId);
+    this.check(work);
+    const record = release.revision, trust = this.deps.cloud.libraryAccess()?.trust();
+    const signer = trust?.pins.find(p => p.deviceId === release.manifest.author);
+    if (head.conflict || head.problems.length || !head.explained || release.status !== 'live' || !record || record.item !== itemId ||
+      record.library !== this.catalog?.library || (expected && expected !== release.releaseId) ||
+      trust?.accountId !== work.live.accountId || !signer ||
+      !verifyReleaseStatement(signer.signingKey, 'release.manifest', release.manifest, release.signature)) throw new Stopped();
+    return { ...record, releaseId: release.releaseId, seq: head.seq, author: release.manifest.author };
+  }
+  /** Downloads, verifies and opens one release, and keeps it in the worker's private cache: the cache of the library it was asked for. */
+  private async fetchBundle(work: Work, release: VerifiedRelease, guard?: () => void) {
+    const bundle = await this.openRelease(work, release);
+    this.check(work); guard?.();
     const staged = await this.deps.rpc('cloudLocal.stage', { bundle, releaseId: release.releaseId }) as { stageId: string };
     this.check(work);
-    return { stageId: staged.stageId, revision: downloaded.revision };
+    if (staged.stageId !== bundleDigest(bundle)) throw new Stopped();
+    return { stageId: staged.stageId, revision: bundle };
   }
-  async incomingPreview(itemId: string, wanted?: string) {
+  async incomingPreview(itemId: string, wanted?: string, guard?: () => void) {
     const live = this.require(), work = this.begin(live);
     const { libraryId, itemKey, head, release } = await this.releaseFor(work, itemId, wanted);
-    const { stageId, revision } = await this.fetchBundle(work, release);
+    const { stageId, revision } = await this.fetchBundle(work, release, guard);
+    this.check(work); guard?.();
     const view = await this.deps.rpc('cloudLocal.previewIncoming', { stageId }) as IncomingView;
     const id = this.consent(work, { kind: 'incoming', itemId, revision: revision.revision, releaseId: release.releaseId, stageId, digest: view.digest, libraryId, itemKey });
     return {
       token: id, release: { ...this.releaseView(live, release)!, current: head.current?.releaseId === release.releaseId, candidate: head.candidates.some(c => c.releaseId === release.releaseId) },
       state: view.state, ready: view.ready, blocked: view.blocked, local: view.local, library: view.library, files: view.files, metadata: view.metadata, invocation: view.invocation,
-      findings: view.findings, problems: view.problems, nameConflicts: view.nameConflicts, evidence: view.evidence, title: view.title, name: view.name, description: view.description, revision: view.revision,
+      findings: view.findings, problems: view.problems, nameConflicts: view.nameConflicts, evidence: view.evidence, title: view.title, name: view.name, description: view.description, revision: view.revision, risk: view.risk,
     };
   }
   async keepDraft(id: string) {
@@ -1012,6 +1159,55 @@ export class CloudSync {
     this.consents.delete(input.token);
     await this.readCatalog(work).catch(() => {}); this.changed();
     return result;
+  }
+
+  /** Consume only a main-process review of this account's exact signed current version. These are two
+   * separate writes. Losing authorization between them leaves a held, unapproved draft. */
+  async approveGuided(id: string, guard: () => void) {
+    const held = this.take(id, 'incoming'), work = this.begin(this.require());
+    const check = () => { guard(); this.check(work); this.writable(); };
+    const current = async () => {
+      check();
+      const release = await this.guidedCurrent(held.itemId, held.releaseId);
+      check();
+      if (release.revision !== held.revision || held.libraryId !== this.libraryId()) throw new Stopped();
+      return release;
+    };
+    const release = await current();
+    const guided = { stageId: held.stageId, releaseId: held.releaseId };
+    const keep = () => {
+      check();
+      return this.deps.rpc('cloudLocal.keepDraft', { stageId: held.stageId, expect: held.digest, guided, confirm: true });
+    };
+    try { await keep(); }
+    catch (error) {
+      // A large batch can outlive the bounded incoming cache. Refill only an evicted entry.
+      // Damage is a hard failure. Both the staged bytes and the local review digest must still match.
+      if (codeOf(error) !== 'STAGE_NOT_FOUND') throw error;
+      await current();
+      const latest = await this.releaseFor(work, held.itemId);
+      check();
+      if (latest.release.releaseId !== held.releaseId) throw new Stopped();
+      const staged = await this.fetchBundle(work, latest.release, check);
+      if (staged.stageId !== held.stageId) throw new Stopped();
+      await current();
+      await keep();
+    }
+    await current();
+    check();
+    const approved = await this.deps.rpc('cloudLocal.approve', {
+      itemId: held.itemId, revision: held.revision, guided, confirm: true,
+      reviewer: 'Kiln Cloud', scope: 'Trusted account approval',
+      note: `Approved on trusted machine ${release.author}. Verified signed release ${held.releaseId} for this exact revision.`,
+      waivedChecks: 'This machine relies on the account approval for the same signed version. No local trials were run.',
+    }) as ReturnType<CloudLocal['approve']>;
+    check();
+    return approved.approval.id;
+  }
+  /** Refresh the local side without triggering unrelated publication retries during a batch. */
+  async refreshLocal() {
+    await this.readCatalog(this.begin(this.require()));
+    this.changed();
   }
 
   // -------------------------------------------------------------------------------------------------------------------------
@@ -1450,9 +1646,10 @@ export type SyncSkipped = { itemId: string; title: string; location: SyncLocatio
 /** Personal targets as the renderer sees them: a label that tells apart targets of the same kind, no mapping. */
 function targetViews(targets: Catalog['targets']): SyncTarget[] {
   return targets.map(t => {
-    const others = targets.filter(o => o.location === t.location && o.targetId !== t.targetId), kind = skillLocationLabel[t.location];
-    const detail = others.every(o => o.profile !== t.profile) ? t.profile : others.every(o => o.name !== t.name) ? t.name : t.place;
-    return { targetId: t.targetId, location: t.location as SyncLocation, label: others.length ? `${kind} · ${detail}` : kind, name: t.name, profile: t.profile, place: t.place, shared: others.length > 0 };
+    const others = targets.filter(o => o.location === t.location && o.targetId !== t.targetId), kind = t.location === 'custom' ? t.name : skillLocationLabel[t.location];
+    const detail = t.location === 'custom' ? (others.some(o => o.name === t.name) ? t.place : '')
+      : others.every(o => o.profile !== t.profile) ? t.profile : others.every(o => o.name !== t.name) ? t.name : t.place;
+    return { targetId: t.targetId, location: t.location as SyncLocation, label: others.length && detail ? `${kind} · ${detail}` : kind, name: t.name, profile: t.profile, place: t.place, shared: others.length > 0 };
   });
 }
 /** Where one skill is wanted on this machine now (sync-places.ts): its explicit targets and locations, or where Kiln installed it. */

@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import { buildInventory, compareInventories, sharedUnder } from '../packages/fleet/cloud-compare';
 import type { LocalInventory } from '../packages/cloud/schemas';
 import type { FactSource } from '../packages/cloud/remote-inventory';
+import { releaseItemKey, releaseLibraryId } from '../packages/protocol/releases';
 import { backend, everything } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { add, admit, connected, deskLocal, digest, extraCopy, laptopLocal, machine, selfId, settingsFile, share, status, until, uuid } from './cloud-machines';
+import { add, admit, connected, deskLocal, digest, extraCopy, holdReads, laptopLocal, machine, selfId, settingsFile, share, status, until, uuid } from './cloud-machines';
 
 const original = deskLocal().copies[0];
 const other = { ...extraCopy(), name: 'review', title: 'Private review', location: 'claude' as const };
@@ -56,6 +57,145 @@ async function pair(t: TestContext, local: LocalInventory, facts?: FactSource[])
   };
   return { db, cloud, desk, laptop, id, report, received };
 }
+
+test('guided setup replaces manual sharing with exact approved items and never grants remote install facts', async t => {
+  const local = both();
+  const draft = { ...other, item: uuid(9), name: 'private-draft', approved: null };
+  const unmanaged = { ...original, name: 'external-folder', state: 'external' as const };
+  local.copies.push(draft, unmanaged, deskLocal().copies[3]);
+  local.skills.push(catalog(draft), deskLocal().skills[2]);
+  const facts: FactSource[] = local.skills.map(s => ({ item: s.item, wanted: ['agents'], owned: ['agents'], removed: [], revision: s.approved }));
+  const { desk, laptop, received, cloud, db, id } = await pair(t, local, facts);
+  await share(desk, { locations: local.locations, later: true });
+  const manual = await received(), offer = await desk.service.preview();
+  assert.ok(manual.inventory.requests);
+  desk.service.reportGuided([original.item, draft.item]);
+  await assert.rejects(desk.service.share({ enabled: true, locations: local.locations, later: true, token: offer.token }), { code: 'CLOUD_STATE' });
+  await assert.rejects(desk.service.preview(), { code: 'CLOUD_STATE' });
+  const guided = await received(manual.generation);
+  const key = releaseItemKey(desk.service.ownerSession()!.accountId, local.library!, original.item);
+  assert.deepEqual(guided.inventory.skills.map(s => [s.item, s.name, s.title, s.copies.map(c => c.location)]), [[key, original.name, original.title, ['agents']]]);
+  assert.equal(guided.inventory.complete, false);
+  assert.equal(guided.inventory.requests, undefined);
+  const row = connected(laptop).comparison.rows.find(r => r.cells[id].copies.length)!;
+  assert.equal(row.joinedBy, 'identity');
+  assert.equal(row.inLibrary, true);
+  assert.equal(row.collision, false);
+  const saved = fs.readFileSync(settingsFile(desk.folder), 'utf8');
+  for (const value of [original.item, draft.item, draft.name, other.item, other.title, unmanaged.name, 'private-notes', local.scope]) {
+    assert.equal(JSON.stringify(guided.inventory).includes(value), false, value);
+    assert.equal(saved.includes(value), false, value);
+  }
+  assert.equal(JSON.parse(saved).sharing.enabled, false, 'older clients cannot load the managed selection as a manual opt-in');
+  assert.equal(JSON.stringify(await everything(db)).includes(key), false);
+  assert.equal(connected(desk).sharing.guided, true);
+  const begins = () => cloud.calls.filter(c => c.name === 'inventories:begin').length, before = begins();
+  desk.service.reportGuided([draft.item, original.item, original.item]);
+  desk.service.localChanged(); await cloud.settle(8);
+  assert.equal(begins(), before, 'identical reports and local reads do not restart uploads');
+  desk.local.copies.push({ ...original, location: 'codex' }); desk.local.locations.push('codex');
+  desk.service.localChanged();
+  const installed = await received(guided.generation);
+  assert.deepEqual(installed.inventory.skills[0].copies.map(c => c.location), ['agents', 'codex']);
+  desk.local.copies = [other]; desk.service.localChanged();
+  assert.deepEqual((await received(installed.generation)).inventory.skills, [], 'removing the managed copy never selects its namesake');
+});
+
+test('guided changes, opt-outs and cleared reports survive disconnection without reviving legacy consent', async t => {
+  const { desk, cloud, report, received } = await pair(t, both());
+  desk.service.reportGuided([original.item]);
+  const first = await received();
+  const transport = desk.transport()!;
+  await transport.setOnline(false);
+  desk.service.reportGuided([other.item]);
+  await cloud.settle();
+  assert.equal(report()?.generation, first.generation);
+  assert.equal(connected(desk).sharing.removalPending, true);
+  await transport.setOnline(true);
+  const changed = await received(first.generation);
+  assert.deepEqual(changed.inventory.skills.map(s => s.title), [other.title]);
+  await transport.setOnline(false);
+  desk.service.reportGuided([]);
+  assert.equal(connected(desk).sharing.guided, true);
+  assert.equal(connected(desk).sharing.enabled, false);
+  await transport.setOnline(true);
+  await until(cloud, () => !report() && !connected(desk).sharing.removalPending, 'obsolete inventory withdrawn');
+  await assert.rejects(desk.service.preview(), { code: 'CLOUD_STATE' });
+  desk.service.reportGuided(null);
+  assert.equal(connected(desk).sharing.guided, undefined);
+  assert.equal(connected(desk).sharing.enabled, false);
+  await share(desk, { locations: ['agents'], skills: [original.name] });
+  assert.deepEqual((await received()).inventory.skills.map(s => s.item), [original.item]);
+  desk.service.reportGuided(null);
+  assert.equal(connected(desk).sharing.enabled, true, 'a guide reset with no setup never changes manual consent');
+});
+
+test('delayed guided reports cannot cross library changes, damaged settings or sign-out', async t => {
+  const { desk, cloud, report, received } = await pair(t, both());
+  desk.service.reportGuided([original.item]);
+  await received();
+  const starts = () => cloud.calls.filter(c => c.name === 'inventories:begin').length;
+  const release = holdReads(desk), before = starts();
+  desk.service.reportGuided([other.item]);
+  await until(cloud, () => desk.reading > 0, 'pending inventory read');
+  desk.service.libraryChanging();
+  desk.local = { ...both(), scope: digest('5'), library: '7'.repeat(32) };
+  desk.service.reportGuided([original.item, other.item]);
+  desk.service.libraryChanged(); release();
+  await until(cloud, () => !report(), 'withdrawal after switching');
+  assert.equal(starts(), before);
+  assert.equal(connected(desk).sharing.enabled, false);
+  desk.service.reportGuided([other.item]);
+  await received();
+  const again = desk.restart(); t.after(() => again.service.close());
+  const file = settingsFile(desk.folder), data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data.sharing = { ...data.sharing, enabled: true, later: true, scope: desk.local.scope, library: desk.local.library, locations: desk.local.locations };
+  fs.writeFileSync(file, JSON.stringify(data));
+  const prior = starts();
+  again.service.start();
+  await until(cloud, () => status(again) === 'connected' && connected(again).ready && !report(), 'withdrawal without a validated guide selection');
+  assert.equal(starts(), prior);
+  const resume = holdReads(again);
+  again.service.reportGuided([other.item]);
+  await until(cloud, () => again.reading > 0, 'an upload waiting for the worker');
+  await again.service.signOut();
+  again.service.reportGuided([other.item]); resume(); await cloud.settle();
+  assert.equal(starts(), prior);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('a guided selection follows the reviewed library identity even if the first inventory read returns another library', async t => {
+  const { desk, cloud, report } = await pair(t, both());
+  const expected = releaseLibraryId(desk.service.ownerSession()!.accountId, desk.local.library!);
+  const release = holdReads(desk);
+  desk.service.reportGuided([original.item], expected);
+  await until(cloud, () => desk.reading > 0, 'first read of the guided inventory');
+  desk.local = { ...both(), library: '8'.repeat(32) };
+  release(); await desk.service.refresh(); await cloud.settle();
+  assert.equal(connected(desk).sharing.status, 'paused');
+  assert.equal(report(), null);
+  assert.equal(cloud.calls.some(c => c.name === 'inventories:begin'), false);
+});
+
+test('a new guided exclusion stops an in-flight upload and withdrawal never waits for a local folder read', async t => {
+  const { desk, cloud, report, received } = await pair(t, both());
+  desk.service.reportGuided([original.item]);
+  await received(); await cloud.settle();
+  const completed = () => cloud.calls.filter(c => c.name === 'inventories:complete').length, before = completed();
+  let releaseChunk: (() => void) | undefined;
+  cloud.gate = async name => {
+    if (name === 'inventories:put') await new Promise<void>(resolve => { releaseChunk = resolve; });
+  };
+  desk.service.reportGuided([other.item, original.item]);
+  await until(cloud, () => !!releaseChunk, 'a chunk in flight');
+  const releaseRead = holdReads(desk);
+  try {
+    desk.service.reportGuided([]);
+    releaseChunk!();
+    await until(cloud, () => !report() && !connected(desk).sharing.removalPending, 'withdrawal with a blocked worker');
+    assert.equal(completed(), before, 'the obsolete upload did not complete');
+  } finally { releaseRead(); }
+});
 
 test('one preview key per item, even for identical names, with the same filter on refresh and remote install facts', async t => {
   const local = both();

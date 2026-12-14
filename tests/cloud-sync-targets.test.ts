@@ -189,3 +189,29 @@ function rewrite(file: string, content: string) {
   const later = new Date(Date.now() + 5_000);
   fs.utimesSync(file, later, later); fs.utimesSync(path.dirname(file), later, later);
 }
+
+test('direct personal destinations use distinct labels and install only into an explicitly chosen target', { timeout: 120_000 }, async () => {
+  let id = '';
+  const d = await desk(wb => { id = wb.create({ title: 'QA one', kind: 'skill', content: skill('qa-one', 'One.') }).id; approve(wb, id); });
+  try {
+    for (const name of ['first', 'second']) fs.mkdirSync(path.join(d.home, name));
+    const places = ['~/.config/opencode/skills', '~/.gemini/config/skills', '~/first', '~/second'];
+    const ids = d.wb.prepareDestinations({ destinations: places.map(place => ({ place })) }, d.home);
+    await d.sync.refresh();
+    const custom = d.view().targets.filter(t => t.location === 'custom');
+    const [openCode, antigravity, first, second] = ids.map(id => custom.find(t => t.targetId === id)!);
+    assert.deepEqual([openCode.label, antigravity.label], ['OpenCode', 'Antigravity']);
+    assert.equal(first.label, `${first.name} · ${first.place}`);
+    assert.equal(second.label, `${second.name} · ${second.place}`);
+    assert.notEqual(first.label, second.label);
+    await publish(d, id);
+    await d.call('cloudSync.place', { itemId: id, targetId: second.targetId, wanted: true });
+    const { preview, results } = await syncHere(d, [id]);
+    assert.deepEqual(preview.installs.map(i => i.targetId), [second.targetId]);
+    assert.deepEqual(results.map(r => r.state), ['installed']);
+    assert.equal(fs.existsSync(path.join(d.home, 'second', 'qa-one', 'SKILL.md')), true);
+    assert.deepEqual(fs.readdirSync(path.join(d.home, 'first')), []);
+    assert.equal(fs.existsSync(path.join(d.home, '.config')), false);
+    assert.equal(fs.existsSync(path.join(d.home, '.gemini')), false);
+  } finally { d.close(); }
+});

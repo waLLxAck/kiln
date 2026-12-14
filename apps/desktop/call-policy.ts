@@ -29,7 +29,7 @@ export const paletteMayCall = (method: string) => PALETTE_METHODS.has(method);
 export function changesInventory(method: string, args: unknown): boolean {
   if (reportTriggers.has(method)) return true;
   if (method === 'cloudLocal.identity') { const a = (args ?? {}) as { adopt?: unknown; create?: unknown }; return a.adopt !== undefined || a.create === true; }
-  return method === 'cloudLocal.saveCleanedDraft' || method === 'items.create';
+  return method === 'cloudLocal.saveCleanedDraft' || method === 'cloudLocal.conflictDraft' || method === 'cloudLocal.guidedRemove' || method === 'items.create';
 }
 
 /**

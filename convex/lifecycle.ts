@@ -91,6 +91,7 @@ export const HOSTED_DATA: Record<TableNames, { fate: 'deleted' | 'expires' | 're
   usageCounters: { fate: 'global', note: 'daily totals without any account' },
   cleanupJobs: { fate: 'retained', note: 'an owner digest and dates, 90 days, then deleted' },
   preferences: { fate: 'deleted', note: 'synced theme and distillation types; a fresh start deletes the old library’s' },
+  distributions: { fate: 'deleted', note: 'guided sync choices, also deleted on a fresh start' },
   requestGrants: { fate: 'deleted', note: 'remote-request permissions; a removed machine’s and a fresh start’s go at once (lib/requestTables.ts)' },
   requestLeases: { fate: 'deleted', note: 'connection leases, minutes' },
   requestOps: { fate: 'deleted', note: 'relayed requests and signed results, 7 days after they end' },
@@ -210,6 +211,8 @@ export const ACCOUNT_STEPS: Step[] = [
     },
   },
   { name: 'preferences', run: (ctx, job, budget) => dropRows(ctx, budget, n => ctx.db.query('preferences').withIndex('by_field', q => q.eq('accountId', accountOf(job))).take(n)) },
+  // Each encrypted map may be 640 KiB. Bound bytes read as well as the number of deletes.
+  { name: 'distributions', run: (ctx, job, budget) => dropRows(ctx, budget, n => ctx.db.query('distributions').withIndex('by_library', q => q.eq('accountId', accountOf(job))).take(n), 4) },
   { name: 'remote requests', run: async (ctx, job, budget) => await dropRows(ctx, budget, n => ctx.db.query('requestOps').withIndex('by_op', q => q.eq('accountId', accountOf(job))).take(n))
     && await dropRows(ctx, budget, n => ctx.db.query('requestGrants').withIndex('by_grant', q => q.eq('accountId', accountOf(job))).take(n))
     && dropRows(ctx, budget, n => ctx.db.query('requestLeases').withIndex('by_account', q => q.eq('accountId', accountOf(job))).take(n)) },
@@ -233,6 +236,7 @@ export const ACCOUNT_STEPS: Step[] = [
         await ctx.db.query('keyHistory').withIndex('by_account', q => q.eq('accountId', id)).first(),
         await ctx.db.query('audit').withIndex('by_account', q => q.eq('accountId', id)).first(),
         await ctx.db.query('preferences').withIndex('by_field', q => q.eq('accountId', id)).first(),
+        await ctx.db.query('distributions').withIndex('by_library', q => q.eq('accountId', id)).first(),
         await ctx.db.query('requestOps').withIndex('by_op', q => q.eq('accountId', id)).first(),
         await ctx.db.query('requestGrants').withIndex('by_grant', q => q.eq('accountId', id)).first(),
         await ctx.db.query('requestLeases').withIndex('by_account', q => q.eq('accountId', id)).first(),
@@ -328,6 +332,8 @@ export const LIBRARY_STEPS: Step[] = [
       return dropRows(ctx, budget, async n => rows.filter(row => row.libraryFrom < job.before!).slice(0, n));
     },
   },
+  { name: 'old distributions', run: (ctx, job, budget) => dropRows(ctx, budget, n => ctx.db.query('distributions')
+    .withIndex('by_library', q => q.eq('accountId', accountOf(job)).lt('write.libraryFrom', job.before!)).take(n), 4) },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------------

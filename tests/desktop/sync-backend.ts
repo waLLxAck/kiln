@@ -152,6 +152,7 @@ async function call(method: string, args: any = {}): Promise<unknown> {
     case 'cloud.state': return here.service.state();
     case 'cloud.refresh': return here.service.refresh();
     case 'cloud.access': return access.read(Boolean(args?.force));
+    case 'cloudGuide.state': return null; // The manual sync fixture has no guided setup or assignments.
     case 'cloudRemote.view': return null; // Remote requests are unavailable in this manual sync fixture.
   }
   // main.ts: the window reaches CloudSync's fixed actions, never the worker's cloudLocal.* or any other Cloud call.

@@ -1,0 +1,37 @@
+/* The same choices sit in a standalone approval or beneath the exact folder preview. */
+.skill-choices { min-width: 0; margin: 12px 0; padding: 0; border: 0; }
+.skill-choices legend { padding: 0 0 8px; font-size: 14px; font-weight: 600; }
+.skill-choice { border: 1px solid var(--line); }
+.skill-choice + .skill-choice { margin-top: -1px; }
+.skill-choice:first-of-type { border-start-start-radius: var(--r-md); border-start-end-radius: var(--r-md); }
+.skill-choice:not(:has(+ .skill-choice)) { border-end-start-radius: var(--r-md); border-end-end-radius: var(--r-md); }
+.skill-choice:has(input[type=radio]:checked) { position: relative; background: var(--accent-tint); border-color: var(--accent-tint-2); }
+.skill-choice > label, .skill-devices label { display: flex; align-items: baseline; gap: 9px; padding: 10px 12px; cursor: pointer; }
+.skill-choice > label:hover, .skill-devices label:hover { background: var(--accent-tint); }
+.skill-choices:disabled label { cursor: default; }
+.skill-choices input { margin: 0; accent-color: var(--accent); flex-shrink: 0; align-self: flex-start; margin-top: 3px; }
+.skill-choices small { display: block; color: var(--text-2); }
+.skill-devices, .skill-affected { max-height: 26vh; overflow-y: auto; margin: 8px 0 0; }
+.skill-devices label { padding: 7px 12px; align-items: center; border-radius: var(--r-sm); }
+.skill-devices label > span { flex: 1; overflow-wrap: anywhere; }
+.skill-devices label > small { color: var(--muted); }
+.skill-devices input { align-self: center; margin-top: 0; }
+.skill-choice .skill-devices, .skill-affected { margin: 0 12px 10px 34px; border-radius: var(--r-sm); background: var(--panel); }
+.skill-choice > small { margin: 0 12px 10px 34px; }
+.skill-affected { display: grid; padding: 8px 12px; gap: 4px; overflow-wrap: anywhere; }
+.skill-scope { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.skill-scope .skill-choices { margin: 0; }
+.skill-scope p { color: var(--text-2); }
+.skill-variant { padding: 10px 12px; background: var(--subtle); border-radius: var(--r-md); }
+.skill-variant p { margin: 3px 0; }
+.skill-scope-label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 3px; }
+.skill-scope + .modal-actions { flex-wrap: wrap; }
+
+.cloud-only { max-height: 24vh; overflow-y: auto; margin: 0 24px 16px; border-top: 1px solid var(--line); }
+.cloud-only.sole { max-height: none; flex: 1; }
+.cloud-only h3 { position: sticky; top: 0; background: var(--bg); display: flex; align-items: center; gap: 8px; padding: 10px 0; }
+.cloud-only h3 span { font-weight: 400; color: var(--muted); }
+.cloud-only > div { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+.cloud-only code, .cloud-only bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cloud-only code { color: var(--muted); }
+.cloud-only button { flex-shrink: 0; margin-left: auto; }

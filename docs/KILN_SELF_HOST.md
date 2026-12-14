@@ -2,7 +2,9 @@
 
 You can run Kiln Cloud from the MIT-licensed source without a Kiln subscription. You supply a Convex deployment, a Clerk application and HTTPS hosting for the account and guest pages. You control access and pay any provider costs. The managed service and its payment processing are operated separately.
 
-Use the [regular Kiln 0.26.1 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+Use the [regular Kiln 0.27.0 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+
+For [guided sync](GUIDE.md#set-up-cloud-sync), deploy the matching [Convex functions and schema](KILN_CLOUD_SETUP.md#2-convex), including `convex/distribution`. Review the skills and destinations on each machine before **Confirm and sync**, or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The regular build requires local confirmation for installs, updates and removals.
 
 Self-managed servers still use a code to add a machine. Invited testers using the hosted pilot can [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines) without setting up a server.
 
@@ -89,6 +91,6 @@ npm run build
 
 A runtime configuration replaces the whole build default. A partial or unsafe override disables that default. The installer needs no provider credentials. A public build keeps its host restrictions even when someone enters a server manually.
 
-Verify a round trip with a harmless test skill. Publish an approved version on one machine, review and approve it on the second, then preview **Sync here**. Open an expiring guest link in a signed-out browser and revoke it. If enrollment works but transfers fail, check the actions origin and proxy rules before changing any keys. If adding a machine fails, check the Clerk issuer, user ID, protected storage and the device issuer’s public key endpoint.
+Verify a round trip with a harmless test skill. Run the [guided sync checks](KILN_CLOUD_SETUP.md#guided-sync-checks). For manual sync, publish an approved version on one machine, review and approve it on the second, then preview **Sync here**. Open an expiring guest link in a signed-out browser and revoke it. If enrollment works but transfers fail, check the actions origin and proxy rules before changing any keys. If adding a machine fails, check the Clerk issuer, user ID, protected storage and the device issuer’s public key endpoint.
 
 Remote requests start off. Remote installs require verified signed releases on both machines. Running your own server does not change [release trust](KILN_CLOUD_RELEASE_TRUST.md). For operational checks, backups, data deletion and recovery, see [Cloud setup](KILN_CLOUD_SETUP.md), [operations](KILN_CLOUD_OPERATIONS.md) and [export](KILN_CLOUD_EXPORT.md).

@@ -75,7 +75,9 @@ const TOO_LARGE_SKIPPED = 'skipped: larger than an installed skill folder can be
 const tooLargeToInstall = (files: Record<string, string>) => !singleFile(files) && Object.values(files).reduce((n, b64) => n + Buffer.byteLength(b64, 'base64'), 0) > MAX_ATTACHMENT_BYTES;
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const SKILL_LOCATIONS: SkillLocation[] = ['agents', 'claude', 'codex', 'copilot'];
+const SKILL_LOCATIONS = ['agents', 'claude', 'codex', 'copilot'] as const;
+const skillRoot = (target: Target) => target.skillFolder === 'custom' ? path.resolve(target.root) : contained(target.root, targetSkillsFolder(target));
+const skillPath = (target: Target, name: string) => target.skillFolder === 'custom' ? name : `${targetSkillsFolder(target)}/${name}`;
 
 export class DeploymentService {
   /** Bumped by every receipt this service writes, so cached receipts and the installations stamp never miss Kiln's own changes. */
@@ -129,11 +131,12 @@ export class DeploymentService {
     const item = this.wb.getItem(itemId), bundle = read?.itemId === itemId && read.hash === revision ? read : this.wb.getRevision(itemId, revision);
     invariant(!item.deletedAt, 'ITEM_DELETED', 'Restore this item before deploying.');
     invariant(['skill', 'agent', 'instruction'].includes(bundle.kind), 'NOT_DEPLOYABLE', 'Only skills, agents and instruction resources can be deployed.');
+    invariant(target.skillFolder !== 'custom' || bundle.kind === 'skill', 'INVALID_TARGET', 'This personal folder accepts skills only.');
     invariant(this.approvals().some(a => a.itemId === itemId && a.revision === revision && a.trust === 'local'), 'APPROVAL_REQUIRED', 'Approve this exact revision before deployment. Imported approval records are historical evidence only.');
     const errors = validateContent(bundle); invariant(!errors.length, 'VALIDATION_FAILED', errors.join('\n'));
     let relative: string, files: Record<string, string>;
     if (bundle.kind === 'skill') {
-      relative = `${targetSkillsFolder(target)}/${skillName(bundle)}`;
+      relative = skillPath(target, skillName(bundle));
       files = { 'SKILL.md': Buffer.from(bundle.content).toString('base64'), ...bundle.files };
     } else if (bundle.kind === 'agent') {
       invariant(bundle.agent?.provider === target.provider, 'AGENT_CLIENT_MISMATCH', 'Choose the client this agent was written for.');
@@ -261,14 +264,17 @@ export class DeploymentService {
       this.wb.record('rolled_back', `Reversed deployment to ${target.name}`, receipt.itemId, reversal.revision); return reversal;
     });
   }
-  uninstall(input: unknown) {
+  uninstall(input: unknown, check?: (receipt: Receipt, target: Target) => void) {
     const data = z.object({ receiptId: idSchema, expectState: hashSchema, confirm: z.literal(true) }).parse(input);
     return withLock(this.wb.canonical, () => {
       const receipt = this.receipts().find(r => r.id === data.receiptId);
       invariant(receipt && this.latest(receipt.destination)?.id === receipt.id, 'STALE_RECEIPT', 'Choose the current Kiln-owned installation.');
-      invariant(data.expectState === receipt.hash && stateHash(readDestination(receipt.destination)) === receipt.hash, 'TARGET_DRIFTED', 'Installed files changed outside Kiln. Uninstall will not delete those changes.');
-      const removal: Receipt = { ...receipt, id: randomUUID(), planId: `uninstall-${receipt.id}`, status: 'uninstalled', previousHash: receipt.hash, previousFiles: readDestination(receipt.destination), previousRevision: receipt.revision, createdAt: now() };
-      this.switchBundle(this.target(receipt.targetId), removal, null, receipt.hash);
+      const target = this.target(receipt.targetId);
+      check?.(receipt, target);
+      const previousFiles = readDestination(receipt.destination);
+      invariant(data.expectState === receipt.hash && stateHash(previousFiles) === receipt.hash, 'TARGET_DRIFTED', 'Installed files changed outside Kiln. Uninstall will not delete those changes.');
+      const removal: Receipt = { ...receipt, id: randomUUID(), planId: `uninstall-${receipt.id}`, status: 'uninstalled', previousHash: receipt.hash, previousFiles, previousRevision: receipt.revision, createdAt: now() };
+      this.switchBundle(target, removal, null, receipt.hash);
       this.wb.record('uninstalled', 'Uninstalled matching Kiln-owned skill; library and revision history retained', receipt.itemId, receipt.revision);
       return removal;
     });
@@ -282,12 +288,13 @@ export class DeploymentService {
     return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? name : '';
   }
   private skillDestination(target: Target, name: string, revision?: Revision) {
+    invariant(target.skillFolder !== 'custom' || !revision || revision.kind === 'skill', 'INVALID_TARGET', 'This personal folder accepts skills only.');
     if (revision?.kind === 'agent') {
       invariant(revision.agent?.provider === target.provider, 'AGENT_CLIENT_MISMATCH', 'Choose the client this agent was written for.');
       const errors = validateContent(revision); invariant(!errors.length, 'VALIDATION_FAILED', errors.join('\n'));
       return contained(target.root, `${agentFolder(target.provider, target.scope)}/${name}`);
     }
-    return contained(target.root, `${targetSkillsFolder(target)}/${name}`);
+    return contained(target.root, skillPath(target, name));
   }
   /** Reads a destination even when it is a junction, by following it once. */
   private currentState(destination: string) {
@@ -332,7 +339,7 @@ export class DeploymentService {
       invariant(!facts.problems.length, 'VALIDATION_FAILED', facts.problems.join('\n'));
       return contained(target.root, `${agentFolder(target.provider, target.scope)}/${name}`);
     }
-    return contained(target.root, `${targetSkillsFolder(target)}/${name}`);
+    return contained(target.root, skillPath(target, name));
   }
   /**
    * Where copies of an item's current revision sit on this machine: its folder name under every enrolled target, and for a skill
@@ -345,7 +352,7 @@ export class DeploymentService {
     if (revision.kind === 'agent' && revision.problems.length) return null;
     const candidates = targets.filter(target => revision.kind !== 'agent' || (revision.provider === target.provider && !target.skillFolder)).map(target => ({ target, location: skillLocation(target), destination: this.destinationOf(target, name, revision) }));
     if (revision.kind === 'skill') {
-      for (const target of targets) for (const location of SKILL_LOCATIONS) {
+      for (const target of targets) if (target.skillFolder !== 'custom') for (const location of SKILL_LOCATIONS) {
         const destination = contained(target.root, `${locationFolder(location, target.scope)}/${name}`);
         if (!candidates.some(c => c.destination === destination)) candidates.push({ target: { ...target, id: '', provider: location === 'agents' ? 'codex' : location }, location, destination });
       }
@@ -393,10 +400,10 @@ export class DeploymentService {
       items.set(item.id, { item, name, title: approved?.hash === item.revision ? item.title.slice(0, 200) : '', approved: approved?.facts.rendered ?? null });
     }
     const locations = new Set<SkillLocation>(this.wb.targets().filter(t => t.scope === 'personal').map(t => skillLocation(t)));
-    const folders = new Map<string, { copy: Installation & { location: SkillLocation }; name: string; digest: string | null; score: number }[]>();
+    const folders = new Map<string, { copy: Installation & { location: typeof SKILL_LOCATIONS[number] }; name: string; digest: string | null; score: number }[]>();
     for (const copy of this.installations()) {
       const entry = items.get(copy.itemId), location = copy.location;
-      if (!entry || copy.scope !== 'personal' || !location) continue;
+      if (!entry || copy.scope !== 'personal' || !location || location === 'custom') continue;
       const name = path.basename(copy.destination);
       if (!NAME.test(name) || name.length > 100) continue;
       const digest = this.states.hash(copy.destination, copy.linked);
@@ -405,12 +412,17 @@ export class DeploymentService {
       folders.set(key, [...(folders.get(key) ?? []), { copy: { ...copy, location }, name, digest, score }]);
     }
     const copies: LocalInventory['copies'] = [];
+    const receipts = new Map(this.receipts().map(r => [r.id, r]));
     for (const candidates of folders.values()) {
       const { copy, name, digest } = candidates.sort((a, b) => b.score - a.score || (a.copy.itemId < b.copy.itemId ? -1 : a.copy.itemId > b.copy.itemId ? 1 : 0))[0];
       const entry = items.get(copy.itemId)!;
       locations.add(copy.location);
       const state = copy.state === 'drifted' ? 'changed' : copy.state === 'external' ? 'external' : copy.outdated ? 'outdated' : 'installed';
-      copies.push({ item: copy.itemId, name, title: entry.title, location: copy.location, state, digest, approved: entry.approved });
+      const receipt = copy.receiptId && receipts.get(copy.receiptId);
+      const revision = receipt && !copy.linked && copy.state === 'installed' && receipt.hash === digest &&
+        approvals.some(a => a.itemId === copy.itemId && a.revision === receipt.revision && !a.revokedAt) ? receipt.revision : null;
+      copies.push({ item: copy.itemId, name, title: entry.title, location: copy.location, state, digest, approved: entry.approved,
+        ...(revision ? { revision } : {}) });
     }
     let repositoryId: string | null = null;
     try { repositoryId = z.object({ repositoryId: z.string().uuid() }).parse(readJson(path.join(this.wb.root, 'kiln.json'))).repositoryId; } catch { /* A library without kiln.json has no shared identity. */ }
@@ -458,7 +470,7 @@ export class DeploymentService {
     const parts = [String(this.generation), statStamp(path.join(this.wb.local, 'receipts')), statStamp(path.join(this.wb.local, 'targets')), statStamp(path.join(this.wb.canonical, 'installs.json'))];
     const folders = new Set<string>();
     for (const target of library.targets) {
-      for (const location of SKILL_LOCATIONS) folders.add(path.join(target.root, locationFolder(location, target.scope)));
+      if (target.skillFolder !== 'custom') for (const location of SKILL_LOCATIONS) folders.add(path.join(target.root, locationFolder(location, target.scope)));
       folders.add(path.join(target.root, targetSkillsFolder(target)));
       if (!target.skillFolder) folders.add(path.join(target.root, agentFolder(target.provider, target.scope)));
     }
@@ -477,7 +489,7 @@ export class DeploymentService {
       if (latest.get(receipt.destination)?.id !== receipt.id || copies.some(c => c.destination === receipt.destination)) continue;
       const target = targets.find(t => t.id === receipt.targetId), item = this.wb.getItem(receipt.itemId);
       if (!target || !['skill', 'agent'].includes(item.kind)) continue;
-      const root = contained(target.root, item.kind === 'agent' ? agentFolder(target.provider, target.scope) : targetSkillsFolder(target));
+      const root = item.kind === 'agent' ? contained(target.root, agentFolder(target.provider, target.scope)) : skillRoot(target);
       if (path.dirname(path.resolve(receipt.destination)) !== root) continue;
       const stat = fs.lstatSync(receipt.destination, { throwIfNoEntry: false }); if (!stat) continue;
       const current = this.currentState(receipt.destination);
@@ -548,7 +560,7 @@ export class DeploymentService {
             entry.result = `Removed; backup: ${backup}`;
           }
           this.wb.record('uninstalled', `Bulk removal: ${entry.destination}`, copy.itemId);
-          if (copy.scope === 'personal') {
+          if (copy.scope === 'personal' && copy.location !== 'custom') {
             const token = copy.location === 'codex' ? 'codex-native' : copy.location === 'agents' ? 'codex' : copy.provider;
             this.wb.setInstall(copy.itemId, token, false);
           }
@@ -567,8 +579,13 @@ export class DeploymentService {
   /** Personal environment for a provider: the enrolled personal-scope target rooted at the home folder, else the first personal-scope target. */
   personalTarget(provider: ProviderId | 'codex-native', targets = this.wb.targets()) {
     const home = path.resolve(os.homedir()).toLowerCase();
-    const personal = targets.filter(t => t.provider === (provider === 'codex-native' ? 'codex' : provider) && t.scope === 'personal' && Boolean(t.skillFolder) === (provider === 'codex-native'));
+    const personal = targets.filter(t => t.provider === (provider === 'codex-native' ? 'codex' : provider) && t.scope === 'personal' && t.skillFolder === (provider === 'codex-native' ? '.codex/skills' : undefined));
     return personal.find(t => path.resolve(t.root).toLowerCase() === home) ?? personal[0];
+  }
+  /** Direct folder choices stay on this machine. They never imply a Codex install for other machines. */
+  private rememberInstall(item: Item, target: Target, wanted: boolean) {
+    if (target.scope !== 'personal' || target.skillFolder === 'custom') return;
+    this.wb.setInstall(item.id, item.kind === 'skill' && target.skillFolder === '.codex/skills' ? 'codex-native' : target.provider, wanted);
   }
   private removeLink(destination: string) {
     invariant(fs.lstatSync(destination).isSymbolicLink(), 'INVALID_TARGET', 'Expected a link.');
@@ -612,8 +629,9 @@ export class DeploymentService {
    * and refuses to overwrite a differing external folder unless `replace` is set (the folder is then set aside, not deleted).
    */
   installSkill(input: unknown) {
-    const data = z.object({ itemId: idSchema, targetId: idSchema, replace: z.boolean().default(false), confirm: z.literal(true) }).parse(input);
+    const data = z.object({ itemId: idSchema, targetId: idSchema, expectRevision: hashSchema.optional(), replace: z.boolean().default(false), confirm: z.literal(true) }).parse(input);
     const target = this.target(data.targetId); let item = this.wb.getItem(data.itemId); const revision = this.wb.getRevision(item.id);
+    invariant(!data.expectRevision || data.expectRevision === revision.hash, 'REVISION_CONFLICT', 'This item changed. Review the new revision before installing it.');
     invariant(['skill', 'agent'].includes(item.kind), 'NOT_DEPLOYABLE', 'Only skills and agents can be installed here.');
     const errors = validateContent(revision); invariant(!errors.length, 'VALIDATION_FAILED', errors.join('\n'));
     const name = this.folderName(item, revision); invariant(name, 'INVALID_SKILL_NAME', 'Give the skill a lowercase hyphenated name in its frontmatter first.');
@@ -644,7 +662,7 @@ export class DeploymentService {
       invariant(!plan.blocked, 'TARGET_BLOCKED', plan.blocked ?? 'Destination blocked.');
       return this.apply({ planId: plan.id, expectState: plan.expectedState, confirm: true });
     });
-    if (target.scope === 'personal') this.wb.setInstall(item.id, item.kind === 'skill' && target.skillFolder ? 'codex-native' : target.provider, true);
+    this.rememberInstall(item, target, true);
     return { destination, method, setAside, receipt, provider: target.provider };
   }
   /**
@@ -666,13 +684,13 @@ export class DeploymentService {
         else { invariant(data.force, owned ? 'TARGET_DRIFTED' : 'TARGET_UNMANAGED', `The “${name}” folder there differs from your library. Import it first to keep those changes, or choose Remove anyway to set the folder aside.`); this.setAside(destination, target); method = 'set aside'; this.wb.record('uninstalled', `Set aside an external “${name}” folder from ${target.name}`, item.id, revision.hash); }
       }
     }
-    if (target.scope === 'personal') this.wb.setInstall(item.id, item.kind === 'skill' && target.skillFolder ? 'codex-native' : target.provider, false);
+    this.rememberInstall(item, target, false);
     return { destination, method, provider: target.provider };
   }
   /** Skill folders in an environment that no library item claims. */
   scan(targetId: string) {
     const target = this.target(targetId);
-    const root = contained(target.root, targetSkillsFolder(target));
+    const root = skillRoot(target);
     const agentsRoot = contained(target.root, agentFolder(target.provider, target.scope));
     const agents = (target.skillFolder ? [] : scanAgents(this.wb, { root: agentsRoot, provider: target.provider })).filter(entry => !entry.imported).map(entry => ({ kind: 'agent' as const, cleanup: null, name: entry.name, destination: entry.path, linked: false, hasSkillFile: !entry.error, realPath: entry.path, error: entry.error }));
     const claimed = new Set(this.wb.listItems().filter(i => i.kind === 'skill').map(i => { let facts: RevisionFacts | null = null; try { facts = this.facts.get(i); } catch { /* Named by its source, as before. */ } return this.nameOf(i, facts); }).filter(Boolean));
@@ -691,7 +709,7 @@ export class DeploymentService {
     safeRelative(data.name);
     invariant(!data.name.includes('/'), 'INVALID_PATH', 'Expected a folder name.');
     const target = this.target(data.targetId);
-    const destination = contained(target.root, `${targetSkillsFolder(target)}/${data.name}`);
+    const destination = contained(target.root, skillPath(target, data.name));
     noLinks(path.dirname(destination));
     const stat = fs.lstatSync(destination, { throwIfNoEntry: false });
     if (!stat) return { destination };
@@ -848,6 +866,7 @@ export class DeploymentService {
   }
   private copyLabel(copy: Pick<Installation, 'targetId' | 'scope' | 'location' | 'provider'>) {
     if (copy.scope === 'project') return this.wb.targets().find(t => t.id === copy.targetId)?.name ?? 'project folder';
+    if (copy.location === 'custom') return this.wb.targets().find(t => t.id === copy.targetId)?.name ?? skillLocationLabel.custom;
     return copy.location ? skillLocationLabel[copy.location] : ({ codex: 'Codex', claude: 'Claude', copilot: 'Copilot' } as const)[copy.provider];
   }
   private approveHere(item: Item, note: string) {
@@ -945,7 +964,7 @@ export class DeploymentService {
     if (!this.wb.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local')) { this.approveHere(item, 'Approved by choosing Approve & install after keeping changes made outside Kiln.'); approved = true; }
     const owned = this.latest(destination), unchanged = owned?.itemId === item.id && owned.hash === current;
     const receipt = unchanged ? owned : this.adopt(target, item, revision, destination);
-    if (target.scope === 'personal') this.wb.setInstall(item.id, item.kind === 'skill' && target.skillFolder ? 'codex-native' : target.provider, true);
+    this.rememberInstall(item, target, true);
     return { itemId: item.id, revision: revision.hash, destination, method: unchanged ? 'unchanged' as const : 'adopted' as const, approved, receipt };
   }
   // Install into project folders.

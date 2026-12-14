@@ -15,7 +15,8 @@ const normal = (value: string) => value.replaceAll('\\', '/').replace(/\/+$/, ''
 const folded = (value: string) => normal(value).toLowerCase();
 /** The last segment of a path on either platform, cleaned so it fits a location key. */
 export const folderName = (root: string) => (normal(root).split('/').pop() || 'project').replace(/[:\u0000-\u001f]/g, '-').slice(0, 100);
-const locationOf = (key: LocationKey): SkillLocation => key.startsWith('project:') ? (key.match(/:(agents|claude|codex|copilot)$/)?.[1] as SkillLocation | undefined) ?? 'agents' : key as SkillLocation;
+type PortableLocation = Exclude<SkillLocation, 'custom'>;
+const locationOf = (key: LocationKey): PortableLocation => key.startsWith('project:') ? (key.match(/:(agents|claude|codex|copilot)$/)?.[1] as PortableLocation | undefined) ?? 'agents' : key as PortableLocation;
 /** The client whose agent definitions a location can hold; the Codex-specific folder holds skills only. */
 export const locationClient = (key: LocationKey) => ({ agents: 'codex', claude: 'claude', copilot: 'copilot', codex: null } as const)[locationOf(key)];
 export const isProject = (key: LocationKey) => key.startsWith('project:');
@@ -58,6 +59,7 @@ export function localCopies(inputs: FleetInputs) {
   const itemsById = new Map(inputs.items.map(i => [i.id, i]));
   const receipts = new Map(inputs.receipts.map(r => [r.id, r]));
   for (const copy of inputs.installations) {
+    if (copy.location === 'custom') continue; // Exact folders belong to this machine, never to portable reports or wishes.
     const item = itemsById.get(copy.itemId); if (!item) continue;
     let location = copy.targetId ? byTarget.get(copy.targetId) : undefined;
     if (!location) {

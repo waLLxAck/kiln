@@ -49,7 +49,7 @@ export function mergeProjects(entries: ProjectEntry[], platform: NodeJS.Platform
 /** The newest receipt for each destination (receipts come oldest first). */
 const latestByDestination = (receipts: Receipt[]) => { const latest = new Map<string, Receipt>(); for (const r of receipts) latest.set(r.destination, r); return latest; };
 const recentSchema = z.object({ recent: z.array(z.object({ path: z.string().min(1).max(4096), at: z.string().max(40).optional() })).max(1000).default([]) });
-const placeSchema = z.object({ itemId: idSchema, root: z.string().min(1).max(4096), location: z.enum(['agents', 'claude', 'copilot']).optional() });
+const placeSchema = z.object({ itemId: idSchema, expectRevision: hashSchema.optional(), root: z.string().min(1).max(4096), location: z.enum(['agents', 'claude', 'copilot']).optional() });
 export type ProjectPreview = CopyPreview & { root: string; name: string; location: ProjectLocation | null; provider: ProviderId; /** False until the first install enrols the folder as a project target. */ enrolled: boolean };
 
 /**
@@ -93,6 +93,7 @@ export class ProjectInstalls {
     const chosen = projectKey(real(root)), library = projectKey(real(this.wb.root));
     invariant(chosen !== library && !chosen.startsWith(library + path.sep), 'INVALID_TARGET', 'The library folder itself cannot be a project to install into.');
     const item = this.wb.getItem(data.itemId), revision = this.wb.getRevision(item.id);
+    invariant(!data.expectRevision || data.expectRevision === revision.hash, 'REVISION_CONFLICT', 'This item changed. Review the new revision before installing it.');
     invariant(!item.deletedAt, 'ITEM_DELETED', 'Restore this item before installing it.');
     invariant(['skill', 'agent'].includes(item.kind), 'NOT_DEPLOYABLE', 'Only skills and agent definitions can be installed into a project.');
     // An agent definition keeps its client's format, so its client decides the folder; a skill goes where the user chose.
@@ -120,7 +121,7 @@ export class ProjectInstalls {
     invariant(!now.problem, 'VALIDATION_FAILED', now.problem);
     invariant(extra.replace || !['differs', 'drifted'].includes(now.state), now.state === 'drifted' ? 'TARGET_DRIFTED' : 'TARGET_UNMANAGED', 'A different copy is already there. Confirm replacing it to set it aside and install this one.');
     const enrolled = existing ?? this.wb.enroll({ name, root, provider, scope: 'project' }) as Target;
-    const result = this.install({ itemId: data.itemId, targetId: enrolled.id, replace: extra.replace, confirm: true });
+    const result = this.install({ itemId: data.itemId, targetId: enrolled.id, expectRevision: data.expectRevision, replace: extra.replace, confirm: true });
     return { ...result, targetId: enrolled.id, enrolled: !existing, name: enrolled.name };
   }
   /** Stops installing into a folder: removes its enrolled targets, only once no copy Kiln installed there is left. The folder is untouched. */

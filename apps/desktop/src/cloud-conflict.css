@@ -1,0 +1,36 @@
+.modal.wide:has(.cc-review) { width: min(1120px, 96vw); }
+.cc-review, .cc-section, .cc-result, .cc-metadata, .cc-suggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.cc-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+.cc-columns > div { min-width: 0; }
+.cc-columns > div + div { border-left: 1px solid var(--line); }
+.cc-columns > div:nth-child(2) { background: var(--subtle); }
+.cc-columns :is(h3, strong) { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.cc-columns :is(h3, strong) code { margin-left: auto; color: var(--text-2); font-weight: 400; }
+.cc-columns > div > :is(pre, span) { display: block; padding: 8px 10px; line-height: 1.6; overflow: auto; max-height: 250px; }
+.cc-review .diff { margin: 0; max-height: 340px; }
+.cc-columns .diff { border: 0; border-radius: 0; max-height: 250px; }
+.cc-columns .diff pre { padding: 0 10px; line-height: 1.6; min-height: 1.6em; }
+.cc-review .diff .removed { text-decoration: none; }
+.cc-review .field { margin: 0; }
+.cc-review .field textarea { font: 12px/1.6 var(--mono); white-space: pre-wrap; }
+.cc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cc-tools [aria-pressed=true] { background: var(--accent-tint); border-color: var(--accent); color: var(--accent-text); }
+.cc-hint { background: var(--warn-bg); color: var(--warn); border-left: 3px solid var(--warn); padding: 8px 12px; }
+.cc-section, .cc-result, .cc-metadata { padding-top: 16px; border-top: 1px solid var(--line); }
+.cc-section > h3 { display: flex; gap: 12px; flex-wrap: wrap; }
+.cc-section > h3 span { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); }
+.cc-suggestion { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--accent-tint); }
+.cc-metadata table { width: 100%; text-align: left; table-layout: fixed; border-collapse: collapse; }
+.cc-metadata :is(th, td) { padding: 6px; vertical-align: top; border-bottom: 1px solid var(--line); }
+.cc-approve { display: flex; align-items: center; gap: 6px; }
+.cc-review .modal-actions { margin-top: 0; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .cc-columns { grid-template-columns: minmax(0, 1fr); }
+  .cc-columns > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  .cc-review .modal-actions { justify-content: start; }
+}

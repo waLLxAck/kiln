@@ -1,0 +1,64 @@
+/* Keep the step and actions visible while long skill lists and destination choices scroll. */
+.modal[open]:has(> .guide) { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.modal:has(> .guide) .modal-head { margin-bottom: 12px; }
+.guide { display: flex; flex-direction: column; min-height: 0; }
+.guide-progress { display: flex; margin: 0 0 14px; padding: 0; list-style: none; }
+.guide-progress li { flex: 1; text-align: center; padding: 6px 0; font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 2px solid var(--line); }
+.guide-progress [aria-current] { color: var(--accent-text); border-color: var(--accent); }
+.guide-body { overflow: auto; padding: 4px 10px 4px 4px; margin: 0 -10px 0 -4px; outline: none; max-height: 62vh; min-height: 64px; }
+.guide-body > * + * { margin-top: 12px; }
+.guide-body h3 { font-size: 16px; font-family: var(--font-display); }
+.guide-body h3 + p, .guide-body > p + p { margin-top: 5px; }
+.guide-body > p, .guide-locations p { color: var(--text-2); }
+.guide-body > section.guide-locations { margin-top: 6px; }
+.guide .modal-actions { flex-wrap: wrap; margin-top: 12px; padding-top: 14px; }
+.guide-next { border: 0; padding: 0; margin: 0; min-width: 0; }
+.guide .error-box { margin: 8px 0 0; max-height: 18vh; overflow: auto; }
+.guide-footnote { font-size: 12px; }
+.guide-tools, .guide-status, .guide-status-info, .guide-working { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.guide-tools { padding: 8px 0; color: var(--text-2); font-size: 12px; }
+.guide-tools > span { margin-right: auto; }
+.guide-tools .text-button, .guide-status .text-button { font-size: 12px; }
+.guide .fleet-search { width: 100%; }
+.guide-section { margin: 12px 0 0; }
+.guide-section h4, .modal .guide-section > summary { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 10px; background: var(--subtle); border-radius: var(--r-sm); font-weight: 600; }
+.guide-section h4 small { color: var(--text-2); margin-left: auto; font-weight: 400; }
+.guide-row, .guide-pick, .guide-options label, .guide-peers label, .guide-note, .guide-results li { display: flex; align-items: center; gap: 10px; }
+.guide-row { padding: 9px 10px; flex-wrap: wrap; }
+.guide-row + .guide-row, .guide-results li + li { border-top: 1px solid var(--line); }
+.guide-row select { max-width: 100%; padding: 5px 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-sm); font-size: 12px; }
+.guide-pick { flex: 1 1 200px; min-width: 0; }
+.guide-row label, label.guide-row, .guide-options label { cursor: pointer; }
+.guide-row:has(input):hover, .guide-options label:hover { background: var(--subtle); }
+.guide-row input, .guide-options input { flex-shrink: 0; width: 15px; height: 15px; accent-color: var(--accent); margin: 0; }
+.guide-description { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.guide-description strong { font-weight: 600; }
+.guide-description small { display: flex; align-items: center; gap: 4px; color: var(--text-2); }
+.guide-status details, .guide-peers { margin: 0; }
+.guide-status summary, .modal .guide-peers > summary { display: flex; align-items: center; gap: 4px; color: var(--accent-text); font-size: 12px; margin: 0; }
+.guide-status details:not([open]) summary svg, .guide details:not([open]) > summary svg { transform: rotate(-90deg); }
+.guide-peers label { padding: 4px 0; }
+.guide-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 272px), 1fr)); gap: 4px; }
+.guide-options label { padding: 8px 6px; font-size: 12.5px; }
+.guide-note { padding: 10px 12px; background: var(--subtle); border-radius: var(--r-md); font-size: 12.5px; align-items: flex-start; }
+.guide-note svg, .guide-results svg, .guide-status > svg { flex-shrink: 0; margin-top: 2px; color: var(--accent-text); }
+.guide .guide-match, .guide-results .guide-match { color: var(--ok); }
+.guide .guide-warning, .guide-note.guide-warning svg, .guide-status .guide-warning { color: var(--warn); }
+.guide-note.guide-warning { background: var(--warn-bg); }
+.guide-working { padding-top: 8px; font-size: 12px; color: var(--text-2); }
+.guide-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 15px; font-size: 12px; color: var(--text-2); }
+.guide-results { list-style: none; padding: 0; }
+.guide-results li { padding: 9px 0; align-items: flex-start; }
+.guide-action, .guide-results li > span { flex: 0 0 85px; font-weight: 600; color: var(--accent-text); }
+.guide-status { border-block: 1px solid var(--line); padding: 10px 2px; gap: 8px; overflow-wrap: anywhere; }
+.guide-status-info { flex: 1 1 240px; min-width: 0; }
+.guide-status-info details[open] { flex-basis: 100%; }
+.guide-status-info details[open] ul { max-height: 160px; overflow: auto; margin: 6px 0; }
+.guide-status-info small { color: var(--text-2); }
+@media (max-width: 570px) {
+  .modal[open]:has(> .guide) { max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 16px; }
+  .guide-summary { grid-template-columns: 1fr; }
+  .guide-row { padding-inline: 4px; }
+  .guide .modal-actions { gap: 6px; }
+  .guide .modal-actions > span { flex-basis: 100%; order: -1; }
+}

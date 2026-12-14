@@ -14,6 +14,9 @@ import { DraftMark } from './item-editing';
 import { InvocationToggle } from './Invocation';
 import { ScoreBadge } from './Score';
 import { useListKeys } from './keyboard';
+import type { SyncRow } from '../../../packages/cloud/sync';
+import type { GuideState } from '../../../packages/cloud/guided-contract';
+import { SkillBadges, useLibraryOverview } from './LibraryCloud';
 import type { useItemDrag } from './ItemDrag';
 
 type Row = { item: Item; publication: ApprovalStatus; trial?: Trial; /** Where `trial` ran, from this machine's job records. */ place?: string; from?: { label: string; full: string }; made?: number; /** Other copies of it in the library (a duplicate group). */ copies?: number; /** In Trash after a consolidation: the title of the item it was merged into ('' when that is gone too). */ mergedInto?: string };
@@ -45,6 +48,7 @@ type Props = {
  */
 export function LibraryTable(props: Props) {
   const { groups, group, collectionShown, row, locations, installations, approvals, invocation, scores = {}, selected, picked, sort, onSort, onFocusRow, onPick, onOpen, onSelectAll, shortcut, canSwipe, installEntries, scroll, empty, hint } = props;
+  const { guide, rows } = useLibraryOverview();
   const [folded, setFolded] = useState<string[]>([]);
   useEffect(() => setFolded([]), [props.scope, group]);
   const [install, setInstall] = useState<{ x: number; y: number; item: Item } | null>(null);
@@ -81,7 +85,7 @@ export function LibraryTable(props: Props) {
           {shut ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<span className="ellipsis">{g.label}</span><span className="lib-group-count">{g.items.length}</span>
           {shut && <span className="faint ellipsis lib-group-hint">{g.items.slice(0, 3).map(i => i.title).join(', ')}{g.items.length > 3 ? '…' : ''}</span>}
         </button>}
-        {!shut && g.items.map(item => <LibraryRow key={item.id} {...row(item)} columns={shown} selected={selected === item.id} picked={many && picked.includes(item.id)} focusable={item.id === focusable} menuOpen={install?.item.id === item.id} swipes={!many && canSwipe(item)}
+        {!shut && g.items.map(item => <LibraryRow key={item.id} {...row(item)} guide={item.kind === 'skill' && !item.deletedAt ? guide : null} sync={guide && item.kind === 'skill' ? rows.get(item.id) : undefined} columns={shown} selected={selected === item.id} picked={many && picked.includes(item.id)} focusable={item.id === focusable} menuOpen={install?.item.id === item.id} swipes={!many && canSwipe(item)}
           locations={locations} installations={installations} approvals={approvals} listing={invocation[item.id]} score={scores[item.id]} usage={props.usage[item.id]} usageSort={sort?.key} context={context} />)}
       </Fragment>; })}
       {!visible.length && !groups.some(g => g.items.length) && empty}
@@ -93,6 +97,7 @@ export function LibraryTable(props: Props) {
 
 type RowContext = { props: Props; pickedItems: Item[]; setInstall: (menu: { x: number; y: number; item: Item }) => void };
 type RowProps = Row & {
+  guide: GuideState | null; sync?: SyncRow;
   usage?: Usage[string]; usageSort?: SortKey;
   columns: ColumnKey[]; selected: boolean; picked: boolean; focusable: boolean; menuOpen: boolean; swipes: boolean;
   locations: Location[]; installations: Installation[]; approvals: Approval[]; listing?: SkillListing; score?: ScoreSummary;
@@ -106,7 +111,7 @@ const tooltip = (text: () => string) => (event: MouseEvent<HTMLElement>) => { ev
  * poll. Its handlers ask `context` for the table's latest props when they run, so a row that skipped a render never acts on
  * an old selection.
  */
-const LibraryRow = memo(function LibraryRow({ item, publication, trial, place, from, made, copies, mergedInto, columns, selected, picked, focusable, menuOpen, swipes, locations, installations, approvals, listing, score, usage, usageSort, context }: RowProps) {
+const LibraryRow = memo(function LibraryRow({ item, guide, sync, publication, trial, place, from, made, copies, mergedInto, columns, selected, picked, focusable, menuOpen, swipes, locations, installations, approvals, listing, score, usage, usageSort, context }: RowProps) {
   const latest = () => context.current!;
   // The description is left out of the row to save space; it stays discoverable as the row's tooltip.
   const about = item.description || (item.kind === 'link' ? site(item) : item.tags.slice(0, 3).map(t => `#${t}`).join('  '));
@@ -114,7 +119,8 @@ const LibraryRow = memo(function LibraryRow({ item, publication, trial, place, f
   /** ItemDrag.tsx's handler, asked for when the event happens so a drag takes the current selection. */
   const drag = <K extends Exclude<keyof DragHandlers, 'draggable'>>(name: K) => (event: Parameters<DragHandlers[K]>[0]) => (latest().props.drag.source(item, swipes, latest().pickedItems)[name] as (event: unknown) => void)(event);
   const cells: Record<ColumnKey, ReactNode> = {
-    title: <span className="lib-title"><span className={`item-kind ${item.kind}`} title={`${item.kind} · drag onto a collection to move it`}><KindIcon kind={item.kind} size={14} /></span><span className="item-title">{item.title}</span>{item.favourite && <Star size={12} className="lib-star" fill="currentColor" aria-label="Favourite" />}<DraftMark id={item.id} />{from && <span className="lib-from" title={`From ${from.full}`}>from {from.label}</span>}{copies ? <span className="lib-dup" aria-label={`${copies + 1} copies`} title={`${copies} other ${copies === 1 ? 'copy' : 'copies'} of this ${item.kind} in your library. Open it to consolidate.`}><Files size={11} aria-hidden="true" />{copies + 1}</span> : null}{usageLabel && <span className="lib-usage" title="Activity recorded by Kiln">{usageLabel}</span>}{mergedInto !== undefined && <span className="lib-from" title="Consolidated: restore it to have it back as its own item">merged into {mergedInto || 'a deleted item'}</span>}</span>,
+    title: <><span className="lib-title"><span className={`item-kind ${item.kind}`} title={`${item.kind} · drag onto a collection to move it`}><KindIcon kind={item.kind} size={14} /></span><span className="item-title">{item.title}</span>{item.favourite && <Star size={12} className="lib-star" fill="currentColor" aria-label="Favourite" />}<DraftMark id={item.id} />{from && <span className="lib-from" title={`From ${from.full}`}>from {from.label}</span>}{copies ? <span className="lib-dup" aria-label={`${copies + 1} copies`} title={`${copies} other ${copies === 1 ? 'copy' : 'copies'} of this ${item.kind} in your library. Open it to consolidate.`}><Files size={11} aria-hidden="true" />{copies + 1}</span> : null}{usageLabel && <span className="lib-usage" title="Activity recorded by Kiln">{usageLabel}</span>}{mergedInto !== undefined && <span className="lib-from" title="Consolidated: restore it to have it back as its own item">merged into {mergedInto || 'a deleted item'}</span>}</span>
+      {guide && <SkillBadges guide={guide} row={sync} revision={item.revision} />}</>,
     collection: <span className="muted" title={item.collection}>{item.collection.replaceAll('/', ' / ') || <span className="faint">—</span>}</span>,
     status: <StatusCell item={item} approvals={approvals} publication={publication} made={made} />,
     installed: <InstalledCell item={item} locations={locations} installations={installations} />,
@@ -125,7 +131,7 @@ const LibraryRow = memo(function LibraryRow({ item, publication, trial, place, f
   };
   return <SwipeToArchive enabled={swipes} label="Archive" onArchive={() => latest().props.onArchive(item)}>
     <div role="row" data-id={item.id} draggable={swipes ? undefined : true} onPointerDown={drag('onPointerDown')} onPointerMove={drag('onPointerMove')} onDragStart={drag('onDragStart')} onDragEnd={drag('onDragEnd')}
-      tabIndex={focusable ? 0 : -1} aria-selected={selected || picked} title={about || undefined} className={`item-card lib-row ${selected ? 'selected' : ''} ${picked ? 'picked' : ''} ${menuOpen ? 'menu-open' : ''}`}
+      tabIndex={focusable ? 0 : -1} aria-selected={selected || picked} title={about || undefined} className={`item-card lib-row ${guide ? 'with-cloud' : ''} ${selected ? 'selected' : ''} ${picked ? 'picked' : ''} ${menuOpen ? 'menu-open' : ''}`}
       onClick={event => latest().props.onClick(event, item)} onContextMenu={event => latest().props.onMenu(event, item)}>
       {columns.map(key => <span key={key} className={`lib-cell col-${key}`} role="cell">{cells[key]}</span>)}
       <span className="row-actions" onClick={event => event.stopPropagation()} onContextMenu={event => event.stopPropagation()}>
@@ -138,18 +144,20 @@ const LibraryRow = memo(function LibraryRow({ item, publication, trial, place, f
 });
 
 /**
- * Shown instead of the saved-view row when two or more rows are picked: the bulk actions of the right-click menu as buttons,
- * with Status as a menu. Everything runs over the picked items, then the selection clears.
+ * The right-click menu's bulk actions as buttons, with Status as a menu. Cloud-only rows count toward the
+ * selection without fabricating local Items or exposing actions that require a local record.
  */
-export function BulkBar({ items, entries, busy, onClear }: { items: Item[]; entries: MenuEntry[]; busy: boolean; onClear: () => void }) {
+export function BulkBar({ items, cloudCount = 0, entries, busy, onClear }: { items: Item[]; cloudCount?: number; entries: MenuEntry[]; busy: boolean; onClear: () => void }) {
   const [status, setStatus] = useState<{ x: number; y: number } | null>(null);
   const labelled = entries.filter((e): e is Extract<MenuEntry, { label: string }> => typeof e === 'object' && 'label' in e);
   const start = entries.findIndex(e => typeof e === 'object' && 'heading' in e && e.heading === 'Status');
   const statuses = start < 0 ? [] : entries.slice(start + 1, entries.indexOf('separator', start + 1) < 0 ? undefined : entries.indexOf('separator', start + 1));
   const button = (label: string) => { const entry = labelled.find(e => e.label === label || e.label.startsWith(label)); return entry && <button key={entry.label} type="button" className={`bulk-button ${entry.danger ? 'danger' : ''}`} disabled={busy || entry.disabled} title={entry.hint} onClick={entry.onSelect}>{entry.icon}{entry.label}</button>; };
-  const kinds = Object.entries(items.reduce<Record<string, number>>((acc, i) => ({ ...acc, [i.kind]: (acc[i.kind] ?? 0) + 1 }), {})).map(([kind, n]) => `${n} ${kind}${n === 1 ? '' : 's'}`).join(' · ');
-  return <div className="bulk-bar" role="toolbar" aria-label={`${items.length} items selected`}>
-    <span className="bulk-count"><b>{items.length} selected</b><small className="muted">{kinds}</small></span>
+  const count = items.length + cloudCount;
+  const makeCore = button('Make Core');
+  const kinds = Object.entries(items.reduce<Record<string, number>>((acc, i) => ({ ...acc, [i.kind]: (acc[i.kind] ?? 0) + 1 }), cloudCount ? { skill: cloudCount } : {})).map(([kind, n]) => `${n} ${kind}${n === 1 ? '' : 's'}`).join(' · ');
+  return <div className="bulk-bar" role="toolbar" aria-label={`${count} ${count === 1 ? 'item' : 'items'} selected`}>
+    <span className="bulk-count"><b>{count} selected</b><small className="muted">{kinds}</small></span>
     <span className="bulk-sep" />
     {button('Move to collection')}
     {statuses.length > 0 && <button type="button" className="bulk-button" aria-haspopup="menu" disabled={busy} onClick={event => { const box = event.currentTarget.getBoundingClientRect(); setStatus({ x: box.left, y: box.bottom + 4 }); }}><Tags size={14} />Status<ChevronDown size={12} /></button>}
@@ -157,8 +165,14 @@ export function BulkBar({ items, entries, busy, onClear }: { items: Item[]; entr
     {button('Remove local copies')}
     {button('Restore from trash')}
     {button('Move to trash') ?? button('Delete permanently')}
+    {makeCore && <span className="bulk-cloud" role="group" aria-label="Change skill distribution">
+      {!cloudCount && <span className="bulk-sep" />}
+      {items.some(i => i.kind !== 'skill') && <small>Skills only</small>}
+      {makeCore}{button('Assign to machines')}{button('Make local only')}
+    </span>}
+    {button('Select local items')}
     <span className="bulk-grow" />
-    <small className="muted bulk-hint">Ctrl-click adds or removes · Shift-click picks a range</small>
+    {!makeCore && <small className="muted bulk-hint">Ctrl-click adds or removes · Shift-click picks a range</small>}
     <button type="button" className="icon-button" aria-label="Clear selection" title="Clear selection (Esc)" onClick={onClear}><X size={14} /></button>
     {status && <ContextMenu x={status.x} y={status.y} entries={statuses} onClose={() => setStatus(null)} />}
   </div>;

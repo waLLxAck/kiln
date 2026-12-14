@@ -13,6 +13,8 @@ export type RunInput = {
   /** Kiln's folder for this run: schema, trace and result files are written here. */
   folder: string;
   prompt: string;
+  /** Structured suggestions from supplied text only. No shell, web search or persistent session. */
+  textOnly?: boolean;
   /** JSON Schema the final answer must satisfy. Absent means a free-text reply, returned as a string. */
   schema?: object;
   images: string[];
@@ -70,7 +72,8 @@ const tomlPaths = (paths: string[]) => `[${paths.map(p => JSON.stringify(p.repla
  */
 export function codexArguments(input: RunInput, files: { schema: string; result: string }): string[] {
   const args = input.resume ? ['exec', 'resume', input.resume, '--all'] : ['exec', '-C', input.workdir ?? input.folder, '--color', 'never'];
-  args.push('--ignore-user-config', '--skip-git-repo-check', '--json', '--output-last-message', files.result, '-c', 'approval_policy="never"', '-c', 'web_search="live"');
+  args.push('--ignore-user-config', '--skip-git-repo-check', '--json', '--output-last-message', files.result, '-c', 'approval_policy="never"', '-c', input.textOnly ? 'web_search="disabled"' : 'web_search="live"');
+  if (input.textOnly) args.push('-c', 'features.shell_tool=false', '-c', 'features.unified_exec=false', '-c', 'features.multi_agent=false');
   if (!input.persist) args.push('--ephemeral');
   // Codex has no Windows sandbox: workspace-write there rejects every command once approvals are off, so a run that must write goes unsandboxed.
   const writable = input.writable?.length ? input.writable : input.workspaceWrite ? [input.workdir ?? input.folder] : [];

@@ -89,6 +89,7 @@ async function checkStatic(run) {
   const [major, minor] = version.split('.').map(Number);
   if (major > 0 || minor >= 26) {
     assert.match(faq, /free local library[^]*without GitHub/, `${label}: local library without GitHub`);
+    assert.match(faq, /skill received from Cloud to GitHub takes separate confirmation/, `${label}: GitHub consent for Cloud skills`);
     assert.match(faq, /Connect to Kiln Cloud in the sidebar\. No server setup needed/, `${label}: hosted connection from the sidebar`);
     if (version === '0.26.0') {
       assert.match(faq, /enter the code from Kiln/, `${label}: manual approval on 0.26.0`);
@@ -100,6 +101,17 @@ async function checkStatic(run) {
     assert.equal(await page.locator(`.faq a[href="${repository}/blob/main/docs/GUIDE.md#kiln-cloud"]`).count(), 1, `${label}: Cloud guide`);
   } else {
     assert.doesNotMatch(faq, /local library|Connect to Kiln Cloud/i, `${label}: no 0.26 controls on older releases`);
+  }
+  const guidedLinks = await page.locator(`.faq a[href="${repository}/blob/main/docs/GUIDE.md#set-up-cloud-sync"]`).count();
+  if (major > 0 || minor >= 27) {
+    assert.equal(guidedLinks, 1, `${label}: guided setup instructions`);
+    assert.match(faq, /regular download includes guided Cloud sync[^]*Core[^]*Selected machines[^]*Local only/, `${label}: guided sync scopes`);
+    assert.match(faq, /Review skills and folders before you confirm the first upload[^]*Later for manual sync/, `${label}: optional setup and manual path`);
+    assert.match(faq, /Cloud status in the sidebar[^]*compare copies in Machines/, `${label}: find sync status`);
+    assert.match(faq, /hosted pilot requires local confirmation for installs, updates and removals/, `${label}: no unattended changes in the pilot`);
+  } else {
+    assert.equal(guidedLinks, 0, `${label}: no guided setup link before 0.27`);
+    assert.doesNotMatch(faq, /guided Cloud sync|Selected machines|Cloud status in the sidebar/i, `${label}: no guided sync before 0.27`);
   }
   assert.doesNotMatch(body, /[$€£]\s?\d|per month|free trial|sign up for|subscribe now|optional paid service|isn’t in any download/i, `${label}: no price, trial, sign-up or obsolete Cloud claim`);
   assert.ok(await page.locator(`#download a[href="${repository}/releases"]`).count() >= 1, `${label}: link to all releases`);

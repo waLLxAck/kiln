@@ -1,0 +1,70 @@
+import type { DistributionMap, DistributionRule } from './distribution';
+
+export type GuideSettings = {
+  updates: boolean; installs: boolean; removals: boolean; notifications: boolean; targetIds: string[];
+};
+export type GuideChoice = {
+  itemId: string;
+  /** Choose Core or specific machines for an approved local skill, receive a shared one, or skip it here. */
+  action: 'core' | 'selected' | 'receive' | 'skip' | 'removeHere' | 'removeCore' | 'returnCore';
+  deviceIds?: string[];
+};
+export type GuidePreviewInput = { version: number; setup: boolean; choices: GuideChoice[]; settings: GuideSettings };
+/** Library scope changes have no installation targets or setup permissions. */
+export type GuideBulkInput =
+  | { action: 'core' | 'local'; itemIds: string[] }
+  | { action: 'selected'; itemIds: string[]; deviceIds: string[]; version: number };
+export type GuideScopeInput = { version: number; itemId: string; scope: 'core' | 'selected'; deviceIds: string[]; confirm: true };
+export type GuideApprovalInput = {
+  version: number; itemId: string; revision: string; action: 'publish' | 'customize' | 'core' | 'selected' | 'local';
+  deviceIds?: string[]; confirm: true;
+};
+export type GuideAction = 'publish' | 'receive' | 'remove' | 'assign' | 'skip';
+export type GuideStep = {
+  itemId: string; title: string; action: GuideAction; revision: string | null; targetIds: string[];
+  /** Non-empty when this step cannot be applied. */
+  problem: string; detail: string;
+};
+export type GuideOutcome = { itemId: string; title: string; ok: boolean; detail: string };
+export type GuidePreview = {
+  token: string; steps: GuideStep[]; rules: DistributionMap; settings: GuideSettings; expiresAt: number;
+};
+export type GuideBulkPreview = GuidePreview & Pick<GuideState, 'devices' | 'thisDeviceId' | 'version' | 'localOnly'> & {
+  before: DistributionMap;
+};
+/** Only observed copies, keyed by skill and trusted machine. Absence says nothing about installation or removal. */
+export type GuideReports = Record<string, { seq: number; devices: Record<string, 'current' | 'different' | 'attention'>; revisions?: Record<string, string[]> }>;
+export type GuideState = {
+  setup: 'unavailable' | 'offer' | 'later' | 'complete'; busy: boolean; problem: string; writeTrust: boolean;
+  devices: { id: string; label: string; online: boolean }[]; thisDeviceId: string;
+  settings: GuideSettings; version: number; rules: DistributionMap;
+  reports?: GuideReports; readOnly?: boolean;
+  pending: string[]; conflicts: string[]; localOnly: string[]; needsReview: GuideStep[]; outcomes: GuideOutcome[];
+};
+export type GuideCalls = {
+  'cloudGuide.state': [unknown, GuideState];
+  'cloudGuide.defer': [unknown, GuideState];
+  'cloudGuide.preview': [GuidePreviewInput, GuidePreview];
+  'cloudGuide.bulkPreview': [GuideBulkInput, GuideBulkPreview];
+  'cloudGuide.cancel': [{ token: string }, GuideState];
+  'cloudGuide.apply': [{ token: string; confirm: true }, GuideState];
+  'cloudGuide.dispatch': [{ version: number; confirm: true }, GuideState];
+  'cloudGuide.scope': [GuideScopeInput, GuideState];
+  'cloudGuide.afterApproval': [GuideApprovalInput, GuideState];
+  'cloudGuide.refresh': [unknown, GuideState];
+};
+
+/** Main process only. One exact item per transfer. The ticket is opaque to GuidedSync and never sent to the renderer.
+ * GuidedTransfer(deps: SyncDeps & {sync: CloudSync}) holds no user choices. Check guard before every side effect.
+ * publish may also install locally, receive approves if needed then installs, remove only removes verified owned copies.
+ */
+export type TransferRequest = {
+  itemId: string; action: 'publish' | 'receive' | 'remove'; revision: string; targetIds: string[];
+  automatic: boolean; returnCore?: boolean;
+};
+export type TransferTicket = { step: GuideStep; opaque: unknown };
+export interface GuideTransfers {
+  preview(request: TransferRequest, guard: () => void): Promise<TransferTicket>;
+  apply(ticket: TransferTicket, guard: () => void): Promise<GuideOutcome>;
+}
+export type { DistributionMap, DistributionRule };

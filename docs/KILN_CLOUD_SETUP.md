@@ -1,16 +1,16 @@
 # Kiln Cloud setup
 
-**Testing the hosted pilot?** Use the regular [0.26.1 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running to confirm the account after browser sign-in. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
+**Testing the hosted pilot?** Use the regular [0.27.0 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running to confirm the account after browser sign-in. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
 
-This guide covers development and self-managed evaluation with synthetic data. Local libraries, the CLI and GitHub workflows need no Cloud account.
+After trust, [review guided setup](GUIDE.md#set-up-cloud-sync) or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The hosted pilot requires local confirmation for installs, updates and removals. Local libraries, the CLI and GitHub workflows need no Cloud account.
 
 Start with the [self-managed deployment template](KILN_SELF_HOST.md) or try the [local integration fixture](KILN_CLOUD_LOCAL_TEST.md) without provider accounts. You can run the public server and sites without a Kiln subscription. You supply Clerk, Convex and hosting and cover any provider costs. Managed deployment tools and payment processing are private. The [guide](GUIDE.md#kiln-cloud) and [support notes](KILN_CLOUD_SUPPORT.md) describe what users see. The [original plan](KILN_CLOUD_PLAN.md) is design history.
 
-Machines integrates [inventory consent](KILN_CLOUD_INVENTORY.md), [manual sync](KILN_CLOUD_SYNC.md), [recovery](KILN_CLOUD_RECOVERY.md), [export](KILN_CLOUD_EXPORT.md) and [one-way requests](KILN_CLOUD_REQUESTS.md). Settings includes [optional preference sync](KILN_CLOUD_PREFERENCES.md). [Guest links](KILN_CLOUD_SHARING.md) have separate access checks. A self-managed service can allow confirmed report refreshes. Remote installs remain blocked because no real release signing identities are pinned.
+Machines integrates [inventory consent](KILN_CLOUD_INVENTORY.md), [guided and manual skill sync](KILN_CLOUD_SYNC.md), [recovery](KILN_CLOUD_RECOVERY.md), [export](KILN_CLOUD_EXPORT.md) and [one-way requests](KILN_CLOUD_REQUESTS.md). Settings includes [optional preference sync](KILN_CLOUD_PREFERENCES.md). [Guest links](KILN_CLOUD_SHARING.md) have separate access checks. A self-managed service can allow confirmed report refreshes. Remote installs remain blocked because no real release signing identities are pinned.
 
 | Piece | Location | Role |
 | --- | --- | --- |
-| Backend | `convex/` | Accounts, enrollment, devices, trust, encrypted profiles and inventories, device sessions, releases, preferences, share links, remote-request relay, access policy, deletion |
+| Backend | `convex/` | Accounts, enrollment, devices, trust, encrypted profiles and inventories, device sessions, releases, encrypted skill assignments, preferences, share links, remote-request relay, access policy, deletion |
 | Account site | `apps/account/` (`@kiln/account`) | Clerk sign-in, browser return to Kiln or manual code approval, machine removal, recovery permissions, access, deleting hosted data |
 | Guest share page | `apps/account/share/` (built into `dist/account/share/`) | Opens share links without an account; no Clerk and nothing third-party |
 | Desktop | `packages/cloud/`, `apps/desktop/main.ts` | Keys in the main process, enrollment, trust, sharing, comparison, sync, export, preferences, share links, remote requests |
@@ -39,6 +39,8 @@ Set `KILN_ACCOUNT_ORIGINS` on the deployment to the account site's origin, for e
 Add the account site's domain to the Clerk application.
 
 ## 2. Convex
+
+**Guided sync requires a matching deployment.** For the regular download, use the backend from `v0.27.0`, including [`convex/distribution`](../convex/distribution.ts), the [distribution table](../convex/lib/distributionTables.ts) and [schema](../convex/schema.ts). Run the [guided sync checks](#guided-sync-checks) on an isolated deployment first. A successful sign-in alone doesn’t exercise the distribution functions.
 
 Convex refuses to push functions while `CLERK_JWT_ISSUER_DOMAIN` is unset, because the auth config (`convex/auth.config.ts`) reads it. On a new deployment, the first `npx convex dev` therefore creates the deployment and then stops with `Environment variable CLERK_JWT_ISSUER_DOMAIN is used in auth config file but its value was not set`. That is expected. Set the variables, then push again. From the repository root:
 
@@ -140,7 +142,9 @@ Kiln separates device keys and consent by the exact combination of API, HTTP act
 | File | Contents |
 | --- | --- |
 | `device-<connection key>.bin` | The device record: account and device IDs, the private signing and encryption keys, the machines verified by fingerprint (pinned keys), removed machines and the newest library key generation seen. Encrypted with Electron `safeStorage` (Keychain on macOS, DPAPI on Windows, the Secret Service or KWallet on Linux), owner-only where permissions exist. |
-| `settings-<connection key>.json` | Local label, enrollment hash, library scope, selected locations, display names, hashes of included and excluded item identities, future-sharing choice, inventory generation and pending removal state. Treat these settings as private. |
+| `settings-<connection key>.json` | Local label, enrollment hash, manual reporting choices or a guided marker, inventory generation and pending removal state. Treat these settings as private. |
+| `guide-<digest>.json` | Setup status, permissions, default target IDs, mapping fingerprints, managed revisions and local exceptions for this enrollment and library |
+| `distribution-<deployment>-<account digest>.json` | Last verified assignment versions and fingerprints for rollback detection |
 | `device-<connection key>.bin.signout` | Written if local deletion fails. A random retry ID and file identity hashes let Kiln block automatic reconnection and retry only this cleanup. |
 
 Library keys are never written to disk: each start opens them again from the envelopes Kiln Cloud holds. Older records bound only to an API origin cannot authorize the new connection. On Linux without a keyring (Electron's `basic_text` or an unknown store), Kiln refuses to add the machine rather than keep its keys in plain text.
@@ -149,7 +153,7 @@ Kiln never deletes the keys because it can't read them:
 
 - **Keyring locked or not running yet.** Machines shows **Kiln Cloud keys are locked** and makes no device session request. **Try again** reads them once the keyring is unlocked. Adding the machine again is refused while they are kept, so a new enrollment can't replace them.
 - **Keys unreadable.** Machines shows **Kiln Cloud keys can't be read**, again without a device session request. **Try again** reads them again. **Forget…** attempts to delete this deployment's keys and settings without decrypting the keys. Remove the machine on the account site too.
-- **Settings missing or damaged.** The keys still work; the label falls back to a default and sharing is off until chosen again.
+- **Settings missing or damaged.** The keys still work. The label falls back to a default and manual sharing is off. Guided reporting requires the current managed IDs from a confirmed setup.
 
 Before signing out of the last trusted machine, use **Recovery key…** and wait for Kiln Cloud to confirm the file. Without a current file you may permanently lose access to the encrypted account library. If keys are locked or the machine is offline, try unlocking or reconnecting first. You can still leave immediately.
 
@@ -178,30 +182,37 @@ To run two desktops on one computer, give the second its own `KILN_LIBRARY`, `KI
 
 ## 5. Trying it
 
-For this self-managed test, set `KILN_SELF_HOST_USERS` **before adding the first machine**. Check that an unlisted test identity cannot enroll and that an allowed identity sees **Self-managed access** without checkout. Use separate disposable profiles, libraries and personal skill locations. Choose **Start with a local library** to try this without GitHub.
+For this self-managed test, set `KILN_SELF_HOST_USERS` **before adding the first machine**. Check that an unlisted test identity cannot enroll and that an allowed identity sees **Self-managed access** without checkout. Use separate disposable profiles, libraries and personal skill locations. Choose **Start with a local library** to try this without GitHub. Before enrollment, approve three synthetic skills on Desktop and leave them uninstalled.
 
-1. **Enroll Desktop.** In **Machines → Add this machine to Kiln Cloud**, choose a label and **Continue in browser**. Check the account and fingerprint and enter the displayed code. If the page doesn't open, use **Open the page again** or the address shown. The first machine creates the library key. Save an offline recovery file from **Kiln Cloud → Recovery key…**.
+1. **Enroll Desktop.** In **Machines → Add this machine to Kiln Cloud**, choose a label and **Continue in browser**. Check the account and fingerprint and enter the displayed code. If the page doesn't open, use **Open the page again** or the address shown. The first machine creates the library key. Choose **Later** when setup opens. Save an offline recovery file from **Kiln Cloud → Recovery key…**.
 2. **Enroll Laptop.** Use the same account. Confirm that the waiting machine has no account content. On Desktop choose **Trust…** and compare Laptop's fingerprint with its screen. On Laptop choose **Confirm…** and compare Desktop's fingerprint with its screen. Both confirmations use native dialogs. For devices trusted elsewhere use **Verify…**.
-3. **Publish one approved test skill.** On Desktop open **Machines → Skills in Kiln Cloud → Publish…**. Inspect files, invocation, scripts and any warnings. On Laptop, **Join** if prompted, **Review…**, **Approve here**, select the intended personal target and preview **Sync here…**. Check the result and local undo. Repeat with an edited copy and verify it is skipped. [GitHub publication](KILN_CLOUD_GITHUB_HOLD.md) requires a separate decision for received revisions.
-4. **Compare reports.** On each machine choose **Kiln Cloud → Share this machine's skills…**. Pick personal locations and individual skills. Check **All machines** and open a row to see the observations. Try two distinct skills with the same folder name.
+3. **Check manual sync.** Choose **Later** on Laptop too. On Desktop, open **Machines → Skills in Kiln Cloud** and choose **Publish to Kiln Cloud…** from the first skill’s menu. Inspect files and warnings. On Laptop, **Join** if prompted, **Review…**, **Approve here**, pick a personal folder and preview **Sync here…**. Check installation and undo. Test **Kiln Cloud → Share this machine’s skills…** before guided setup replaces manual choices. [GitHub publication](KILN_CLOUD_GITHUB_HOLD.md) requires a separate decision for received revisions.
+4. **Check guided sync.** Follow the [two-machine checks below](#guided-sync-checks). Use separate fresh profiles for manual remote install fixtures, which require manual report data.
 5. **Request a refresh on a self-managed service.** The hosted pilot blocks this operation. On Laptop open **Kiln Cloud → Remote requests…**, enable receiving and give verified Desktop time-limited permission to refresh the report. On Desktop choose Laptop and **Request inventory refresh**. Check that Laptop asks for confirmation and that the grant works only in that direction. Test decline, expiry, revocation and the local off switch. A refresh cannot widen the reporting choice.
 6. **Check the install restriction.** Ordinary builds must refuse remote installs. The [release checks](KILN_CLOUD_RELEASE_TRUST.md) on both machines require signed builds and verified updates. With synthetic trust fixtures only, exercise **Preview installs…**, skipped targets and a batch. Confirm each request separately at the receiver. An install requires that exact locally approved published revision, a wanted and permitted personal target, fresh online authorization and [worker checks](KILN_CLOUD_OPERATIONS.md). Check receipt verification, cancellation of waiting work and retry from a fresh preview. No unattended installs, commands, remote approval or forced overwrites.
 7. **Try optional settings and a guest link.** In **Settings → Sync settings** choose one field and leave the other off. From a skill's **Share** dialog inspect the snapshot and create a short-lived test link. Open it signed out, save as a draft in the configured desktop and revoke it. For restricted links use synthetic delivery fixtures. The deployment processes the address and code transiently, keeps keyed verifiers and queues them encrypted. The provider, Resend, receives the address and code without the link, decryption key or skill. Review its delivery logs and retention settings before use.
 8. **Export before removal.** Choose **Skills in Kiln Cloud → Export…**, check omissions and save all numbered JSON files privately. Restore each to a fresh library and check the drafts. Export while the account is still on the list. See [export and restore](KILN_CLOUD_EXPORT.md).
 9. **Remove Laptop** by fingerprint on the account site. Verify its next access fails, its report and grants disappear, links it created stop working and Desktop renews the key. Previously saved files remain. For a separate sign-out test, **Kiln Cloud → Sign out on this machine…** forgets local credentials. If the server can't confirm removal, remove that machine on the site too.
 
+### Guided sync checks
+
+1. On Desktop reopen **Machines → Set up Cloud sync**. Check the existing publication and the second skill for Core. Leave the third skill local. Select a standard personal folder. **Review changes** registers folders locally and may scan them. Check that new uploads and assignments wait for **Confirm and sync**. Verify the existing release was reused.
+2. On Laptop resume setup, choose **Join library** if needed and check the new pending Core skill. Complete review. Its guided install waits for dispatch. On Desktop check **Review batch**, then **Sync all machines** with Laptop offline. Reconnect Laptop. On this unsigned build, check **Machines → Review changes**, select the waiting install and confirm locally. Verify the files and **Last results** there.
+3. Approve an edit with **Update Core**. Check that Laptop can review it without another batch. Verify that an edited copy is protected, a deleted copy stays absent and a skill with a script needs individual review. Check a **Selected machines** assignment, a per-skill folder override and a removal preview.
+4. On Desktop check **Manage machines… → Saved assignments on other machines**. Compare **All machines** with the local files. Confirm that a Local only item, an unrelated namesake and a custom folder stay out of guided reports. Check that an existing trusted connection offers setup without another sign-in.
+5. Check the sidebar status with Laptop offline. Filter **Library** by scope and preview a bulk assignment. Cancel and check that nothing changed. Confirm a fresh preview and compare the assignments in **Machines** with Laptop’s report after reconnecting. Verify that a conflict leaves both versions available while another skill can sync.
+
 ### What sharing sends
 
-The [reporting choice](KILN_CLOUD_INVENTORY.md) belongs to one deployment and library. Enrollment sends public keys, presence and an encrypted profile. The report, release files, guest copies and preference values each require their own choice.
+The [reporting choice](KILN_CLOUD_INVENTORY.md) belongs to one deployment and library. Enrollment sends public keys, presence and an encrypted profile. Guest copies and synced preferences have their own controls.
 
-- **Choose by item.** Each row groups copies of one local item across selected personal locations. Folder names are labels. A single-use preview is tied to the session, library and list. Kiln rechecks item, location and folder combinations before saving. A changed list requires another preview.
-- **Keep exclusions.** Choices follow items through updates and renames. **Also share skills added to these locations later** admits new items in those locations. Exclusions persist until explicitly changed. Older name-only choices pause reporting, clear future sharing and queue removal of the previous report. Switching libraries also pauses reporting and queues removal.
-- **Inspect the report.** Trusted machines can see chosen folder names, locations, copy states, file and approval fingerprints and the title when the current revision is approved. A shared library identity allows item IDs. With install permission, reports can also disclose approved revisions, wanted locations, local removals and ownership to the account’s other trusted machines. Future sharing can include a wanted first install before a copy exists. The report contains no file contents, full local paths, project folders or exclusion lists. Kiln Cloud sees the encrypted payload, size, generation, device and times.
-- **Check status.** **Sharing** indicates a confirmed upload for the current choice and key. While changes wait, an earlier report can remain visible. **Stop sharing** invalidates a pending choice and removes the report when the service can be reached, including after a restart. It leaves published versions and guest links alone.
+- **Guided sync.** Confirmation replaces manual sharing with automatic encrypted reports for assigned, managed skill IDs. Reports include verified installed revision IDs when available and omit external copies. Assignments and approved releases travel separately. Each machine keeps its folder paths and permissions locally.
+- **Manual reporting.** A single-use preview binds the session, library, locations and items. Exclusions follow items through renames and updates. Future sharing can admit new items. With separate install permission, a shared library can also report approved revisions, wanted locations, removals and ownership. **Stop sharing** queues removal of a manual report, including offline.
+- **Inspect the report.** Trusted machines see folder names, standard location types, copy states, file and approval fingerprints and the title when the current revision is approved. Reports omit skill files, full paths, projects, nonstandard folders and exclusion lists. Kiln Cloud sees the encrypted payload, size, generation, device and times. Check the report age while changes wait.
 
 ### Offline
 
-Local work remains available. A live session that disconnects can show stale details. A cold start can show **Connecting to Kiln Cloud…** or **Can't connect to Kiln Cloud** until the device gets a new session. Report removal, stopping preference sync locally, disabling remote requests and local sign-out can start offline. Check the account site if sign-out couldn't remove the device. Reconnection rechecks queued publication consent and access. An interrupted upload may need review. Offline devices cannot receive deferred installs. Cloud review, **Sync here**, export, remote requests and guest link operations require connectivity.
+Local work remains available. A live session that disconnects can show stale details. A cold start can show **Connecting to Kiln Cloud…** or **Can't connect to Kiln Cloud** until the device gets a new session. Manual report removal, stopping preference sync locally, disabling remote requests and local sign-out can start offline. Check the account site if sign-out couldn't remove the device. Reconnection rechecks queued manual publication consent and access. An interrupted upload may need review. Guided assignments persist while a destination is offline. The destination checks them and its local permissions on reconnect. One-way remote requests require a live receiver. Cloud review, **Sync here**, export and guest link operations require connectivity.
 
 ### Limits
 
@@ -214,6 +225,7 @@ Local work remains available. A live session that disconnects can show stale det
 | Device session | 10 minutes, renewed as Convex asks |
 | Clock difference for session requests | 15 minutes |
 | Shared inventory | 4 locations, 5,000 skills, 2,000,000 encrypted characters in at most 10 chunks of 250,000 |
+| [Guided assignments](../packages/protocol/distribution.ts) | Up to 2,048 skills and 655,360 sealed characters per library, 60 writes per minute per device |
 | Encrypted machine profile (name, platform, Kiln version) | 4,096 characters |
 | Key envelopes per device | Up to 5 generations including the current one. Encrypted key history is separate |
 

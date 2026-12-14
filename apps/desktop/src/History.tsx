@@ -20,7 +20,7 @@ export function PublishState({ job, ahead, onRetry, compact = false }: { job?: P
 const verdictTone = (trial: Trial) => trial.judgement === 'pass' ? 'ok' : trial.judgement === 'fail' ? 'bad' : trial.status === 'completed' ? 'warn' : 'idle';
 export const trialVerdict = (trial: Trial) => trial.judgement ?? trial.status;
 /** Where a copy lives, the way the install toggles name it. */
-export const copyLocation = (copy: Installation, snapshot: Snapshot) => copy.location && copy.scope !== 'project' ? skillLocationLabel[copy.location] : snapshot.targets.find(t => t.id === copy.targetId)?.name ?? providerName[copy.provider];
+export const copyLocation = (copy: Installation, snapshot: Snapshot) => copy.location && copy.location !== 'custom' && copy.scope !== 'project' ? skillLocationLabel[copy.location] : snapshot.targets.find(t => t.id === copy.targetId)?.name ?? providerName[copy.provider];
 
 export function EventGlyph({ event }: { event: HistoryEvent }) {
   const icon: Record<HistoryEvent['type'], ReactNode> = {

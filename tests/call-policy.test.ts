@@ -8,6 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PALETTE_METHODS, changesInventory, inventoryRpc, paletteMayCall } from '../apps/desktop/call-policy';
+import { confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from '../apps/desktop/guided-policy';
+import type { CloudAccess } from '../packages/cloud/access';
+import type { CloudState } from '../packages/cloud/view';
+import { inventorySchema, localInventorySchema, locationSchema } from '../packages/cloud/schemas';
+import { REQUEST_LOCATIONS } from '../packages/protocol/requests';
 import { reportTriggers } from '../packages/fleet/triggers';
 
 const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'desktop', 'src');
@@ -55,6 +60,8 @@ test('Kiln Cloud, share links, GitHub publishing and changes answer the main win
     'cloud.state', 'cloud.configure', 'cloud.enroll', 'cloud.trust', 'cloud.verify', 'cloud.share', 'cloud.preview', 'cloud.signOut', 'cloud.access', 'cloud.billing', 'cloud.account',
     'cloud.recoveryKey', 'cloud.allowRecovery', 'cloud.recover', 'cloud.startFresh', 'cloud.refresh', 'cloud.rename',
     'cloudSync.syncApply', 'cloudSync.rollback', 'cloudSync.adopt', 'cloudSync.publish', 'cloudPrefs.set', 'cloudLocal.rollback', 'cloudLocal.inventory',
+    'cloudGuide.state', 'cloudGuide.apply', 'cloudGuide.scope', 'cloudGuide.afterApproval', 'cloudConflict.preview', 'cloudConflict.suggest', 'cloudConflict.save',
+    'cloudLocal.guidedRemove', 'cloudLocal.guidedDestinations', 'cloudLocal.conflictDraft', 'targets.prepareDestinations', 'targets.checkDestination',
     'share.create', 'share.open', 'approvals.publishGitHub', 'approvals.approve', 'skills.install', 'deploy.apply', 'items.create', 'items.update',
     'desktop.settings', 'desktop.attach', 'desktop.export', 'desktop.updateRestart', 'desktop.palette', 'repository.sync',
   ]) assert.equal(paletteMayCall(method), false, method);
@@ -62,13 +69,111 @@ test('Kiln Cloud, share links, GitHub publishing and changes answer the main win
 
 test('worker calls that change what this machine would share are told; reads are not', () => {
   for (const method of reportTriggers) assert.equal(changesInventory(method, {}), true, method);
-  for (const method of ['cloudLocal.keepDraft', 'cloudLocal.approve', 'cloudLocal.applyInstall', 'cloudLocal.rollback', 'cloudLocal.saveCleanedDraft', 'items.create']) assert.equal(changesInventory(method, {}), true, method);
+  for (const method of ['cloudLocal.keepDraft', 'cloudLocal.approve', 'cloudLocal.applyInstall', 'cloudLocal.rollback', 'cloudLocal.saveCleanedDraft', 'cloudLocal.guidedRemove', 'cloudLocal.conflictDraft', 'items.create']) assert.equal(changesInventory(method, {}), true, method);
   // Joining the account library, or a library getting its own identity, changes the library the shared inventory names.
   assert.equal(changesInventory('cloudLocal.identity', { adopt: 'a'.repeat(32), confirm: true }), true);
   assert.equal(changesInventory('cloudLocal.identity', { create: true, confirm: true }), true);
   assert.equal(changesInventory('cloudLocal.identity', {}), false);
   assert.equal(changesInventory('cloudLocal.identity', undefined), false);
   for (const method of ['cloudLocal.inventory', 'cloudLocal.catalog', 'cloudLocal.previewFreeze', 'cloudLocal.freeze', 'cloudLocal.stage', 'cloudLocal.discard', 'cloudLocal.previewIncoming', 'cloudLocal.previewInstall', 'cloudLocal.verify', 'cloudLocal.export', 'cloudLocal.preferences', 'items.read', 'items.revision']) assert.equal(changesInventory(method, {}), false, method);
+});
+
+test('a new custom destination must come from this library’s native chooser and the worker’s exact validation result', async () => {
+  const choices = new DestinationChoices(), path = '/home/test/skills', place = '~/skills';
+  const prepare = (place: string) => choices.prepare({ destinations: [{ place }] });
+  const check = (input: string) => choices.check({ path: input }, async () => ({ place }));
+  assert.doesNotThrow(() => prepare('~/.claude/skills'));
+  assert.doesNotThrow(() => prepare('~/.config/opencode/skills'));
+  assert.doesNotThrow(() => choices.prepare({ destinations: [{ place, targetId: '00000000-0000-4000-8000-000000000001' }] }));
+  assert.throws(() => prepare(place), { code: 'INVALID_PATH' });
+  await assert.rejects(check(path), { code: 'INVALID_PATH' });
+  await choices.choose(async () => path);
+  await assert.rejects(check(path + '/another'), { code: 'INVALID_PATH' });
+  assert.deepEqual(await check(path), { place });
+  await assert.rejects(check(path), { code: 'INVALID_PATH' });
+  assert.doesNotThrow(() => prepare(place));
+  assert.throws(() => prepare(path), { code: 'INVALID_PATH' });
+  assert.throws(() => prepare(place + '/subfolder'), { code: 'INVALID_PATH' });
+  assert.throws(() => choices.prepare({ destinations: [{ place, path }] }));
+  choices.clear();
+  assert.throws(() => prepare(place), { code: 'INVALID_PATH' });
+  const pending = choices.choose(async () => path);
+  choices.clear();
+  assert.equal(await pending, null);
+  await assert.rejects(check(path), { code: 'INVALID_PATH' });
+  await choices.choose(async () => path);
+  const checking = check(path);
+  choices.clear();
+  await assert.rejects(checking, { code: 'LIBRARY_CHANGED' });
+  assert.throws(() => prepare(place), { code: 'INVALID_PATH' });
+});
+
+test('local custom locations are never valid remote install or cloud inventory locations', () => {
+  assert.deepEqual([...REQUEST_LOCATIONS].sort(), ['agents', 'claude', 'codex', 'copilot']);
+  for (const place of ['custom', '~/skills', '/home/test/skills']) {
+    assert.equal(locationSchema.safeParse(place).success, false);
+    assert.equal(inventorySchema.shape.locations.safeParse([place]).success, false);
+    assert.equal(localInventorySchema.shape.locations.safeParse([place]).success, false);
+  }
+});
+
+test('unattended guided writes require release trust and current operator approval, including outside the hosted pilot', () => {
+  const quota = { devices: 1, storageBytes: 123 };
+  const access: CloudAccess = {
+    state: 'active', reason: 'self-managed', paid: true, closing: false, paused: [], accessSince: 1,
+    paidThrough: null, graceEndsAt: null, deletesAt: null, allowance: quota, usage: quota,
+    can: { read: true, publish: true, request: true, report: true, export: true, delete: true, revoke: true, enroll: true },
+  };
+  assert.equal(guidedWritesAllowed(true, false, 'active', access), true);
+  assert.equal(guidedWritesAllowed(false, false, 'active', access), false);
+  assert.equal(guidedWritesAllowed(true, true, 'active', access), false);
+  for (const state of ['unknown', 'readOnly', 'paused', 'closed'] as const) assert.equal(guidedWritesAllowed(true, false, state, access), false);
+  for (const blocked of [null, { ...access, reason: 'pilot' }, { ...access, closing: true },
+    { ...access, paused: ['commands'] }, { ...access, paused: ['uploads'] },
+    { ...access, can: { ...access.can, request: false } }, { ...access, can: { ...access.can, publish: false } }]) {
+    assert.equal(guidedWritesAllowed(true, false, 'active', blocked), false);
+  }
+});
+
+test('an agent suggestion needs fresh confirmation of just one section and cannot carry renderer text or files', async () => {
+  const args = { token: 'a'.repeat(32), hunk: 3, confirm: true };
+  let prompts = 0;
+  const yes = async (message: string) => {
+    prompts++;
+    assert.match(message, /original, local and Kiln Cloud text for this section/);
+    assert.equal(message.includes(args.token), false);
+    return true;
+  };
+  for (const extra of [{ confirm: false }, { hunk: [0, 1] }, { hunk: -1 }, { files: ['secret'] }, { text: 'other content' }]) {
+    await assert.rejects(confirmSuggestion({ ...args, ...extra }, yes));
+  }
+  assert.equal(prompts, 0);
+  await assert.rejects(confirmSuggestion(args, async () => false), { code: 'AGENT_CANCELLED' });
+  assert.deepEqual(await confirmSuggestion(args, yes), args);
+  assert.deepEqual(await confirmSuggestion({ ...args, hunk: 4 }, yes), { ...args, hunk: 4 });
+  assert.equal(prompts, 2);
+});
+
+test('reporting and heartbeat notices do not wake guided sync, while a changed trust or connection does', () => {
+  const state: Extract<CloudState, { status: 'connected' }> = {
+    status: 'connected', ready: true, account: 'Test', name: 'Office', keyId: 'test', online: true,
+    machines: [{ id: 'test-device', self: true, keyId: 'test', name: 'Office', platform: 'linux', appVersion: '1',
+      online: true, permission: 'view', status: 'trusted', sharing: null, addedAt: 1, lastSeenAt: 1 }],
+    sharing: { enabled: true, guided: true, status: 'waiting', locations: ['agents'], skills: [], excluded: [],
+      sharedAt: null, later: false, removalPending: false },
+    comparison: { rows: [], totals: { rows: 0, matching: 0, incomplete: 0, drift: 0, accountOnly: 0 } },
+  };
+  const first = guideBinding(state, 1, 1, 'active', true);
+  state.machines[0].lastSeenAt = 2;
+  state.machines[0].sharing = { locations: ['agents'], reportedAt: 2, complete: true };
+  state.sharing.status = 'shared'; state.sharing.sharedAt = 2;
+  assert.equal(guideBinding(state, 1, 1, 'active', true), first);
+  assert.notEqual(guideBinding(state, 2, 1, 'active', true), first);
+  assert.notEqual(guideBinding(state, 1, 2, 'active', true), first);
+  assert.notEqual(guideBinding(state, 1, 1, 'active', false), first);
+  assert.notEqual(guideBinding({ ...state, online: false }, 1, 1, 'active', true), first);
+  state.machines[0].status = 'unverified';
+  assert.notEqual(guideBinding(state, 1, 1, 'active', true), first);
 });
 
 test('each successful change is told once, as it finishes; a failed call and a read are not', async () => {

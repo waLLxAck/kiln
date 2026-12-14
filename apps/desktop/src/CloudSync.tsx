@@ -3,10 +3,9 @@
  * review what another machine published (a diff, scripts and invocation included), keep it as a draft or approve it here, install
  * it where it's wanted ("Sync here"), undo an install, withdraw, choose between versions, see history and export.
  *
- * Everything comes from the main process (`cloudSync.*`) as display data and single-use consent tokens: no key, session, path or
- * raw file reaches this window. Every write is a button the person presses after a preview; nothing happens on its own.
+ * Cloud sync and guided assignments use display data from the main process. Transfer previews carry single-use tokens.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, Ban, Check, CloudDownload, CloudOff, CloudUpload, Download, Ellipsis, Eye, FileCode2, GitCompareArrows, Github, History,
   LibraryBig, Loader2, RefreshCw, Search, ShieldAlert, Undo2, X,
@@ -14,6 +13,13 @@ import {
 import type { CloudSync, ExportBatchResult, ExportBatchView, SyncLocation, SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 import { api } from './api';
+import { SkillCloud } from './CloudSkillApproval';
+import { useCloudOverview } from './cloud-overview';
+import { canManageSkill, canCompareSkill } from './machine-skills';
+import { libraryGuide, SkillBadges, SkillMachines } from './LibraryCloud';
+import { CloudConflict } from './CloudConflict';
+import { CloudSkillScope } from './CloudSkillScope';
+import { guideChanged } from './GuidedStatus';
 import { ContextMenu, Empty, InlineError, Modal, menuPoint, type MenuEntry } from './components';
 import { LocationChips, SyncPlanLists, needsInstall, type SyncPlan } from './CloudSyncPlaces';
 import './sharing.css';
@@ -42,6 +48,7 @@ const relationTone: Record<SyncRow['relation'], string> = { same: 'ok', metadata
 const attention = (row: SyncRow) => ['cloud-newer', 'diverged', 'account-only', 'withdrawn', 'metadata'].includes(row.relation) || row.cloud.state === 'conflict' || row.cloud.state === 'rollback' || row.queued?.state === 'held' || row.queued?.state === 'failed';
 
 type Dialog =
+  | { name: 'manage' | 'conflict'; itemId: string }
   | { name: 'publish'; itemId: string }
   | { name: 'review'; itemId: string; releaseId?: string; back?: Dialog }
   | { name: 'sync'; itemIds?: string[] }
@@ -52,7 +59,7 @@ type Dialog =
   | { name: 'adopt'; choice: JoinChoice }
   | { name: 'github'; row: SyncRow };
 
-export function useCloudSync() {
+export function useCloudSync(refresh: 'guide' | 'sync' | 'snapshot' = 'sync') {
   const [view, setView] = useState<SyncView | null>(null);
   const sequence = useRef(0);
   const load = useCallback(async () => {
@@ -63,26 +70,80 @@ export function useCloudSync() {
   useEffect(() => {
     void load();
     // Opening the view lists the account library once; later changes arrive with Kiln Cloud's change notices.
-    void api<SyncView>('cloudSync.refresh').then(load, () => {});
+    if (refresh !== 'snapshot') void api(refresh === 'guide' ? 'cloudGuide.refresh' : 'cloudSync.refresh').then(load, () => {});
     const changed = () => void load();
     window.addEventListener('kiln:cloud-changed', changed);
     return () => { sequence.current++; window.removeEventListener('kiln:cloud-changed', changed); };
-  }, [load]);
+  }, [load, refresh]);
   return { view, setView, load };
 }
 
-export function CloudLibrary({ perform, onMessage, onOpenItem, onLibraryChanged }: { perform: Busy; onMessage: (message: string) => void; onOpenItem: (itemId: string) => void; onLibraryChanged: () => Promise<unknown> | void }) {
-  const { view, setView, load } = useCloudSync();
+// Keep the review mounted when approval moves a Cloud-only skill into the local table.
+export function CloudOnlySkills({ rows, sole, picked, onToggle, onClear, onSelectAll, onMessage, refresh }: {
+  rows: SyncRow[]; sole: boolean; picked: string[]; onToggle: (id: string, range: boolean, checkbox?: boolean) => void; onClear: () => void; onSelectAll: () => void;
+  onMessage: (message: string) => void; refresh: () => Promise<unknown>;
+}) {
+  const overview = useCloudOverview(), guide = libraryGuide(overview);
+  const [dialog, setDialog] = useState<{ itemId: string; mode: 'review' | 'install' | 'machines' }>();
+  const details = dialog?.mode === 'machines' && rows.find(r => r.itemId === dialog.itemId);
+  const close = () => setDialog(undefined);
+  const done = async (message: string) => { onMessage(message); await overview.refresh(); await refresh(); };
+  if (!guide || !overview.view) return null;
+  return <>
+    {rows.length > 0 && <section className={sole ? 'cloud-only sole' : 'cloud-only'} aria-label="Skills only in Kiln Cloud" onKeyDown={event => {
+      if (event.key === 'Escape' && picked.length) { event.stopPropagation(); onClear(); }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'a') { event.preventDefault(); onSelectAll(); }
+    }}>
+      <h3><CloudDownload size={15} />Only in Kiln Cloud <span>{rows.length}</span></h3>
+      {rows.map(row => <div key={row.itemId} className={picked.includes(row.itemId) ? 'picked' : ''}>
+        <input type="checkbox" aria-label={`Select ${row.title}`} checked={picked.includes(row.itemId)}
+          onChange={event => onToggle(row.itemId, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey, true)} />
+        <button className="cloud-only-title" title="View machines and versions" aria-label={`Machines and versions for ${row.title}`} onClick={event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey) onToggle(row.itemId, event.shiftKey);
+          else setDialog({ itemId: row.itemId, mode: 'machines' });
+        }}>
+          <span><bdi>{row.title}</bdi><code>{row.name}</code></span>
+          <SkillBadges guide={guide} row={row} />
+        </button>
+        <button className="text-button" aria-label={`Review ${row.title} from Kiln Cloud`} onClick={() => setDialog({ itemId: row.itemId, mode: 'review' })}>Review…</button>
+      </div>)}
+    </section>}
+    {details && <Modal title="Machines and versions" subtitle={details.title} onClose={close}>
+      <SkillMachines guide={guide} row={details} />
+      <div className="modal-actions"><button className="button" onClick={close}>Close</button>
+        <button className="button primary" onClick={() => setDialog({ itemId: details.itemId, mode: 'review' })}>Review…</button></div>
+    </Modal>}
+    {dialog?.mode === 'install' && <SyncDialog itemIds={[dialog.itemId]} targets={overview.view.targets} onClose={close} onDone={done} />}
+    {dialog?.mode === 'review' && <ReviewDialog itemId={dialog.itemId} onClose={close} onDone={async text => { close(); await done(text); }}
+      onInstall={() => { void refresh(); setDialog({ ...dialog, mode: 'install' }); }} />}
+  </>;
+}
+
+type LibraryProps = { perform: Busy; onMessage: (message: string) => void; onOpenItem: (itemId: string) => void; onLibraryChanged: () => Promise<unknown> | void };
+
+export function CloudLibrary(props: LibraryProps) {
+  const { session } = useContext(SkillCloud);
+  return <CloudRows key={session} {...props} />;
+}
+
+function CloudRows({ perform, onMessage, onOpenItem, onLibraryChanged }: LibraryProps) {
+  const cloud = useContext(SkillCloud);
+  const guide = cloud.online && cloud.guide?.setup !== 'unavailable' ? cloud.guide : null;
+  const { view, setView, load } = useCloudSync(guide ? 'guide' : 'sync');
   const [show, setShow] = useState<'all' | 'attention' | 'here' | 'account'>('all');
   const [text, setText] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; row: SyncRow } | null>(null);
   const rows = view?.rows ?? [];
   const selected = menu && rows.find(row => row.itemId === menu.row.itemId);
+  const currentRow = dialog && (dialog.name === 'manage' || dialog.name === 'conflict') && rows.find(row => row.itemId === dialog.itemId);
   const readable = view && view.access !== 'unknown' && view.access !== 'closed';
   useEffect(() => {
+    if (!guide) setDialog(current => current?.name === 'manage' || current?.name === 'conflict' ? null : current);
+  }, [guide]);
+  useEffect(() => {
     if (!view?.readOnly) return;
-    setDialog(current => current?.name === 'publish' || (current?.name === 'choose' && view.access !== 'paused')
+    setDialog(current => current?.name === 'publish' || current?.name === 'conflict' || (current?.name === 'choose' && view.access !== 'paused')
       || (!readable && current?.name !== 'github') ? null : current);
   }, [view?.access, view?.readOnly, readable]);
   const counts = useMemo(() => ({ all: rows.length, attention: rows.filter(attention).length, here: rows.filter(r => r.local).length, account: rows.filter(r => !r.local).length }), [rows]);
@@ -90,24 +151,33 @@ export function CloudLibrary({ perform, onMessage, onOpenItem, onLibraryChanged 
   const done = async () => { setDialog(null); await load(); await onLibraryChanged(); };
   const refresh = () => void perform(async () => {
     if (!readable) await api('cloud.access', { force: true });
-    await api('cloudSync.refresh');
+    await api(guide ? 'cloudGuide.refresh' : 'cloudSync.refresh');
     await load();
   });
 
   if (!view) return <p className="csync-loading" role="status"><Loader2 size={16} className="spin" aria-hidden="true" />Reading Kiln Cloud…</p>;
   if (view.status !== 'ready') return <Empty icon={<CloudOff size={28} />} title={view.status === 'off' ? 'Kiln Cloud isn’t set up on this machine.' : 'Kiln Cloud isn’t ready yet.'}>{view.reason}</Empty>;
 
+  const canManage = (row: SyncRow) => Boolean(guide && canManageSkill(guide, view, row));
+  // Relation compares the last approval. A newer draft can differ while that approval is still current.
+  const draftDiffers = (row: SyncRow) => row.local && row.local.approved !== row.local.revision &&
+    row.cloud.current?.revision && row.cloud.current.revision !== row.local.revision;
+  const compare = (row: SyncRow) => Boolean(guide && canCompareSkill(guide, view, row));
+  const resolve = (itemId: string) => setDialog({ name: 'conflict', itemId });
+  const manage = (itemId: string) => setDialog({ name: 'manage', itemId });
   // One exact personal location: two of one kind (two homes) are separate choices, and nothing is chosen for the person.
   const placeToggle = (row: SyncRow, targetId: string, wanted: boolean) => void perform(async () => { await api('cloudSync.place', { itemId: row.itemId, targetId, wanted }); await load(); });
   const entries = (row: SyncRow): MenuEntry[] => [
     { heading: row.title },
+    ...(canManage(row) ? [{ label: 'Manage machines…', onSelect: () => manage(row.itemId) }] : []),
+    ...(compare(row) ? [{ label: 'Compare changes…', icon: <GitCompareArrows size={14} />, onSelect: () => resolve(row.itemId) }] : []),
     { label: 'Publish to Kiln Cloud…', icon: <CloudUpload size={14} />, disabled: Boolean(row.can.publish), hint: row.can.publish ?? undefined, onSelect: () => setDialog({ name: 'publish', itemId: row.itemId }) },
     { label: 'Review what’s in Kiln Cloud…', icon: <Eye size={14} />, disabled: Boolean(row.can.review), hint: row.can.review ?? undefined, onSelect: () => setDialog({ name: 'review', itemId: row.itemId }) },
     { label: 'Compare versions…', icon: <GitCompareArrows size={14} />, disabled: Boolean(row.can.choose), hint: row.can.choose ?? undefined, onSelect: () => setDialog({ name: 'choose', itemId: row.itemId }) },
     { label: 'Install here…', icon: <Download size={14} />, disabled: Boolean(row.can.sync), hint: row.can.sync ?? undefined, onSelect: () => setDialog({ name: 'sync', itemIds: [row.itemId] }) },
     { label: 'History…', icon: <History size={14} />, disabled: !readable || row.cloud.state === 'none', onSelect: () => setDialog({ name: 'history', itemId: row.itemId }) },
     'separator',
-    { label: 'Publish future approvals', icon: <CloudUpload size={14} />, checked: row.follow, disabled: !row.local || (!row.follow && view.readOnly), hint: 'Each new approval of this skill on this machine is published; anything needing a look waits for you', onSelect: () => void perform(async () => { await api('cloudSync.follow', { itemId: row.itemId, follow: !row.follow }); await load(); }, row.follow ? 'No longer published on approval' : 'Future approvals will be published') },
+    ...(cloud.guide?.setup !== 'complete' && (!cloud.guide?.rules[row.itemId] || row.follow) ? [{ label: 'Publish future approvals', icon: <CloudUpload size={14} />, checked: row.follow, disabled: !row.local || (!row.follow && view.readOnly), hint: 'Each new approval of this skill on this machine is published; anything needing a look waits for you', onSelect: () => void perform(async () => { await api('cloudSync.follow', { itemId: row.itemId, follow: !row.follow }); await load(); }, row.follow ? 'No longer published on approval' : 'Future approvals will be published') }] : []),
     { label: 'Sync on this machine', icon: <Check size={14} />, checked: row.included, hint: 'Left out, Sync here skips it', onSelect: () => void perform(async () => { await api('cloudSync.include', { itemId: row.itemId, included: !row.included }); await load(); }) },
     ...(row.local?.heldFromGitHub && view.github ? [{ label: 'Publish to GitHub…', icon: <Github size={14} />, hint: 'Received from Kiln Cloud: not on GitHub until you choose', onSelect: () => setDialog({ name: 'github', row }) }] : []),
     ...(row.local ? [{ label: 'Open in library', onSelect: () => onOpenItem(row.itemId) }] : []),
@@ -116,6 +186,8 @@ export function CloudLibrary({ perform, onMessage, onOpenItem, onLibraryChanged 
   ];
   const primary = (row: SyncRow): ReactNode => {
     if (!readable) return null;
+    if (compare(row) && (draftDiffers(row) || guide?.conflicts.includes(row.itemId))) return <button className="button" onClick={() => resolve(row.itemId)}><GitCompareArrows size={14} />Compare changes…</button>;
+    if (canManage(row) && (guide?.rules[row.itemId] || row.cloud.state === 'none')) return <button className="button" onClick={() => manage(row.itemId)}>Manage…</button>;
     if (row.cloud.state === 'conflict' && !row.can.choose) return <button className="button" onClick={() => setDialog({ name: 'choose', itemId: row.itemId })}><GitCompareArrows size={14} />Compare…</button>;
     if (['cloud-newer', 'account-only', 'diverged', 'metadata'].includes(row.relation) && !row.can.review) return <button className="button" onClick={() => setDialog({ name: 'review', itemId: row.itemId })}><Eye size={14} />Review…</button>;
     if (!row.can.publish) return <button className="button" onClick={() => setDialog({ name: 'publish', itemId: row.itemId })}><CloudUpload size={14} />Publish…</button>;
@@ -186,7 +258,10 @@ export function CloudLibrary({ perform, onMessage, onOpenItem, onLibraryChanged 
             {row.local?.heldFromGitHub && view.github && <span className="csync-flag" title="Received from Kiln Cloud: it reaches GitHub only when you publish it there">not on GitHub</span>}
           </td>
           <td className="csync-cloud">
-            <span className={`csync-state ${relationTone[row.relation]}`}>{relationText[row.relation]}</span>
+            {guide?.rules[row.itemId] && <span className="skill-scope-label">{guide.rules[row.itemId].scope === 'core' ? 'Core' : guide.rules[row.itemId].scope === 'selected' ? 'Selected machines' : 'Removed from Core'}
+              {guide.rules[row.itemId].variants[guide.thisDeviceId] ? ' · Customized here' : guide.rules[row.itemId].pending ? ' · Pending sync' : ''}</span>}
+            {guide && row.relation === 'same' && draftDiffers(row) ? <span className="csync-state info">Local draft differs</span>
+              : <span className={`csync-state ${relationTone[row.relation]}`}>{relationText[row.relation]}</span>}
             {row.cloud.current && <span className="muted small"> <code>{short(row.cloud.current.revision)}</code> · {row.cloud.current.byThisMachine ? 'from this machine' : 'from another machine'}</span>}
             {row.cloud.state === 'conflict' && <span className="csync-flag warn">{row.cloud.candidates.length} version{row.cloud.candidates.length === 1 ? '' : 's'} waiting</span>}
             {row.cloud.state === 'rollback' && <span className="csync-flag bad" title="Kiln Cloud served an older state than this machine saw; nothing from it is used"><ShieldAlert size={11} aria-hidden="true" /> older state served</span>}
@@ -199,6 +274,11 @@ export function CloudLibrary({ perform, onMessage, onOpenItem, onLibraryChanged 
       </table></div>}
     {menu && selected && <ContextMenu x={menu.x} y={menu.y} entries={entries(selected)} onClose={() => setMenu(null)} />}
 
+    {dialog?.name === 'manage' && currentRow && guide && <CloudSkillScope row={currentRow} view={view} guide={guide} onClose={() => setDialog(null)}
+      onCompare={compare(currentRow) ? () => resolve(currentRow.itemId) : undefined} onHistory={() => setDialog({ name: 'history', itemId: currentRow.itemId })}
+      onDone={async text => { guideChanged(); onMessage(text); await done(); }} />}
+    {dialog?.name === 'conflict' && currentRow && guide && !view.readOnly && <CloudConflict row={currentRow} onClose={() => setDialog(null)}
+      onSaved={() => { guideChanged(); void done(); }} />}
     {dialog?.name === 'publish' && <PublishDialog itemId={dialog.itemId} onClose={() => setDialog(null)} onDone={async text => { onMessage(text); await done(); }} />}
     {dialog?.name === 'review' && <ReviewDialog itemId={dialog.itemId} releaseId={dialog.releaseId} onClose={() => setDialog(dialog.back ?? null)} onDone={async text => { onMessage(text); await done(); }} onInstall={() => setDialog({ name: 'sync', itemIds: [dialog.itemId] })} />}
     {dialog?.name === 'sync' && <SyncDialog itemIds={dialog.itemIds} targets={view.targets} onClose={() => setDialog(null)} onDone={async text => { onMessage(text); await load(); await onLibraryChanged(); }} />}
@@ -255,11 +335,12 @@ type PublishPreview = {
   head: { state: string; withdrawn: boolean; candidates: number; current: { revision: string | null; byThisMachine: boolean } | null }; follow: boolean;
 };
 function PublishDialog({ itemId, onClose, onDone }: { itemId: string; onClose: () => void; onDone: (message: string) => Promise<void> }) {
+  const managed = useContext(SkillCloud).guide?.setup === 'complete';
   const { value: p, error, setError } = useLoad(() => api<PublishPreview>('cloudSync.publishPreview', { itemId }));
   const [acknowledged, setAcknowledged] = useState(false), [replace, setReplace] = useState(false), [follow, setFollow] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<string>) => { setBusy(true); setError(''); try { await onDone(await action()); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const publish = () => run(async () => {
-    const result = await api<{ state: string; reason: string }>('cloudSync.publish', { token: p!.token, acknowledgeFindings: acknowledged, replaceWithdrawn: replace, ...(follow === null ? {} : { follow }), confirm: true });
+    const result = await api<{ state: string; reason: string }>('cloudSync.publish', { token: p!.token, acknowledgeFindings: acknowledged, replaceWithdrawn: replace, ...(managed ? { follow: false } : follow === null ? {} : { follow }), confirm: true });
     return result.state === 'current' ? `Published “${p!.title}” to Kiln Cloud` : result.state === 'candidate' ? `Published as a version to choose: ${result.reason}` : result.state === 'waiting' ? 'Kiln Cloud couldn’t be reached: it publishes as soon as it can' : `Not published: ${result.reason}`;
   });
   const clean = () => run(async () => { await api('cloudSync.cleanDraft', { token: p!.token, confirm: true }); return 'Saved a cleaned draft: review and approve it, then publish that'; });
@@ -275,8 +356,8 @@ function PublishDialog({ itemId, onClose, onDone }: { itemId: string; onClose: (
       {p.findings.length > 0 && <label className="share-check"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />I reviewed these and want to publish them to my machines anyway</label>}
       {p.head.withdrawn && <label className="share-check warn"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />This skill is withdrawn in Kiln Cloud. Publish this to replace the withdrawal.</label>}
       {p.head.state === 'conflict' && <p className="share-info"><GitCompareArrows size={15} aria-hidden="true" />Versions already wait for a choice: this one will wait beside them.</p>}
-      <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>
-      <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Other machines install it only after someone reviews and approves it there.</p></div>
+      {!managed && <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>}
+      <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Trusted machines can sync approved revisions according to their settings. Changes that need review wait for confirmation.</p></div>
       <InlineError error={error} />
       <div className="modal-actions"><button className="button" onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || !p.ready || !p.token || (p.findings.length > 0 && !acknowledged) || (p.head.withdrawn && !replace)} onClick={publish}>{busy ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}Publish</button></div>
     </div>}
@@ -293,7 +374,7 @@ type Incoming = {
   title: string; name: string; revision: string;
 };
 const stateText = { new: 'New to this library', current: 'Already this library’s current revision', update: 'An update of the approved revision here', 'draft-conflict': 'You have an unapproved draft here', blocked: 'Can’t be taken in' } as const;
-function ReviewDialog({ itemId, releaseId, onClose, onDone, onInstall }: { itemId: string; releaseId?: string; onClose: () => void; onDone: (message: string) => Promise<void>; onInstall: () => void }) {
+export function ReviewDialog({ itemId, releaseId, onClose, onDone, onInstall }: { itemId: string; releaseId?: string; onClose: () => void; onDone: (message: string) => Promise<void>; onInstall: () => void }) {
   const { value: v, error, setError } = useLoad(() => api<Incoming>('cloudSync.incomingPreview', { itemId, ...(releaseId ? { releaseId } : {}) }));
   const [open, setOpen] = useState<string | null>(null), [note, setNote] = useState('Reviewed the changes from Kiln Cloud on this machine.'), [waiver, setWaiver] = useState('Approved on review, without new tests on this machine.'), [evidence, setEvidence] = useState<string[]>([]), [busy, setBusy] = useState(false), [approved, setApproved] = useState(false);
   const changed = v?.files.filter(f => f.status !== 'same') ?? [];
@@ -301,10 +382,11 @@ function ReviewDialog({ itemId, releaseId, onClose, onDone, onInstall }: { itemI
   const passing = (c: string) => v?.evidence.some(e => evidence.includes(e.id) && e.case === c && e.judgement === 'pass');
   const run = async (action: () => Promise<string>, after?: () => void) => { setBusy(true); setError(''); try { const text = await action(); if (after) after(); else await onDone(text); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const invocationChanged = v && v.invocation.before && (v.invocation.before.claude !== v.invocation.after?.claude || v.invocation.before.codex !== v.invocation.after?.codex);
-  return <Modal title={v ? `Review “${v.title}”` : 'Review from Kiln Cloud'} subtitle={v ? `Revision ${short(v.revision)} · published ${when(v.release.publishedAt)} ${v.release.byThisMachine ? 'from this machine' : 'from another machine'}${v.release.current ? ' · current in Kiln Cloud' : v.release.candidate ? ' · waiting for a choice' : ' · an earlier version'}` : undefined} onClose={onClose} wide>
+  const close = () => { if (!busy) approved ? void onDone('Approved here. GitHub is unchanged.') : onClose(); };
+  return <Modal title={v ? `Review “${v.title}”` : 'Review from Kiln Cloud'} subtitle={v ? `Revision ${short(v.revision)} · published ${when(v.release.publishedAt)} ${v.release.byThisMachine ? 'from this machine' : 'from another machine'}${v.release.current ? ' · current in Kiln Cloud' : v.release.candidate ? ' · waiting for a choice' : ' · an earlier version'}` : undefined} onClose={close} wide>
     {!v ? error ? <InlineError error={error} /> : <Loading>Downloading and verifying…</Loading> : approved ? <div className="share-form">
       <p className="share-note"><Check size={15} aria-hidden="true" /> Approved here. It isn’t published to GitHub, and isn’t installed until you choose where.</p>
-      <div className="modal-actions"><button className="button" onClick={() => void onDone('Approved here; not published to GitHub')}>Done</button><button className="button primary" onClick={onInstall}><Download size={15} />Install…</button></div>
+      <div className="modal-actions"><button className="button" onClick={close}>Done</button><button className="button primary" onClick={onInstall}><Download size={15} />Install…</button></div>
     </div> : <div className="share-form">
       <p className={`csync-review-state ${v.state}`}>{stateText[v.state]}{v.library.match === 'different' ? ' · from another Kiln library' : ''}</p>
       <Blocked title="This can’t be taken in now" reasons={v.blocked.map(b => b.message)} />
@@ -350,7 +432,7 @@ function LineDiff({ before, after }: { before: string; after: string }) {
 }
 
 type SyncResult = { itemId: string; title: string; location: SyncLocation; label?: string; state: string; reason: string; receiptId?: string };
-function SyncDialog({ itemIds, targets, onClose, onDone }: { itemIds?: string[]; targets: SyncView['targets']; onClose: () => void; onDone: (message: string) => Promise<void> }) {
+export function SyncDialog({ itemIds, targets, onClose, onDone }: { itemIds?: string[]; targets: SyncView['targets']; onClose: () => void; onDone: (message: string) => Promise<void> }) {
   const [round, setRound] = useState(0), [changing, setChanging] = useState(false);
   const { value: p, error, setError } = useLoad(() => api<SyncPlan>('cloudSync.syncPreview', itemIds ? { itemIds } : {}), round);
   // A new preview arrived: what it shows is what Install carries out.
@@ -407,7 +489,7 @@ function WithdrawDialog({ itemId, onClose, onDone }: { itemId: string; onClose: 
   </Modal>;
 }
 type HistoryView = { withdrawn: boolean; tip: Option | null; candidates: Option[]; history: Option[]; problems: number };
-function HistoryDialog({ itemId, onClose, onReview }: { itemId: string; onClose: () => void; onReview: (releaseId: string) => void }) {
+export function HistoryDialog({ itemId, onClose, onReview }: { itemId: string; onClose: () => void; onReview: (releaseId: string) => void }) {
   const { value: h, error } = useLoad(() => api<HistoryView>('cloudSync.history', { itemId }));
   const row = (o: Option, label: string) => <li key={o.releaseId}><span><b>{o.title ?? 'Can’t be opened here'}</b> <code>{short(o.revision)}</code> · {when(o.publishedAt)} · {o.byThisMachine ? 'this machine' : 'another machine'} · {label}</span>{o.readable && <button type="button" className="text-button" onClick={() => onReview(o.releaseId)}><Eye size={13} />Review…</button>}</li>;
   return <Modal title="History in Kiln Cloud" onClose={onClose} wide>

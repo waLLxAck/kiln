@@ -87,7 +87,7 @@ parentPort!.on('message', request => {
       }
       // Pull and Push now read the Git state again themselves, in the background (router.ts), so it is not thrown away here.
       if (request.method === 'rpc' && ['git.sync','git.checkpoint','git.merge','git.finishMerge'].includes(request.args[0])) wb.invalidateGit();
-      if (request.method === 'rpc' && ['targets.enroll', 'targets.remove'].includes(request.args[0])) discovery.scan(true);
+      if (request.method === 'rpc' && ['targets.enroll', 'targets.prepareDestinations', 'targets.remove'].includes(request.args[0])) discovery.scan(true);
       for (const id of ids) parentPort!.postMessage({ id, data });
     } catch (error) {
       for (const id of ids) parentPort!.postMessage({ id, error: failure(error) });

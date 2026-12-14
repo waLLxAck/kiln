@@ -1,12 +1,32 @@
 import type { ProviderId, Target } from '../protocol/schema';
 
-export type SkillLocation = 'agents' | 'claude' | 'codex' | 'copilot';
-export const skillLocationLabel: Record<SkillLocation, string> = { agents: 'Agents', claude: 'Claude', codex: 'Codex-specific', copilot: 'Copilot-specific' };
+export type SkillLocation = 'agents' | 'claude' | 'codex' | 'copilot' | 'custom';
+export const skillLocationLabel: Record<SkillLocation, string> = { agents: 'Agents', claude: 'Claude', codex: 'Codex-specific', copilot: 'Copilot-specific', custom: 'Personal folder' };
 /** Existing Codex targets have always written .agents/skills. Keep their paths and receipts unchanged. */
-export const skillLocation = (target: Pick<Target, 'provider' | 'skillFolder'>): SkillLocation => target.skillFolder === '.codex/skills' ? 'codex' : target.provider === 'codex' ? 'agents' : target.provider;
-export const locationFolder = (location: SkillLocation, scope: Target['scope'] = 'personal') => location === 'copilot' && scope === 'project' ? '.github/skills' : `.${location}/skills`;
+export const skillLocation = (target: Pick<Target, 'provider' | 'skillFolder'>): SkillLocation => target.skillFolder === 'custom' ? 'custom' : target.skillFolder === '.codex/skills' ? 'codex' : target.provider === 'codex' ? 'agents' : target.provider;
+/** A custom target's root already is its skills directory. Never derive sibling client folders from it. */
+export const locationFolder = (location: SkillLocation, scope: Target['scope'] = 'personal') => location === 'custom' ? '' : location === 'copilot' && scope === 'project' ? '.github/skills' : `.${location}/skills`;
 export const targetSkillsFolder = (target: Pick<Target, 'provider' | 'scope' | 'skillFolder'>) => locationFolder(skillLocation(target), target.scope);
+export const targetSkillLabel = (target: Pick<Target, 'name' | 'provider' | 'skillFolder'>) => target.skillFolder === 'custom' ? target.name : skillLocationLabel[skillLocation(target)];
 export const primarySkillLabel = (provider: ProviderId) => provider === 'codex' ? 'Agents' : provider === 'claude' ? 'Claude' : 'Copilot-specific';
+
+/** One choice per personal folder, including tools with no runner in Kiln. Standard folders keep their original mappings. */
+export type DestinationPreset = { name: string; place: string; standard?: Exclude<SkillLocation, 'custom'>; popular?: boolean };
+export const destinationPresets: readonly DestinationPreset[] = [
+  { name: 'Claude Code', place: '~/.claude/skills', standard: 'claude', popular: true },
+  { name: 'Codex-specific', place: '~/.codex/skills', standard: 'codex', popular: true },
+  // https://antigravity.google/docs/customization-discovery/ (both app and CLI)
+  { name: 'Antigravity', place: '~/.gemini/config/skills', popular: true },
+  { name: 'OpenCode', place: '~/.config/opencode/skills', popular: true },
+  { name: 'Shared Agents', place: '~/.agents/skills', standard: 'agents' },
+  { name: 'Amp', place: '~/.config/amp/skills' },
+  { name: 'Cline', place: '~/.cline/skills' },
+  { name: 'Cursor', place: '~/.cursor/skills' },
+  { name: 'Gemini CLI', place: '~/.gemini/skills' },
+  { name: 'GitHub Copilot', place: '~/.copilot/skills', standard: 'copilot' },
+  { name: 'Kimi Code CLI', place: '~/.kimi-code/skills' },
+  { name: 'OpenClaw', place: '~/.openclaw/skills' },
+];
 
 export const compatibilityChecked = '2026-09-08';
 export const sharedSkillReaders = [

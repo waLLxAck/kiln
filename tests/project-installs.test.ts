@@ -173,3 +173,19 @@ test('forgetting a project refuses while Kiln-managed copies remain, then remove
     assert.deepEqual(f.call<KnownProject[]>('projects.known').map(p => [p.root, p.sources, p.targets.length]), [[path.resolve(f.project), ['config'], 0]]);
   } finally { f.close(); }
 });
+
+test('a changed draft cannot be approved by a stale folder or project install', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('One.') });
+    const location = { itemId: item.id, root: f.project, location: 'claude', expectRevision: item.revision };
+    const { state, current } = f.call<ProjectPreview>('projects.preview', location);
+    f.wb.update({ id: item.id, expect: item.revision, summary: 'New draft', value: { ...f.wb.authoring(item.id), content: skill('Two.') } });
+    assert.throws(() => f.call('projects.install', { ...location, confirm: true, expect: { state, current } }), hasCode('REVISION_CONFLICT'));
+    assert.equal(projectTargets(f.wb).length, 0);
+    const target = f.wb.enroll({ name: 'Project', root: f.project, provider: 'claude', scope: 'project' });
+    assert.throws(() => f.call('skills.install', { itemId: item.id, targetId: target.id, expectRevision: item.revision, confirm: true }), hasCode('REVISION_CONFLICT'));
+    assert.equal(f.wb.approvals().length, 0);
+    assert.deepEqual(fs.readdirSync(f.project), []);
+  } finally { f.close(); }
+});

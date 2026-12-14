@@ -1,0 +1,135 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, Cloud, CloudOff, CloudUpload, GitCompareArrows, Laptop, Loader2, RefreshCw, TriangleAlert } from 'lucide-react';
+import type { GuideState } from '../../../packages/cloud/guided-contract';
+import type { CloudState } from '../../../packages/cloud/view';
+import { api } from './api';
+import { cloudActivity, countLabel } from './cloud-activity';
+import { useCloudOverview } from './cloud-overview';
+import { canCompareSkill } from './machine-skills';
+import { guideError, openGuidedSetup } from './GuidedStatus';
+import { CloudConflict } from './CloudConflict';
+import { InlineError, Modal } from './components';
+
+function checkedAt(at: number | null | undefined) {
+  if (!at) return 'Waiting for the first Cloud check';
+  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (minutes === 0) return 'Checked just now';
+  if (minutes < 60) return 'Last checked ' + minutes + ' min ago';
+  return 'Last checked ' + new Date(at).toLocaleString();
+}
+
+type Props = {
+  state: CloudState | null; error: string;
+  machines: () => void; onSaved: () => Promise<unknown>;
+};
+
+/** Keep the current workspace mounted. Every panel and conflict preview is scoped to the
+ * library and enrollment by App's key. Opening the panel reads existing state only. */
+export function CloudQuick({ state, error, machines, onSaved }: Props) {
+  const { guide, view, rows, refresh } = useCloudOverview();
+  const activity = useMemo(() => guide && view ? cloudActivity(guide, rows) : null, [guide, view, rows]);
+  const [open, show] = useState(false), [conflict, compare] = useState('');
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(''), [notice, setNotice] = useState('');
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => tick(n => n + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [open]);
+
+  if (!state || !('account' in state)) return null;
+  const ready = state.status === 'connected' && state.ready;
+  const online = ready && state.online;
+  const issue = error || state.error || guide?.problem || view?.error;
+  const readOnly = guide?.readOnly || view?.readOnly;
+  const managed = guide?.setup === 'complete';
+  const reviewing = busy || guide?.busy;
+  const summary = state.status === 'pending' || state.status === 'confirm' ? 'Finish linking this machine'
+    : state.status === 'connecting' ? 'Connecting…' : !state.online ? 'Offline'
+    : issue ? 'Needs attention' : !ready ? 'Waiting for trust' : reviewing ? 'Checking changes…'
+    : guide?.setup === 'unavailable' ? 'Waiting for sync' : readOnly ? 'Read-only'
+    : activity?.summary ?? 'Checking changes…';
+  const count = online && activity?.total || 0;
+  const attention = Boolean(issue || activity?.conflicts.size || activity?.held.size);
+  const close = () => { show(false); compare(''); };
+  const manage = () => { close(); machines(); };
+  const settings = () => { close(); openGuidedSetup(); };
+  const row = rows.get(conflict);
+  const run = async (dispatch: boolean) => {
+    if (busy || !online || (dispatch && (!guide || !activity?.pending.size || readOnly))) return;
+    setBusy(true); setProblem(''); setNotice('');
+    try {
+      const next = dispatch
+        ? await api<GuideState>('cloudGuide.dispatch', { version: guide!.version, confirm: true })
+        : await api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 });
+      if (next.problem) setProblem(next.problem);
+      else if (dispatch) setNotice(next.pending.length
+        ? 'Sent the ready skills. Other changes still need review.'
+        : 'Batch sent. Each machine checks its permissions when it connects.');
+      else setNotice('Checked for changes.');
+    } catch (cause) { setProblem(guideError(cause)); }
+    finally { await refresh(); setBusy(false); }
+  };
+  const list = (ids: Set<string>, action: 'send' | 'review' | 'conflict' | 'wait') =>
+    [...ids].map(id => {
+      const item = rows.get(id);
+      const detail = activity?.failed.get(id) || guide?.needsReview.find(step => step.itemId === id)?.problem;
+      const compareHere = action === 'conflict' && item && guide && view && canCompareSkill(guide, view, item);
+      const Icon = { send: ArrowUp, review: ArrowDown, conflict: GitCompareArrows, wait: RefreshCw }[action];
+      return <li key={id}><Icon size={15} /><div><bdi>{item?.title ?? 'Shared skill'}</bdi>
+        {detail && <small>{detail}</small>}</div>
+        {action === 'send' ? <small>New Core skill</small> : action === 'wait' ? <small>{item?.queued ? 'Queued' : 'Awaiting report'}</small> :
+          <button className="text-button" disabled={!online || busy} onClick={() => compareHere ? compare(id) : action === 'conflict' || readOnly ? manage() : settings()}>
+            {compareHere ? 'Compare…' : action === 'conflict' || readOnly ? 'Machines' : 'Review…'}
+          </button>}
+      </li>;
+    });
+
+  return <>
+    <button className="nav-item cloud-quick" aria-label="Kiln Cloud sync status" aria-haspopup="dialog" aria-expanded={open}
+      data-attention={attention} title={summary} onClick={() => { setProblem(''); setNotice(''); show(true); }}>
+      {state.online ? <Cloud size={17} /> : <CloudOff size={17} />}
+      <span>Kiln Cloud<small>{summary}</small></span>
+      {count ? <span className="nav-count">{count}</span> : reviewing ? <Loader2 className="spin" /> :
+        attention ? <TriangleAlert /> : managed && online && !readOnly && activity ? <Check className="cloud-quick-ok" /> : null}
+    </button>
+    {open && (row && online && !readOnly ? <CloudConflict row={row} onClose={() => compare('')} onSaved={() => {
+      compare(''); void onSaved().then(refresh);
+    }} /> : <Modal title="Kiln Cloud" subtitle={ready ? checkedAt(view?.refreshedAt) : summary} onClose={close}>
+      <div className="cloud-quick-body">
+        {(!online || readOnly || !managed) && <p>{!online ? (ready ? 'Offline. Showing the last available information.' : 'Open Machines to finish connecting.') :
+          readOnly ? 'Read-only access. Check your account in Machines.' : 'Choose your skills and where to install them on this machine.'}</p>}
+        {activity && <>
+          {Boolean(activity.pending.size || activity.updates.size) && <section>
+            <h3>Ready to sync</h3><ul>{list(activity.pending, 'send')}{list(activity.updates, 'review')}</ul>
+          </section>}
+          {Boolean(activity.conflicts.size || activity.held.size) && <section>
+            <h3><TriangleAlert size={15} /> Needs attention</h3><ul>{list(activity.conflicts, 'conflict')}{list(activity.held, 'review')}</ul>
+          </section>}
+          {activity.waiting.size > 0 && <details><summary>{countLabel(activity.waiting.size, 'pending skill')}</summary>
+            <ul>{list(activity.waiting, 'wait')}</ul></details>}
+          {managed && online && !issue && !readOnly && !activity.total && <p className="cloud-quick-ok"><Check size={16} />{summary}</p>}
+        </>}
+        {guide && guide.devices.length > 0 && <section><h3>Machines</h3>
+          <ul>{guide.devices.map(d => {
+            const counts = activity?.machines.get(d.id);
+            const status = !counts ? '' : counts.issues ? counts.issues + ' to review'
+              : counts.pending ? counts.pending + ' pending' : counts.assigned ? 'Up to date' : 'No assignments';
+            return <li key={d.id}><Laptop size={16} /><div><bdi>{d.label}</bdi>{d.id === guide.thisDeviceId && <small>This machine</small>}</div>
+              <small>{[d.online ? '' : 'Offline', d.online || counts?.pending || counts?.issues ? status : ''].filter(Boolean).join(' · ')}</small>
+            </li>;
+          })}</ul>
+        </section>}
+        {online && activity && activity.pending.size > 0 && <p>Send the listed Core skills to assigned machines. Offline machines check when they reconnect. Local confirmation may be required.</p>}
+        {notice && <p role="status">{notice}</p>}
+        <InlineError error={problem || issue || ''} />
+      </div>
+      <div className="modal-actions cloud-quick-actions">
+        <button className="text-button" onClick={manage}>Manage machines</button>
+        {guide && guide.setup !== 'unavailable' && !readOnly && <button className="text-button" disabled={!online || busy} onClick={settings}>{managed ? 'Sync settings' : 'Set up Cloud sync'}</button>}
+        {online && <button className="icon-button" title="Check for changes" aria-label="Check for changes" disabled={reviewing} onClick={() => void run(false)}><RefreshCw size={15} className={reviewing ? 'spin' : ''} /></button>}
+        {!!activity?.pending.size && <button className="button primary" disabled={!online || reviewing || readOnly || Boolean(issue)} onClick={() => void run(true)}><CloudUpload size={15} />Sync all machines</button>}
+      </div>
+    </Modal>)}
+  </>;
+}

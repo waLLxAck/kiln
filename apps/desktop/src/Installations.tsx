@@ -14,6 +14,7 @@ const within = (file: string, root: string) => file.replaceAll('\\', '/').starts
 export const projectOf = (copy: Installation, snapshot: Snapshot) => copy.scope !== 'project' ? undefined : snapshot.targets.find(t => t.id === copy.targetId) ?? snapshot.targets.find(t => t.scope === 'project' && within(copy.destination, t.root));
 /** Where a copy is: "Claude" for a personal folder; "Web app · Claude" in a project, since every project has its own folders. */
 export function copyName(copy: Installation, snapshot: Snapshot, kind: Item['kind']) {
+  if (copy.location === 'custom') return snapshot.targets.find(t => t.id === copy.targetId)?.name ?? skillLocationLabel.custom;
   const where = kind === 'agent' ? providerName[copy.provider] : copy.location ? skillLocationLabel[copy.location] : providerName[copy.provider];
   if (copy.scope !== 'project') return where;
   return `${projectOf(copy, snapshot)?.name ?? 'Project'} · ${where}`;
