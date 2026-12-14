@@ -78,7 +78,9 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve }: Props
   // The panel stays open underneath. Once the copy's dialog closes, check again so the list shows what is left.
   const resolve = async (itemId: string, targetId: string) => {
     if (!onResolve || busy) return;
-    await onResolve(itemId, targetId);
+    setProblem(''); setNotice('');
+    try { await onResolve(itemId, targetId); }
+    catch (cause) { setProblem(guideError(cause)); return; }
     if (online) await run(false, true); else await refresh();
   };
   const list = (ids: Set<string>, action: 'send' | 'review' | 'conflict' | 'wait') =>

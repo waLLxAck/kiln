@@ -220,3 +220,23 @@ test('an agent definition edited in place can be kept and adopted', () => {
     assert.equal(f.deployment.installations(item.id)[0].state, 'installed');
   } finally { f.close(); }
 });
+
+test('a copy deleted outside Kiln can be installed again or forgotten', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.') });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, confirm: true });
+    const applied = () => f.deployment.receipts().filter(r => r.destination === f.claudeCopy).at(-1)?.status;
+    fs.rmSync(f.claudeCopy, { recursive: true });
+    assert.equal(copy(f, item.id, f.claudeCopy), undefined);
+    assert.equal(applied(), 'applied', 'still recorded until someone decides');
+    // Choosing Install puts the approved version back: nothing is there to lose.
+    assert.equal(f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, confirm: true }).method, 'installed');
+    assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'installed');
+    // Removing a deleted copy forgets it: Kiln stops expecting a copy there.
+    fs.rmSync(f.claudeCopy, { recursive: true });
+    assert.equal(f.deployment.removeSkill({ itemId: item.id, targetId: f.claude.id, confirm: true }).method, 'forgotten');
+    assert.equal(applied(), 'uninstalled');
+    assert.ok(!fs.existsSync(f.claudeCopy));
+  } finally { f.close(); }
+});

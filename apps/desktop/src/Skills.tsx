@@ -9,6 +9,7 @@ import { approvesOnInstall, Badge, InlineError, Modal, providerName, PublishesTo
 import { FolderComparison } from './Compare';
 import { updateMessage, type UpdateResult } from './InstallUpdates';
 import { KeepButton, KeptDialog, keepExplanation, type KeepResult } from './KeepChanges';
+import { useCloudOverview } from './cloud-overview';
 
 import { personalTarget } from './skill-folders';
 export { personalTarget };
@@ -70,6 +71,9 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   // Project copies name their project, since every project has its own Claude or Agents folder.
   const label = `${target.scope === 'project' ? `${target.name} · ` : ''}${item.kind === 'agent' ? provider.label : targetSkillLabel(target)}`;
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  // Kiln installed it here, then the folder was moved or deleted outside Kiln. Cloud sync lists it until someone decides.
+  const { rows } = useCloudOverview();
+  const missing = state === 'off' && Boolean(rows.get(item.id)?.missing.some(m => m.targetId === target.id));
   // A "differs" or "drifted" verdict opens with the file comparison visible, so the decision is made on evidence rather than a label.
   const [comparing, setComparing] = useState(state === 'differs' || state === 'drifted');
   // A skill's folder name comes from SKILL.md, which can differ from the library title. Show its exact parent until installed.
@@ -82,6 +86,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     }));
     return { ...value, note };
   }, `${item.title}: {method} for ${label}. Start a new client session to use it.`);
+  const forget = () => run(() => api('skills.remove', { itemId: item.id, targetId: target.id, confirm: true }), `${item.title}: Kiln no longer expects a copy in ${label}. The item stays in your library.`);
   const remove = (force = false) => run(() => api('skills.remove', { itemId: item.id, targetId: target.id, force, confirm: true }), `${item.title} removed from ${label} ({method}). The item stays in your library.`);
   const reveal = () => void api('desktop.revealPath', { path: destination }).catch(e => setError(String(e)));
   const update = () => run(async () => ({ destination, method: updateMessage(item.title, await api<UpdateResult>('skills.update', { itemId: item.id, targetId: target.id })) }), '{method}');
@@ -90,9 +95,10 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const approval = useSkillApproval(!kept && !approved && state !== 'on' && state !== 'outdated' ? item : undefined, busy);
   if (kept) return <KeptDialog item={item} targetId={target.id} result={kept} installations={installations} onDone={onDone} />;
   const titles: Record<SkillState, string> = { off: `Install for ${label}`, on: `Remove from ${label}`, outdated: `Update available in ${label}`, linked: `Linked copy in ${label}`, found: `Existing copy in ${label}`, differs: `Different version in ${label}`, drifted: `Edited copy in ${label}` };
-  return <Modal title={titles[state]} subtitle={item.title} onClose={onClose} wide={comparing}>
+  return <Modal title={missing ? `Missing copy in ${label}` : titles[state]} subtitle={item.title} onClose={onClose} wide={comparing}>
     <code className="path-text">{destination}</code>
-    {state === 'off' && <><p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln creates a folder here using the name in SKILL.md and copies the skill into it.'} Clients that read this location can use it in new sessions.</p>{!approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}</>}
+    {state === 'off' && <>{missing ? <p>Kiln installed this skill here, then the folder was moved or deleted outside Kiln. Install it again to put the approved version back, or forget it if you removed it on purpose: Kiln stops expecting a copy here.</p>
+      : <p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln creates a folder here using the name in SKILL.md and copies the skill into it.'} Clients that read this location can use it in new sessions.</p>}{!approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}</>}
     {state === 'on' && <p>The installed copy is deleted. Your library keeps the item, its history and approvals, and you can install it again later.</p>}
     {state === 'linked' && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer. Removing deletes only the link; the folder it points to is untouched. Replacing it turns it into a real copy managed by Kiln.</p>}
     {state === 'found' && <p>These files are byte-for-byte the same as the approved version, but Kiln did not put them there. Letting Kiln manage the folder records ownership without rewriting anything, so future updates and removal work from here.</p>}
@@ -107,7 +113,8 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     <div className="modal-actions">
       {state !== 'off' && <button className="button" onClick={reveal}><FolderOpen size={14} />Open folder</button>}
       <button className="button" onClick={onClose}>Cancel</button>
-      {state === 'off' && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>Install</button>}
+      {missing && <button className="button" disabled={busy} onClick={() => void forget()}>Forget it</button>}
+      {state === 'off' && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>{missing ? 'Install again' : 'Install'}</button>}
       {state === 'on' && <button className="button primary" disabled={busy} onClick={() => void remove()}>Remove</button>}
       {state === 'outdated' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove</button><button className="button primary" disabled={busy} onClick={() => void update()}><CircleArrowUp size={14} />Update</button></>}
       {state === 'linked' && <><button className="button danger-text" disabled={busy} onClick={() => void remove()}>Remove link</button><button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>Replace with a copy</button></>}

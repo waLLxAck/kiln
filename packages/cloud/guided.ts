@@ -67,6 +67,8 @@ function publicError(error: unknown) {
 const result = (step: GuideStep, ok: boolean, detail = step.problem || step.detail): GuideOutcome =>
   ({ itemId: step.itemId, title: step.title, ok, detail });
 const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {} });
+const released = (rules: DistributionMap): DistributionMap =>
+  Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule]));
 const joinRequired = (view: SyncView) => !view.library.identity && Boolean(view.library.adoptable.length || view.library.unavailable);
 const joinMessage = 'Join your existing Cloud library in Machines before sharing more skills.';
 // A fallback only: assignment and release subscriptions, local changes and window focus start checks as needed.
@@ -224,10 +226,7 @@ export class GuidedSync {
   }
   private async write(live: Live, rules: DistributionMap) {
     this.guard(live, true);
-    // With no other trusted machine there is no batch to hold for Sync all machines. Machines added later receive Core skills.
-    const devices = this.devices();
-    if (devices.length && devices.every(d => d.id === live.device))
-      rules = Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule]));
+    if (this.solo(live)) rules = released(rules);
     if (hash(live.distribution.rules) === hash(rules)) return;
     if (!live.libraryId) throw stale();
     const updated = await live.client.write(live.libraryId, live.distribution.version, rules);
@@ -264,6 +263,16 @@ export class GuidedSync {
     this.guard(live);
     return view;
   }
+  /** With no other trusted machine there is no batch to hold for Sync all machines. Machines added later receive Core skills. */
+  private solo(live: Live) {
+    const devices = this.devices();
+    return devices.length > 0 && devices.every(d => d.id === live.device);
+  }
+  /** The rules this machine acts on. Alone, a batch held while another machine was trusted (even one that machine
+   * published) is released here too: it shows no Sync all machines, installs, and the next write clears it. */
+  private rules(live: Live): DistributionMap {
+    return this.solo(live) ? released(live.distribution.rules) : live.distribution.rules;
+  }
   private devices() {
     const state = this.deps.cloud.state();
     return state.status !== 'connected' ? [] : state.machines.filter(m => m.status === 'trusted')
@@ -271,13 +280,10 @@ export class GuidedSync {
   }
   private state(live = this.live): GuideState {
     const local = live?.local ?? initialGuide();
-    const { version, rules: stored } = live?.distribution ?? emptySnapshot();
+    const { version } = live?.distribution ?? emptySnapshot();
+    const rules = live ? this.rules(live) : {};
     const view = live?.initialized ? this.deps.sync.view() : undefined;
     const rows = view?.rows ?? [], devices = live ? this.devices() : [];
-    // Alone, nothing waits for Sync all machines (see `write`). A batch saved before that rule was cleared on the next write;
-    // until then, show none rather than a batch that would change nothing.
-    const solo = Boolean(live && devices.length && devices.every(d => d.id === live.device));
-    const rules = solo ? Object.fromEntries(Object.entries(stored).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule])) : stored;
     const setup = view && local.setup === 'complete' && joinRequired(view) ? 'offer' : local.setup;
     return structuredClone({
       setup: live?.initialized ? setup : 'unavailable', readOnly: view?.readOnly ?? true,
@@ -464,7 +470,7 @@ export class GuidedSync {
     if (selected.size !== choices.length) invalid('Choose each skill only once.');
     const rules = structuredClone(live.distribution.rules);
     if (input.setup && live.local.setup !== 'complete') {
-      for (const [itemId, rule] of Object.entries(rules)) {
+      for (const [itemId, rule] of Object.entries(this.rules(live))) {
         if (!selected.has(itemId) && rows.has(itemId) && !rule.pending && assigned(rule, live.device) && !rule.variants[live.device])
           choices.push({ itemId, action: 'skip' });
       }
@@ -551,7 +557,7 @@ export class GuidedSync {
     if (old?.scope === 'removed' && action === 'receive') return block('Choose Core or selected machines to restore this skill.');
     if (!outgoing && !old && action === 'core') rule.pending = false;
     if (!outgoing && !remove && !assigned(rule, live.device)) return assign('Update the assigned machines.');
-    if (!outgoing && !remove && rule.pending && !row.cloud.current?.byThisMachine)
+    if (!outgoing && !remove && rule.pending && !row.cloud.current?.byThisMachine && !this.solo(live))
       return assign('Wait for Sync all machines before installing here.');
     const problem = localProblem(row);
     if (problem) return block(problem);
@@ -823,7 +829,7 @@ export class GuidedSync {
   private async reconcile(live: Live, view: SyncView) {
     if (live.local.setup !== 'complete' || !live.libraryId) return;
     const review: GuideStep[] = [], outcomes: GuideOutcome[] = [];
-    const { version, rules } = live.distribution;
+    const { version } = live.distribution, rules = this.rules(live);
     const trusted = this.deps.writeTrust();
     const ready: (Task & { key: string })[] = [];
     for (const row of view.rows) {

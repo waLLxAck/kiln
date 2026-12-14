@@ -108,11 +108,15 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     }
     guideChanged();
   };
-  const resolve = async (itemId: string, targetId: string) => {
+  // Setup stays still from the click until the list is read again, so a choice made while the copy opens isn't replaced by `draft`.
+  const resolve = (itemId: string, targetId: string) => {
     if (busy || !onResolve) return;
-    await onResolve(itemId, targetId);
-    if (!active.current) return;
-    await run('Checking skills and folders…', () => load(draft));
+    return run('Opening the copy…', async () => {
+      await onResolve(itemId, targetId);
+      if (!active.current) return;
+      setBusy('Checking skills and folders…');
+      await load(draft);
+    });
   };
   const retry = () => {
     setDraft(undefined);

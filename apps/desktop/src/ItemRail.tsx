@@ -49,7 +49,7 @@ export type RailProps = {
   detail: ItemDetail; snapshot: Snapshot; providers: Provider[]; installations: Installation[]; events: HistoryEvent[];
   sameTitle?: { label: string; full: string }; editing: boolean;
   perform: (action: () => Promise<unknown>, message?: string) => Promise<void>; refresh: () => Promise<void>;
-  onAction: (name: string, trial?: Trial) => void; onToggleInstall: (provider: ProviderId, targetId?: string) => void;
+  onAction: (name: string, trial?: Trial) => void; onToggleInstall: (provider: ProviderId, targetId?: string) => void; onResolveCopy?: (targetId: string) => void;
   onSetup: () => void; onMachines?: () => void;
   /** The model-invocation switch (Invocation.tsx); skills only. */ onInvocation?: (item: ItemDetail['item'], model: boolean) => void;
   onOpenTests: () => void; onOpenHistory: () => void;
@@ -61,7 +61,7 @@ export type RailProps = {
  * The item page's right rail: approval, installs, tests, history, provenance and organisation. Each fact appears once on
  * the page, so what the header shows (status badge, favourite star, collection, the source chip, Updated) isn't repeated here.
  */
-export function ItemRail({ detail, snapshot, providers, installations, events, sameTitle, editing, perform, refresh, onAction, onToggleInstall, onSetup, onMachines, onInvocation, onOpenTests, onOpenHistory, approveInHeader = false, sourceInHeader = false, places = new Map() }: RailProps) {
+export function ItemRail({ detail, snapshot, providers, installations, events, sameTitle, editing, perform, refresh, onAction, onToggleInstall, onResolveCopy, onSetup, onMachines, onInvocation, onOpenTests, onOpenHistory, approveInHeader = false, sourceInHeader = false, places = new Map() }: RailProps) {
   const { item, revision } = detail;
   const overview = useLibraryOverview(), guide = overview.guide;
   const [tag, setTag] = useState('');
@@ -160,10 +160,7 @@ export function ItemRail({ detail, snapshot, providers, installations, events, s
     </Section>}
 
     {item.kind === 'skill' && !item.deletedAt && guide && <Section id="cloud" title="Machines and versions" count={guide.devices.length}>
-      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} onResolve={targetId => {
-        const target = snapshot.targets.find(t => t.id === targetId);
-        if (target) onToggleInstall(target.provider, targetId);
-      }} />
+      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} onResolve={onResolveCopy} />
     </Section>}
 
     {item.kind === 'mcp' && <McpInstalls item={item} valid={!detail.validation.length} approved={currentApproved} perform={perform} refresh={refresh}>{(count, tone, body) => <Section id="installs" title="Installs" count={count} tone={tone}>{body}</Section>}</McpInstalls>}

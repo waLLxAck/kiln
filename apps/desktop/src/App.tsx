@@ -480,16 +480,22 @@ export default function App() {
     finally { setUpdating(false); await checkUpdate(); }
   });
   const toggleInstall = (itemId: string, provider: ProviderId, targetId?: string) => { const target = snapshot && (targetId ? snapshot.targets.find(t => t.id === targetId) : personalTarget(snapshot.targets, providers, provider)); if (!target) { navigate('settings'); return; } setDialog({ name: 'skill-install', itemId, provider, targetId: target.id }); };
-  // Resolve… in a Cloud sync list opens a copy's dialog over the list. The promise settles when it closes, so the list checks again.
+  // Resolve… opens a copy's dialog over a Cloud sync list or Library. The promise settles when it closes, so the list checks again.
+  // It rejects, without opening anything, when the copies can't be read: the dialog would offer the wrong choices.
   const settleResolve = () => { const done = resolving.current; resolving.current = null; done?.(); };
-  const resolveCopy = (itemId: string, targetId: string) => new Promise<void>(done => {
+  const resolveCopy = (itemId: string, targetId: string) => new Promise<void>((done, fail) => {
     const target = snapshot?.targets.find(t => t.id === targetId);
     if (!target || !snapshot?.items.some(i => i.id === itemId) || !providers.some(p => p.id === target.provider)) { done(); return; }
     settleResolve(); resolving.current = done;
     // The list came from Kiln Cloud's catalog. Read this skill's copies again, so the dialog starts from the files as they are now.
-    void api<Installation[]>('deploy.installations', { itemId }, { fresh: true })
-      .then(fresh => setInstallations(all => [...all.filter(copy => copy.itemId !== itemId), ...fresh]), () => {})
-      .finally(() => { if (resolving.current === done) setDialog({ name: 'skill-install', itemId, provider: target.provider, targetId }); });
+    void api<Installation[]>('deploy.installations', { itemId }, { fresh: true }).then(fresh => {
+      setInstallations(all => [...all.filter(copy => copy.itemId !== itemId), ...fresh]);
+      if (resolving.current === done) setDialog({ name: 'skill-install', itemId, provider: target.provider, targetId });
+    }, cause => {
+      if (resolving.current !== done) return;
+      resolving.current = null;
+      fail(new Error(`Couldn’t read this skill’s copies, so nothing was opened. Try Resolve… again. ${errorText(cause)}`));
+    });
   });
   useEffect(() => { if (dialog?.name !== 'skill-install') settleResolve(); }, [dialog]);
   const updateLocation = async (provider: Provider, on: boolean, native = false) => {
@@ -744,7 +750,7 @@ export default function App() {
   </section>;
   const itemPage = itemView && <div className="item-view">
     <ItemBar label={sectionName} position={position} total={shown.length} onBack={() => setOpen(false)} onStep={step} onRefresh={() => void perform(async () => { await refresh(); setReadAttempt(n => n + 1); })} />
-    {detail ? <ErrorBoundary resetKey={detail.item.id} fallback={(problem, reset) => <LoadError block error={`This item could not be shown: ${problem.message}`} onRetry={reset} back={{ label: 'Back to library', onClick: () => setOpen(false) }} />}><Detail jobs={jobs} key={detail.item.id} detail={detail} snapshot={snapshot} providers={providers} sameTitle={sameTitle.get(detail.item.id)} installations={installations} refresh={refresh} perform={perform} onSelect={onSelectId => { revealItem(onSelectId); }} onAction={action} onToggleInstall={(provider, targetId) => toggleInstall(detail.item.id, provider, targetId)} onSetup={() => navigate('settings')} onCollection={openCollection} onMadeFrom={showMadeFrom} onAsk={() => setChatOpen(true)} onAddToInstructions={append => { setHomeAppend(append); setSection('home'); }} onMachines={() => navigate('machines')} onUsage={() => navigate('usage')} onInvocation={setInvocation} where={copyName} onConsolidate={() => { const found = groupOf(snapshot.duplicates, detail.item.id); if (found) setConsolidating(found); }} onNotDuplicates={() => notDuplicates(detail.item, detail.duplicates)} onMeta={patch => void undoStack.apply([detail.item], () => patch)} showTests={testRequest} request={itemRequest} /></ErrorBoundary>
+    {detail ? <ErrorBoundary resetKey={detail.item.id} fallback={(problem, reset) => <LoadError block error={`This item could not be shown: ${problem.message}`} onRetry={reset} back={{ label: 'Back to library', onClick: () => setOpen(false) }} />}><Detail jobs={jobs} key={detail.item.id} detail={detail} snapshot={snapshot} providers={providers} sameTitle={sameTitle.get(detail.item.id)} installations={installations} refresh={refresh} perform={perform} onSelect={onSelectId => { revealItem(onSelectId); }} onAction={action} onToggleInstall={(provider, targetId) => toggleInstall(detail.item.id, provider, targetId)} onResolveCopy={targetId => void resolveCopy(detail.item.id, targetId).catch(e => setError(errorText(e)))} onSetup={() => navigate('settings')} onCollection={openCollection} onMadeFrom={showMadeFrom} onAsk={() => setChatOpen(true)} onAddToInstructions={append => { setHomeAppend(append); setSection('home'); }} onMachines={() => navigate('machines')} onUsage={() => navigate('usage')} onInvocation={setInvocation} where={copyName} onConsolidate={() => { const found = groupOf(snapshot.duplicates, detail.item.id); if (found) setConsolidating(found); }} onNotDuplicates={() => notDuplicates(detail.item, detail.duplicates)} onMeta={patch => void undoStack.apply([detail.item], () => patch)} showTests={testRequest} request={itemRequest} /></ErrorBoundary>
       : detailState.id === selected && detailState.status === 'error' ? <LoadError block error={`Couldn’t open this item: ${detailState.error}`} onRetry={() => setReadAttempt(n => n + 1)} back={{ label: 'Back to library', onClick: () => setOpen(false) }} />
       : <Waiting block label="Opening item" since={detailState.id === selected ? detailState.since : null} />}
   </div>;
