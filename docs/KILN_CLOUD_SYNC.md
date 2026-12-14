@@ -110,7 +110,7 @@ copies. Edited, deleted, moved or linked copies, local drafts and conflicting ve
 writes through a linked folder, but one that already holds the version counts as synced. Scripts,
 native programs, sensitive permissions or commands, invocation changes, likely secrets and personal paths can
 block guided publication or receipt. Inspect the full file list and warnings in the [manual flow](#manual-sync):
-publish such a skill there on its own, then add it to Core in Sync settings. Kiln lists a refused choice until
+publish such a skill there on its own, then add it to Core in Sync settings. While Kiln is open, it lists a refused choice until
 the skill changes, is shared or is kept local.
 
 ## Edits, conflicts and removal
