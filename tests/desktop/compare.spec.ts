@@ -36,7 +36,9 @@ test('comparing a CRLF folder copy shows only the real change, with the differin
     await expect(diff.locator('pre.added')).toHaveCount(1);
     await expect(diff.locator('pre.removed mark')).toHaveText(['wait']);
     await expect(diff.locator('pre.added mark')).toHaveText(['pause']);
-    await expect(diff.locator('.diff-note')).toContainText('the installed copy CRLF, the approved version LF');
+    // The item was only created, never approved, so the comparison names its side as the library draft, not the approved version.
+    await expect(diff.locator('.diff-note')).toContainText('the installed copy CRLF, the library draft LF');
+    await expect(dialog.locator('.compare-legend')).toContainText('Only in the library draft');
     const collapsed = diff.locator('pre.collapsed');
     await expect(collapsed).toHaveText(/33 unchanged lines/);
     await page.screenshot({ path: 'test-results/compare-crlf.png' });
@@ -48,7 +50,7 @@ test('comparing a CRLF folder copy shows only the real change, with the differin
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: 'Refresh library' }).click();
     await page.getByRole('button', { name: 'Compare', exact: true }).click();
-    await expect(page.getByRole('dialog').locator('.diff-note')).toContainText('Only line endings differ: the installed copy uses CRLF, the approved version uses LF.');
+    await expect(page.getByRole('dialog').locator('.diff-note')).toContainText('Only line endings differ: the installed copy uses CRLF, the library draft uses LF.');
     await expect(page.getByRole('dialog').locator('.diff pre.removed, .diff pre.added')).toHaveCount(0);
     await page.screenshot({ path: 'test-results/compare-line-endings.png' });
     expect(errors).toEqual([]);

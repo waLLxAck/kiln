@@ -37,8 +37,8 @@ test('for a copy Kiln did not write, whichever changed last is newer', () => {
 
 test('a newer draft is never called the approved version', () => {
   const draft = { ...base, approved: false, changedAt: '2026-12-11T00:00:00Z' };
-  assert.equal(compareAge(draft, format)!.title, 'The library version is newer.');
-  assert.match(compareAge({ ...base, approved: false }, format)!.detail, /after the library version \(a draft, not approved yet\) was saved/);
+  assert.equal(compareAge(draft, format)!.title, 'The library draft is newer.');
+  assert.match(compareAge({ ...base, approved: false }, format)!.detail, /after the library draft \(not approved yet\) was saved/);
   const wrote = { revision: 'r2', savedAt: '2026-12-10T00:00:00Z', at: '2026-12-10T01:00:00Z' };
-  assert.equal(compareAge({ ...draft, wrote }, format)!.title, 'Both changed since Kiln installed it. The library version is newer.');
+  assert.equal(compareAge({ ...draft, wrote }, format)!.title, 'Both changed since Kiln installed it. The library draft is newer.');
 });
