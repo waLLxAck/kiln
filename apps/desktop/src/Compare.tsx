@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { FileDiff, FolderOpen, Save } from 'lucide-react';
 import type { ComparedFile, Comparison } from '../../../packages/deployment/service';
+import { compareAge } from './compare-age';
 import { api } from './api';
 import { Modal } from './components';
 import { LoadError, useLoad, Waiting } from './Loading';
@@ -24,8 +25,10 @@ export function FolderComparison({ itemId, targetId }: { itemId: string; targetI
   if (!data) return <Waiting since={reading.since} label="Reading both versions">Reading both versions…</Waiting>;
   const differing = data.files.filter(f => f.status !== 'same');
   const count = (status: ComparedFile['status']) => data.files.filter(f => f.status === status).length;
+  const age = compareAge(data);
   return <div className="compare">
     <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to the approved version.</b> : <><b>{differing.length} of {data.files.length} file{data.files.length === 1 ? '' : 's'} differ.</b>{count('changed') > 0 && <span>{count('changed')} changed</span>}{count('only_library') > 0 && <span>{count('only_library')} only in the approved version</span>}{count('only_installed') > 0 &&<span>{count('only_installed')} only in folder</span>}</>}</div>
+    {age && <p className={`compare-age ${age.newer}`}><b>{age.title}</b> {age.detail}</p>}
     {!data.exists && <p className="notice warning">The folder could not be read, so every file shows as only in the approved version.</p>}
     <div className="compare-legend"><span className="removed">Only in the installed copy</span><span className="added">Only in the approved version</span><span>Replacing with the approved version removes red lines and adds green ones.</span></div>
     <ul className="compare-files">{data.files.map(file => <li key={file.path} className={file.status}><button className={`compare-file ${open === file.path ? 'open' : ''}`} onClick={() => setOpen(open === file.path ? null : file.path)}><FileDiff size={13} /><code>{file.path}</code><span className={`badge ${file.status === 'same' ? 'current' : file.status === 'changed' ? 'review' : file.status === 'only_library' ? 'create' : 'drifted'}`}>{statusLabel[file.status]}</span></button>{open === file.path && <FileView file={file} />}</li>)}</ul>

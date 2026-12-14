@@ -197,7 +197,8 @@ export class CloudLocal {
    * What manual sync needs to know about this library, for the main process only: the library identity, personal locations, and
    * per skill its current and latest locally approved revision (with rendered digests, to tell metadata-only changes apart),
    * whether that revision came from Kiln Cloud or is held from GitHub, and this machine's copies with their state, the revision
-   * and files' digest Kiln wrote, and copies Kiln wrote that are gone. Folders are named, never their full paths. Writes nothing.
+   * and files' digest Kiln wrote, and copies Kiln wrote that are gone. Folders are named, never their full paths. Writes nothing,
+   * except that reading the copies records one Kiln wrote that now holds an approved revision as that revision (`installations`).
    *
    * Personal locations are each one target: two can install into the same kind of location (two homes), so each carries its own
    * name and profile, where its skills folder is (home-relative, for this machine's display only) and `mapping`, a digest of its
@@ -209,11 +210,20 @@ export class CloudLocal {
       targetId: t.id, location: skillLocation(t), name: t.name, profile: t.profile, place: homeRelative(path.join(path.resolve(t.root), targetSkillsFolder(t))), mapping: placeMapping(t),
     }));
     const personal = new Map(targets.map(t => [t.targetId, t.location]));
+    // Copies first: reading them can record one (see above), and the receipts below must include that record.
+    const copies = this.deployments.installations().filter(c => c.scope === 'personal' && personal.has(c.targetId));
     const receipts = this.deployments.receipts(), byId = new Map(receipts.map(r => [r.id, r]));
     const latest = new Map<string, Receipt>();
     for (const receipt of receipts) latest.set(receipt.destination, receipt);
-    const copies = this.deployments.installations().filter(c => c.scope === 'personal' && personal.has(c.targetId));
     const present = new Set(copies.map(c => c.destination));
+    const real = (file: string) => { try { return fs.realpathSync(file); } catch { return null; } };
+    // A link to another copy of the same skill listed here, the layout other installers make (Claude's folder linking to the
+    // Agents copy): that copy says what both hold, so the link is not a second copy to resolve.
+    const via = (copy: (typeof copies)[number]) => {
+      const to = copy.linked ? real(copy.destination) : null;
+      const other = to ? copies.find(c => c !== copy && c.itemId === copy.itemId && !c.linked && real(c.destination) === to) : undefined;
+      return other ? personal.get(other.targetId)! : null;
+    };
     const rendered = (item: Item, hash: string) => { try { const r = this.wb.getRevision(item.id, hash); return renderedDigest(r.content, r.files); } catch { return null; } };
     const skills = this.wb.listItems(true).filter(i => i.kind === 'skill').map(item => {
       let name = ''; try { name = facts.get(item).name; } catch { /* Shown by title. */ }
@@ -228,7 +238,7 @@ export class CloudLocal {
         received: holds.receivedRevisions(item.id, approved?.revision ?? null),
         copies: copies.filter(c => c.itemId === item.id).map(c => ({
           targetId: c.targetId, location: personal.get(c.targetId)!, folder: path.basename(c.destination), state: c.state === 'installed' && c.outdated ? 'outdated' as const : c.state,
-          linked: c.linked, matches: c.matches, receiptId: c.receiptId, revision: c.receiptId ? byId.get(c.receiptId)?.revision ?? null : null,
+          linked: c.linked, via: via(c), matches: c.matches, receiptId: c.receiptId, revision: c.receiptId ? byId.get(c.receiptId)?.revision ?? null : null,
           // The digest of the files Kiln wrote (the receipt's): a copy whose files are still these holds exactly that.
           written: c.receiptId ? byId.get(c.receiptId)?.hash ?? null : null,
         })),

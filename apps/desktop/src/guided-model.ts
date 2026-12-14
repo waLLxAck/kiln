@@ -24,12 +24,14 @@ export type CopyIssue = { itemId: string; targetId: string; kind: 'edited' | 'di
 const folderName = (location: SyncLocation) => location === 'custom' ? 'your personal folder' : 'the ' + skillLocationLabel[location] + ' folder';
 
 /** Copies that block sync here. Linked and unmanaged folders that already hold the version need nothing (as `holdsVersion` in
- * guided-policy). Each issue names its folder, so it can be resolved there without opening the item. */
+ * guided-policy), nor does a link to another copy listed here: resolving that copy resolves both. Each issue names its folder,
+ * so it can be resolved there without opening the item. */
 export function copyIssues(row: SyncRow): CopyIssue[] {
   const issue = (targetId: string, kind: CopyIssue['kind'], text: string): CopyIssue => ({ itemId: row.itemId, targetId, kind, text });
   const issues = row.copies.flatMap(c => {
     const where = folderName(c.location);
     if (c.state === 'drifted') return [issue(c.targetId, 'edited', `Edited in ${where} after Kiln installed it.`)];
+    if (c.linked && c.via) return [];
     if (!(c.linked || c.state === 'external') || c.matchesCurrent || (row.cloud.state === 'none' && c.matchesApproved)) return [];
     if (c.linked) return [issue(c.targetId, 'linked', `A link in ${where} points to a copy Kiln doesn’t manage.`)];
     return [c.matchesApproved
