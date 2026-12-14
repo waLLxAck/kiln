@@ -14,7 +14,7 @@ const content = (body: string) => `---\nname: careful-review\ndescription: Revie
 
 // A real library, install and hand edit, with deterministic local Cloud replies that read the copy's state from disk.
 // Resolve opens the copy where it is listed, and the list checks again once the copy's dialog closes.
-test('Resolve opens an edited copy from Kiln Cloud and from setup, and each list checks again in place', async ({}, info) => {
+test('Resolve opens an edited or deleted copy from Kiln Cloud and from setup, and each list checks again in place', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-resolve-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
@@ -49,13 +49,16 @@ test('Resolve opens an edited copy from Kiln Cloud and from setup, and each list
     library: { identity: 'library', unavailable: 0, adoptable: [] },
   };
   let row: SyncRow | undefined, itemId = '', targetId = '', checks = 0;
-  // The catalog, as Kiln Cloud would read it: this machine's copy as it is on disk now.
+  // The catalog, as Kiln Cloud would read it: this machine's copy as it is on disk now, or the folder Kiln wrote that is gone.
   const read = async () => {
     if (!row) return;
     const copies = (await local('deploy.installations', {})).data as Installation[];
     const found = copies.find(c => c.itemId === itemId && c.targetId === targetId);
     row.copies = found ? [{ targetId, location: 'claude', folder: 'careful-review', state: found.state === 'drifted' ? 'drifted' : 'installed', linked: false,
       revision: row.local!.revision, receiptId: found.receiptId, current: found.state === 'installed', matchesCurrent: found.matches }] : [];
+    const owned = (await local('deploy.drift', {})).data as { id: string; itemId: string; targetId: string; destination: string }[];
+    row.missing = owned.filter(r => r.itemId === itemId && r.targetId === targetId && !fs.existsSync(r.destination))
+      .map(r => ({ targetId, location: 'claude', folder: 'careful-review', receiptId: r.id }));
   };
   const errors: string[] = [];
   const ok = (data: unknown) => ({ ok: true, data });
@@ -139,6 +142,26 @@ test('Resolve opens an edited copy from Kiln Cloud and from setup, and each list
     await expect.poll(() => checks).toBeGreaterThan(opened);
     await expect(setup).toBeVisible();
     await expect(attention).toContainText('Careful review');
+    await setup.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(setup).toHaveCount(0);
+
+    // A copy deleted outside Kiln can be installed again, or forgotten when it was removed on purpose.
+    fs.rmSync(path.dirname(copy), { recursive: true });
+    await page.getByRole('button', { name: 'Kiln Cloud sync status' }).click();
+    await quick.getByRole('button', { name: 'Check for changes' }).click();
+    await expect(quick).toContainText('The copy in the Claude folder was moved or deleted.');
+    await quick.getByRole('button', { name: 'Resolve…' }).click();
+    const gone = page.getByRole('dialog', { name: 'Missing copy in Claude' });
+    await gone.getByRole('button', { name: 'Install again' }).click();
+    await expect(gone).toHaveCount(0);
+    expect(fs.readFileSync(copy, 'utf8')).toBe(original);
+    await expect(quick).not.toContainText('Needs attention');
+    fs.rmSync(path.dirname(copy), { recursive: true });
+    await quick.getByRole('button', { name: 'Check for changes' }).click();
+    await quick.getByRole('button', { name: 'Resolve…' }).click();
+    await page.getByRole('dialog', { name: 'Missing copy in Claude' }).getByRole('button', { name: 'Forget it' }).click();
+    await expect(quick).not.toContainText('Needs attention');
+    expect(fs.existsSync(copy)).toBe(false);
     expect(errors).toEqual([]);
   } finally {
     await app?.close();

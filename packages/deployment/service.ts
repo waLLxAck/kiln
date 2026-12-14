@@ -656,6 +656,10 @@ export class DeploymentService {
           setAside = this.setAside(destination, target);
         }
       }
+    } else if (this.latest(destination)) {
+      // Deleted outside Kiln after it was installed. Only this explicit Install puts it back (sync holds it for review), and
+      // nothing is there to lose: close the old ownership so the plan creates the folder again.
+      this.setAside(destination, target, true);
     }
     receipt ??= this.batch(() => {
       const plan = this.plan({ itemId: item.id, revision: revision.hash, targetId: target.id });
@@ -674,8 +678,11 @@ export class DeploymentService {
     const target = this.target(data.targetId), item = this.wb.getItem(data.itemId), revision = this.wb.getRevision(item.id);
     const name = this.folderName(item, revision); invariant(name, 'INVALID_SKILL_NAME', 'This skill has no usable folder name.');
     const destination = this.skillDestination(target, name, revision);
-    let method: 'uninstalled' | 'unlinked' | 'set aside' | 'absent' = 'absent';
-    if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+    let method: 'uninstalled' | 'unlinked' | 'set aside' | 'forgotten' | 'absent' = 'absent';
+    // Deleted outside Kiln: removing it closes the ownership, so Kiln stops expecting a copy there.
+    if (!fs.lstatSync(destination, { throwIfNoEntry: false }) && this.owns(this.latest(destination), item.id)) {
+      this.setAside(destination, target, true); method = 'forgotten';
+    } else if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
       if (fs.lstatSync(destination).isSymbolicLink()) { this.removeLink(destination); method = 'unlinked'; this.wb.record('uninstalled', `Removed the link in ${target.name}; the linked folder is untouched`, item.id, revision.hash); }
       else {
         let owned = this.latest(destination); const current = this.currentState(destination);

@@ -145,6 +145,31 @@ test('alone, a Core batch saved while another machine was trusted no longer wait
   assert.equal(alone.rules[id].scope, 'core');
 });
 
+test('alone, a machine installs a Core batch that another machine held before it left the trusted list', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true);
+  const id = a.create('portable');
+  assert.deepEqual((await a.approved(id, 'core')).pending, [id]);
+  await b.join();
+  await b.choose([], true);
+  await b.refresh();
+  assert.equal(b.row(id).local, null);
+  // A leaves B's trusted list without releasing its batch, so no Sync all machines button remains for it.
+  const state = b.m.service.state.bind(b.m.service);
+  let reading = false;
+  b.m.service.state = () => {
+    if (reading) return state();
+    reading = true;
+    try {
+      const now = state();
+      return now.status === 'connected' ? { ...now, machines: now.machines.filter(m => m.id === b.id()) } : now;
+    } finally { reading = false; }
+  };
+  const alone = await b.refresh();
+  assert.deepEqual(alone.pending, []);
+  await until(cloud, () => fs.existsSync(b.copy('portable')), 'the remaining machine to install the held Core skill', 8000);
+});
+
 test('Core waits for dispatch. A peer reconnects, receives exactly once, updates in either direction, and keeps GitHub holds', async t => {
   const { a, b, cloud } = await pair(t);
   await a.choose([], true);
