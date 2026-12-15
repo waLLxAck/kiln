@@ -157,10 +157,13 @@ test('a differing external copy can be kept; approval refuses when the folder ch
     assert.equal(copy(f, item.id, f.claudeCopy)?.matches, false);
     const kept = f.deployment.keepCopy({ itemId: item.id, targetId: f.claude.id, expect: f.wb.getItem(item.id).revision });
     assert.equal(kept.summary, 'Kept changes from the Claude copy');
-    assert.deepEqual(kept.ignored, ['.DS_Store']); assert.equal(kept.exact, false, 'ignored files keep the folder from matching');
+    // Finder's folder settings are no part of the copy: not kept, and no reason for the folder not to match.
+    assert.deepEqual(kept.ignored, []); assert.equal(kept.exact, true);
+    // Changed after keeping: approving refuses and approves nothing.
+    fs.appendFileSync(path.join(f.claudeCopy, 'SKILL.md'), 'Changed after keeping.\n');
     assert.throws(() => f.deployment.approveKept({ itemId: item.id, targetId: f.claude.id, expect: kept.revision }), hasCode('TARGET_CHANGED'));
     assert.equal(f.wb.approvals().some(a => a.revision === kept.revision), false, 'nothing approved when the folder does not match');
-    fs.rmSync(path.join(f.claudeCopy, '.DS_Store'));
+    fs.writeFileSync(path.join(f.claudeCopy, 'SKILL.md'), skill('Written by hand.'));
     const adopted = f.deployment.approveKept({ itemId: item.id, targetId: f.claude.id, expect: kept.revision });
     assert.equal(adopted.method, 'adopted');
     assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'installed');
@@ -264,6 +267,76 @@ test('a copy Kiln wrote that already holds an approved version is recorded as it
     // An edit that matches no approved version stays an edit.
     fs.appendFileSync(path.join(f.agents, 'SKILL.md'), 'Local note.\n');
     assert.equal(copy(f, item.id, f.agents)?.state, 'drifted');
+  } finally { f.close(); }
+});
+
+test('Python bytecode caches and Finder settings in a copy are no edit, while a repository or dependencies in it still are', () => {
+  const f = fixture();
+  try {
+    const py = Buffer.from('print("measured")\n').toString('base64');
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.'), files: { 'scripts/measure.py': py } });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    // Running the skill's script leaves a bytecode cache, sometimes empty (as on the Windows machine that reported this), and
+    // Finder leaves its folder settings.
+    fs.mkdirSync(path.join(f.agents, 'scripts', '__pycache__'));
+    assert.equal(copy(f, item.id, f.agents)?.state, 'installed', 'an empty bytecode cache folder is no edit');
+    fs.writeFileSync(path.join(f.agents, 'scripts', '__pycache__', 'measure.cpython-313.pyc'), 'bytecode');
+    fs.writeFileSync(path.join(f.agents, '.DS_Store'), 'finder');
+    const installed = copy(f, item.id, f.agents)!;
+    assert.equal(installed.state, 'installed');
+    assert.equal(installed.matches, true);
+    const compared = f.deployment.compare({ itemId: item.id, targetId: f.codex.id });
+    assert.deepEqual(compared.files.map(file => `${file.path} ${file.status}`), ['SKILL.md same', 'scripts/measure.py same']);
+    // An identical copy Kiln didn't write, caches and all, is found and taken over rather than called different.
+    fs.cpSync(f.agents, f.claudeCopy, { recursive: true });
+    assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'external');
+    assert.equal(copy(f, item.id, f.claudeCopy)?.matches, true);
+    assert.equal(f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, confirm: true }).method, 'adopted');
+    // Kept as it is, nothing was left out that the folder holds as part of the skill.
+    fs.appendFileSync(path.join(f.agents, 'SKILL.md'), 'Local note.\n');
+    const kept = f.deployment.keepCopy({ itemId: item.id, targetId: f.codex.id, expect: f.wb.getItem(item.id).revision });
+    assert.deepEqual(kept.ignored, []); assert.equal(kept.exact, true);
+    // Removal still takes the whole folder, caches included.
+    f.deployment.removeSkill({ itemId: item.id, targetId: f.claude.id, confirm: true });
+    assert.equal(fs.existsSync(f.claudeCopy), false);
+    // A repository or installed dependencies are not disposable: the copy still differs, so nothing deletes them unasked.
+    f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, confirm: true });
+    fs.mkdirSync(path.join(f.claudeCopy, '.git'));
+    assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'drifted');
+  } finally { f.close(); }
+});
+
+test('a link to a different folder says where it points and can be kept; installing the draft replaces only the link', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.') });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    // Claude's folder links into another client's own skills folder, which holds a patched version (as on the reporting machine).
+    const elsewhere = path.join(f.home, '.codex', 'skills', 'careful-review');
+    fs.mkdirSync(path.join(elsewhere, 'patches'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'SKILL.md'), skill('Patched.'));
+    fs.writeFileSync(path.join(elsewhere, 'patches', 'README.md'), 'Local patches.\n');
+    fs.mkdirSync(path.dirname(f.claudeCopy), { recursive: true });
+    fs.symlinkSync(elsewhere, f.claudeCopy, 'junction');
+    const linked = copy(f, item.id, f.claudeCopy)!;
+    assert.deepEqual([linked.linked, linked.matches], [true, false]);
+    const compared = f.deployment.compare({ itemId: item.id, targetId: f.claude.id });
+    assert.equal(compared.linkedTo, fs.realpathSync(elsewhere));
+    assert.deepEqual(compared.files.map(file => `${file.path} ${file.status}`), ['SKILL.md changed', 'patches/README.md only_installed']);
+    assert.equal(f.deployment.compare({ itemId: item.id, targetId: f.codex.id }).linkedTo, null);
+    // Keeping reads the folder the link points to. The link can't be recorded as installed as it is, so the result is not exact.
+    const kept = f.deployment.keepCopy({ itemId: item.id, targetId: f.claude.id, expect: f.wb.getItem(item.id).revision });
+    assert.deepEqual([kept.linked, kept.exact], [true, false]);
+    const draft = f.wb.getRevision(item.id, kept.revision);
+    assert.equal(draft.content, skill('Patched.'));
+    assert.deepEqual(Object.keys(draft.files), ['patches/README.md']);
+    // Installing the kept draft replaces the link with a real copy of the same files; the folder it pointed to stays as it was.
+    approve(f.wb, item.id);
+    f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true });
+    assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(f.claudeCopy, 'patches', 'README.md'), 'utf8'), 'Local patches.\n');
+    assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'installed');
+    assert.equal(fs.readFileSync(path.join(elsewhere, 'SKILL.md'), 'utf8'), skill('Patched.'));
   } finally { f.close(); }
 });
 

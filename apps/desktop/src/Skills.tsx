@@ -74,8 +74,11 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   // Kiln installed it here, then the folder was moved or deleted outside Kiln. Cloud sync lists it until someone decides.
   const { rows } = useCloudOverview();
   const missing = state === 'off' && Boolean(rows.get(item.id)?.missing.some(m => m.targetId === target.id));
-  // A "differs" or "drifted" verdict opens with the file comparison visible, so the decision is made on evidence rather than a label.
-  const [comparing, setComparing] = useState(state === 'differs' || state === 'drifted');
+  // A link to a folder holding another version (another client's own skills folder, say): replacing it changes what the client runs.
+  const linkDiffers = state === 'linked' && !installation?.matches;
+  // A "differs" or "drifted" verdict, or such a link, opens with the file comparison visible, so the decision is made on evidence
+  // rather than a label.
+  const [comparing, setComparing] = useState(state === 'differs' || state === 'drifted' || linkDiffers);
   // A skill's folder name comes from SKILL.md, which can differ from the library title. Show its exact parent until installed.
   const destination = installation?.destination ?? (item.kind === 'agent' ? `${target.root}/${agentFolder(target.provider, target.scope)}/${item.agent?.filename}`
     : target.skillFolder === 'custom' ? target.root : `${target.root}/${targetSkillsFolder(target)}`);
@@ -90,7 +93,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const remove = (force = false) => run(() => api('skills.remove', { itemId: item.id, targetId: target.id, force, confirm: true }), `${item.title} removed from ${label} ({method}). The item stays in your library.`);
   const reveal = () => void api('desktop.revealPath', { path: destination }).catch(e => setError(String(e)));
   const update = () => run(async () => ({ destination, method: updateMessage(item.title, await api<UpdateResult>('skills.update', { itemId: item.id, targetId: target.id })) }), '{method}');
-  const keeping = state === 'differs' || state === 'drifted';
+  const keeping = state === 'differs' || state === 'drifted' || linkDiffers;
   const [kept, setKept] = useState<KeepResult | null>(null);
   const approval = useSkillApproval(!kept && !approved && state !== 'on' && state !== 'outdated' ? item : undefined, busy);
   if (kept) return <KeptDialog item={item} targetId={target.id} result={kept} installations={installations} onDone={onDone} />;
@@ -100,7 +103,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     {state === 'off' && <>{missing ? <p>Kiln installed this skill here, then the folder was moved or deleted outside Kiln. Install it again to put the approved version back, or forget it if you removed it on purpose: Kiln stops expecting a copy here.</p>
       : <p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln creates a folder here using the name in SKILL.md and copies the skill into it.'} Clients that read this location can use it in new sessions.</p>}{!approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}</>}
     {state === 'on' && <p>The installed copy is deleted. Your library keeps the item, its history and approvals, and you can install it again later.</p>}
-    {state === 'linked' && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer. Removing deletes only the link; the folder it points to is untouched. Replacing it turns it into a real copy managed by Kiln.</p>}
+    {state === 'linked' && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer{linkDiffers ? ', and that folder holds a different version: the comparison below shows which files differ and which side is newer' : ''}. Removing deletes only the link; the folder it points to is untouched. Replacing it puts the approved version here as a real copy managed by Kiln{linkDiffers ? ', so this client stops using the linked version' : ''}.</p>}
     {state === 'found' && <p>These files are byte-for-byte the same as the approved version, but Kiln did not put them there. Letting Kiln manage the folder records ownership without rewriting anything, so future updates and removal work from here.</p>}
     {state === 'outdated' && <p>Kiln installed this copy and it has not been changed since, but a newer version is approved. Updating writes the approved version over it; the install receipt keeps the previous files, so it can be rolled back.</p>}
     {state === 'differs' && <p>The installed copy differs from the approved version in Kiln. Replacing sets the current folder aside (kept under Kiln’s private data, not deleted) and installs the approved version.{keeping ? '' : ' Open the folder first if you want to bring those changes into Kiln.'}</p>}

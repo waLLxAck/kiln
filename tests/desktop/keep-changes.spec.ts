@@ -113,3 +113,57 @@ test('keep a copy edited outside Kiln from the Installs rail, Compare and Machin
     expect(errors).toEqual([]);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a link to a folder holding another version says where it points and which side is newer, and keeps that version in place of the link', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-keep-link-'));
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const claude = path.join(home, '.claude', 'skills', 'careful-review'), agents = path.join(home, '.agents', 'skills', 'careful-review');
+  const elsewhere = path.join(home, '.codex', 'skills', 'careful-review');
+  const app = await electron.launch({ args: ['.'], env: desktopEnv(root) });
+  const page = await app.firstWindow(); const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await expect(page.getByRole('button', { name: 'Refresh library', exact: true })).toBeVisible();
+    await page.evaluate(async ({ home, content }) => {
+      const call = window.kiln.call;
+      const agents = await call<any>('targets.enroll', { name: 'codex', provider: 'codex', root: home, scope: 'personal' });
+      await call<any>('targets.enroll', { name: 'claude', provider: 'claude', root: home, scope: 'personal' });
+      const item = await call<any>('items.create', { title: 'Careful review', kind: 'skill', content });
+      await call('approvals.approve', { id: item.id, revision: item.revision, reviewer: 'tester', scope: 'test', note: 'ok', waivedChecks: 'test' });
+      await call('skills.install', { itemId: item.id, targetId: agents.id, confirm: true });
+    }, { home, content: skill('Version one.') });
+    // Claude's folder links into Codex's own skills folder, which holds a version patched there later (as on the machine that
+    // reported it): replacing the link would change what Claude runs, so Kiln shows the evidence instead of only "a link".
+    fs.mkdirSync(path.join(elsewhere, 'patches'), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'SKILL.md'), skill('Patched in the Codex folder.'));
+    fs.writeFileSync(path.join(elsewhere, 'patches', 'README.md'), 'Local patches.\n');
+    fs.mkdirSync(path.dirname(claude), { recursive: true }); fs.symlinkSync(elsewhere, claude, 'junction');
+    await page.getByRole('button', { name: 'Refresh library', exact: true }).click();
+    await page.locator('.item-card').filter({ hasText: 'Careful review' }).click();
+    const claudeCopy = page.getByRole('region', { name: 'Installs', exact: true }).getByRole('group', { name: 'Installed for' }).getByRole('button', { name: /^Claude/ });
+    await expect(claudeCopy).toContainText('linked');
+    await claudeCopy.click();
+    const dialog = page.getByRole('dialog', { name: 'Linked copy in Claude' });
+    await expect(dialog).toContainText('that folder holds a different version');
+    await expect(dialog).toContainText(`A link to ${fs.realpathSync(elsewhere)}`);
+    await expect(dialog.getByText('2 of 2 files differ.')).toBeVisible();
+    await expect(dialog.locator('.compare-age')).toContainText('The installed copy changed more recently.');
+    await page.screenshot({ path: 'test-results/keep-link.png' });
+    await dialog.getByRole('button', { name: 'Keep these changes' }).click();
+    const kept = page.getByRole('dialog');
+    await expect(kept.getByRole('heading', { name: 'Changes kept as a draft' })).toBeVisible();
+    await expect(kept).toContainText('in place of the link');
+    await page.screenshot({ path: 'test-results/keep-link-kept.png' });
+    await kept.getByRole('button', { name: 'Approve & update installs' }).click();
+    const toast = page.locator('.toast');
+    await expect(toast).toContainText('installed it in Claude as a real copy, in place of the link');
+    await expect(toast).toContainText('Updated Agents');
+    // Claude now has a real copy of the same files; the folder the link pointed to is untouched; Agents has the kept version too.
+    expect(fs.lstatSync(claude).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(path.join(claude, 'patches', 'README.md'), 'utf8')).toBe('Local patches.\n');
+    expect(fs.readFileSync(path.join(elsewhere, 'SKILL.md'), 'utf8')).toBe(skill('Patched in the Codex folder.'));
+    expect(fs.readFileSync(path.join(agents, 'SKILL.md'), 'utf8')).toBe(skill('Patched in the Codex folder.'));
+    await expect(claudeCopy).toContainText('Installed');
+    expect(errors).toEqual([]);
+  } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});

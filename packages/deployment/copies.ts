@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
-import { IGNORED_SKILL_ENTRIES } from '../domain/skills-import';
+import { DISPOSABLE_ENTRIES, IGNORED_SKILL_ENTRIES } from '../domain/skills-import';
 import { safeRelativePath } from '../domain/relative-path';
 import { atomicWrite, digest } from '../storage/files';
 
@@ -53,9 +53,10 @@ type Stored = { schemaVersion: 1; entries: Record<string, { fingerprint: string;
  * its files' names, sizes and modification times. A refresh then lists and stats a copy, and reads and hashes it only when
  * something changed. Persisted machine-private (`<local>/cache/copy-states.json`) so a restart reads nothing new either.
  *
- * A linked copy (symlink or junction) is never followed into a large tree: anything a skill import leaves out (`.git`,
- * `node_modules`, ...), more than 5,000 files, nesting deeper than 16 or over the 25 MB bundle cap means the copy cannot equal
+ * A linked copy (symlink or junction) is never followed into a large tree: a repository or dependencies (`.git`,
+ * `node_modules`), more than 5,000 files, nesting deeper than 16 or over the 25 MB bundle cap means the copy cannot equal
  * what Kiln writes, so it hashes as null ("differs") at once. Real folders follow the same rules: Kiln never writes those entries.
+ * Disposable entries (`__pycache__`, `.DS_Store`: DISPOSABLE_ENTRIES) are left out instead, as `readDestination` leaves them out.
  */
 export class CopyStates {
   private entries = new Map<string, { fingerprint: string; hash: string }>();
@@ -81,6 +82,7 @@ export class CopyStates {
       if (depth > MAX_DEPTH) return false;
       let entries: fs.Dirent[]; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
       for (const entry of entries) {
+        if (DISPOSABLE_ENTRIES.includes(entry.name)) continue;
         if (IGNORED_SKILL_ENTRIES.includes(entry.name) || entry.isSymbolicLink()) return false;
         const name = relative ? `${relative}/${entry.name}` : entry.name;
         if (!safeRelativePath(name)) return false;

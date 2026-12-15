@@ -11,10 +11,10 @@ import { updateMessage, type UpdateResult } from './InstallUpdates';
  * item, and approving that draft adopts the folder as the installed copy without rewriting it. Offered in the Compare
  * dialog, the location dialog, the item page's Installs rail and the Machines cell popover for this machine.
  */
-export type KeepResult = { itemId: string; revision: string; destination: string; label: string; summary: string; exact: boolean; ignored: string[] };
+export type KeepResult = { itemId: string; revision: string; destination: string; label: string; summary: string; exact: boolean; /** Kept from the folder a link points to. */ linked?: boolean; ignored: string[] };
 
-/** Copies whose contents can be kept: edited after Kiln installed them, or external and different. */
-export const canKeep = (copy?: Installation) => Boolean(copy && copy.targetId && !copy.linked && (copy.state === 'drifted' || (copy.state === 'external' && !copy.matches)));
+/** Copies whose contents can be kept: edited after Kiln installed them, external and different, or a link to a different version. */
+export const canKeep = (copy?: Installation) => Boolean(copy && copy.targetId && (copy.linked ? !copy.matches : copy.state === 'drifted' || (copy.state === 'external' && !copy.matches)));
 export const keepExplanation = 'Keep these changes saves this folder as a new draft of the same item, so nothing edited here is lost. The folder is left as it is; you can then approve the draft and install it everywhere.';
 
 const conflicted = (error: unknown) => String(error instanceof Error ? error.message : error).startsWith('REVISION_CONFLICT');
@@ -47,23 +47,30 @@ export function KeptDialog({ item, targetId, result, installations, onDone }: { 
   const others = installations ? installations.filter(c => c.itemId === item.id && c.targetId !== targetId && c.state === 'installed').length : 1;
   const label = others ? 'Approve & update installs' : 'Approve & install';
   const later = `${item.title}: kept the ${result.label} copy as a new draft (${shortHash(result.revision)}). Approve it when you are ready.`;
-  const approval = useSkillApproval(result.exact ? { id: item.id, kind: item.kind, revision: result.revision } : undefined, busy);
+  // A link can't be recorded as installed as it is: approving installs the draft in its place, a real copy of the same files.
+  const offered = result.exact || Boolean(result.linked);
+  const approval = useSkillApproval(offered ? { id: item.id, kind: item.kind, revision: result.revision } : undefined, busy);
   const approve = async () => {
     setBusy(true); setError('');
     try {
-      const { note } = await approval.approve(() => api('deploy.approveKept', { itemId: item.id, targetId, expect: result.revision }));
-      const lead = `${item.title}: approved revision ${shortHash(result.revision)}; the ${result.label} copy is now the installed version, left exactly as it was.`;
+      const { note } = await approval.approve(() => result.linked
+        ? api('skills.install', { itemId: item.id, targetId, expectRevision: result.revision, confirm: true })
+        : api('deploy.approveKept', { itemId: item.id, targetId, expect: result.revision }));
+      const lead = result.linked
+        ? `${item.title}: approved revision ${shortHash(result.revision)} and installed it in ${result.label} as a real copy, in place of the link. The folder the link pointed to was left as it was.`
+        : `${item.title}: approved revision ${shortHash(result.revision)}; the ${result.label} copy is now the installed version, left exactly as it was.`;
       onDone(`${lead} ${updateMessage('', await api<UpdateResult>('skills.update', { itemId: item.id }), true)}${note}`);
     } catch (e) { setError(plain(e)); setBusy(false); }
   };
   return <Modal title="Changes kept as a draft" subtitle={item.title} onClose={() => onDone(later)}>
     <code className="path-text">{result.destination}</code>
     <p>The {result.label} copy is now a new draft revision of “{item.title}”, noted as <b>{result.summary}</b>. The folder was not changed.</p>
-    {result.ignored.length > 0 && <p className="notice warning">Not kept, as when importing: {result.ignored.join(', ')}.{!result.exact && ' Because the folder holds files Kiln does not keep, it will still read as edited; reinstalling later replaces it.'}</p>}
+    {result.ignored.length > 0 && <p className="notice warning">Not kept, as when importing: {result.ignored.join(', ')}.{!result.exact && !result.linked && ' Because the folder holds files Kiln does not keep, it will still read as edited; reinstalling later replaces it.'}</p>}
     {result.exact && <p>{label} approves this draft and records this folder as installed without rewriting it{others ? ', then updates the other copies Kiln installed. Copies edited outside Kiln are left alone.' : '.'}</p>}
+    {result.linked && <p>{label} approves this draft and installs it in the {result.label} folder as a real copy managed by Kiln, in place of the link, so this client keeps using these files. The folder the link pointed to stays as it is{others ? '. The other copies Kiln installed are updated too; copies edited outside Kiln are left alone.' : '.'}</p>}
     {approval.fields}
     <InlineError error={error} />
-    <div className="modal-actions"><button className="button" onClick={() => onDone(later)}>Not now</button>{result.exact && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void approve()}>{label}</button>}</div>
+    <div className="modal-actions"><button className="button" onClick={() => onDone(later)}>Not now</button>{offered && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void approve()}>{label}</button>}</div>
   </Modal>;
 }
 
