@@ -111,8 +111,8 @@ export class DeploymentService {
   private batchApprovals?: Approval[];
   /** Installed copies' state hashes, re-read only when a copy's files change (copies.ts). */
   private readonly states: CopyStates;
-  /** `legacyCopyHash` per revision hash: revisions never change, so each is read once. */
-  private readonly legacyCopies = new Map<string, string | null>();
+  /** For `wrote`, per revision hash: a revision with a disposable attachment's rendered and copy hashes, or null. Revisions never change. */
+  private readonly legacyCopies = new Map<string, { rendered: string; copy: string } | null>();
   constructor(private wb: Workbench) { this.states = new CopyStates(wb.local); }
   private get facts(): RevisionFactsCache { return factsCache(this.wb); }
   private receiptState() {
@@ -186,7 +186,7 @@ export class DeploymentService {
       let blocked: string | null = null;
       if (tooLargeToInstall(rendered.files)) blocked = TOO_LARGE_TO_INSTALL;
       else if (current && !this.owns(owner, data.itemId)) blocked = 'TARGET_UNMANAGED: This destination is not owned by this item. Existing files will not be replaced.';
-      else if (owner && owner.hash !== expectedState) blocked = 'TARGET_DRIFTED: Destination changed outside Kiln. Restore or inspect it before applying.';
+      else if (owner && this.wrote(owner, expectedState) !== expectedState) blocked = 'TARGET_DRIFTED: Destination changed outside Kiln. Restore or inspect it before applying.';
       const plan: Plan = { id: randomUUID(), ...data, ...rendered, expectedState, operation: current ? 'replace' : 'create', createdAt: now(), expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(), blocked };
       writeJson(path.join(this.wb.local, 'plans', `${plan.id}.json`), plan); return plan;
     });
@@ -203,7 +203,7 @@ export class DeploymentService {
       invariant(rendered.destination === plan.destination && digest(rendered.files) === plan.proposedHash && digest(plan.files) === plan.proposedHash, 'PLAN_TAMPERED', 'Plan no longer matches its approved bundle.');
       const previousFiles = readDestination(plan.destination), current = stateHash(previousFiles), owner = this.latest(plan.destination);
       invariant(current === data.expectState && current === plan.expectedState, 'TARGET_DRIFTED', 'Destination changed after preview. No files were written.');
-      invariant(current === null || (this.owns(owner, plan.itemId) && owner.hash === current), 'TARGET_UNMANAGED', 'Destination ownership changed.');
+      invariant(current === null || (this.owns(owner, plan.itemId) && this.wrote(owner, current) === current), 'TARGET_UNMANAGED', 'Destination ownership changed.');
       options.check?.({ plan, target, current, owner });
       const receipt: Receipt = { id: randomUUID(), planId: plan.id, itemId: plan.itemId, revision: plan.revision, targetId: plan.targetId, destination: plan.destination, hash: plan.proposedHash, previousHash: current, previousFiles, previousRevision: owner?.itemId === plan.itemId ? owner.revision : null, status: 'applied', createdAt: now(), newSessionRequired: true };
       this.switchBundle(target, receipt, rendered.files, current);
@@ -276,7 +276,8 @@ export class DeploymentService {
     return withLock(this.wb.canonical, () => {
       const receipt = this.receipts().find(r => r.id === data.receiptId); invariant(receipt && receipt.status === 'applied', 'RECEIPT_NOT_FOUND', 'Choose an active successful receipt.');
       const latest = this.latest(receipt.destination); invariant(latest?.id === receipt.id, 'STALE_RECEIPT', 'Only the latest deployment can be rolled back.');
-      invariant(stateHash(readDestination(receipt.destination)) === receipt.hash && data.expectState === receipt.hash, 'TARGET_DRIFTED', 'Installed files changed. Rollback will not overwrite those changes.');
+      const state = stateHash(readDestination(receipt.destination)), wrote = this.wrote(receipt, state);
+      invariant(state === wrote && [receipt.hash, wrote].includes(data.expectState), 'TARGET_DRIFTED', 'Installed files changed. Rollback will not overwrite those changes.');
       const target = this.target(receipt.targetId);
       if (receipt.previousFiles) {
         invariant(receipt.previousRevision, 'APPROVAL_REQUIRED', 'Previous approved revision is missing.');
@@ -284,7 +285,7 @@ export class DeploymentService {
         invariant(rendered.destination === receipt.destination && rendered.proposedHash === receipt.previousHash && digest(receipt.previousFiles) === receipt.previousHash, 'BUNDLE_TAMPERED', 'Rollback bundle no longer matches an approved revision.');
       }
       const reversal: Receipt = { ...receipt, id: randomUUID(), planId: `rollback-${receipt.id}`, revision: receipt.previousRevision ?? receipt.revision, hash: receipt.previousHash ?? digest({}), previousFiles: null, previousHash: null, previousRevision: null, status: receipt.previousFiles ? 'applied' : 'rolled_back', createdAt: now() };
-      this.switchBundle(target, reversal, receipt.previousFiles, receipt.hash);
+      this.switchBundle(target, reversal, receipt.previousFiles, wrote);
       this.writeReceipt({ ...receipt, status: 'rolled_back' });
       this.wb.record('rolled_back', `Reversed deployment to ${target.name}`, receipt.itemId, reversal.revision); return reversal;
     });
@@ -297,9 +298,10 @@ export class DeploymentService {
       const target = this.target(receipt.targetId);
       check?.(receipt, target);
       const previousFiles = readDestination(receipt.destination);
-      invariant(data.expectState === receipt.hash && stateHash(previousFiles) === receipt.hash, 'TARGET_DRIFTED', 'Installed files changed outside Kiln. Uninstall will not delete those changes.');
-      const removal: Receipt = { ...receipt, id: randomUUID(), planId: `uninstall-${receipt.id}`, status: 'uninstalled', previousHash: receipt.hash, previousFiles, previousRevision: receipt.revision, createdAt: now() };
-      this.switchBundle(target, removal, null, receipt.hash);
+      const state = stateHash(previousFiles), wrote = this.wrote(receipt, state);
+      invariant([receipt.hash, wrote].includes(data.expectState) && state === wrote, 'TARGET_DRIFTED', 'Installed files changed outside Kiln. Uninstall will not delete those changes.');
+      const removal: Receipt = { ...receipt, id: randomUUID(), planId: `uninstall-${receipt.id}`, status: 'uninstalled', previousHash: wrote, previousFiles, previousRevision: receipt.revision, createdAt: now() };
+      this.switchBundle(target, removal, null, wrote);
       this.wb.record('uninstalled', 'Uninstalled matching Kiln-owned skill; library and revision history retained', receipt.itemId, receipt.revision);
       return removal;
     });
@@ -460,7 +462,7 @@ export class DeploymentService {
       locations.add(copy.location);
       const state = copy.state === 'drifted' ? 'changed' : copy.state === 'external' ? 'external' : copy.outdated ? 'outdated' : 'installed';
       const receipt = copy.receiptId && receipts.get(copy.receiptId);
-      const revision = receipt && !copy.linked && copy.state === 'installed' && receipt.hash === digest &&
+      const revision = receipt && !copy.linked && copy.state === 'installed' && this.wrote(receipt, digest) === digest &&
         approvals.some(a => a.itemId === copy.itemId && a.revision === receipt.revision && !a.revokedAt) ? receipt.revision : null;
       copies.push({ item: copy.itemId, name, title: entry.title, location: copy.location, state, digest, approved: entry.approved,
         ...(revision ? { revision } : {}) });
@@ -488,8 +490,8 @@ export class DeploymentService {
         let owned = last?.status === 'applied' && this.owns(last, item.id) ? last : undefined;
         // A link is hashed where it points, but never walked into a checkout's dependencies (see CopyStates).
         const current = this.states.hash(destination, linked); hashed.add(destination);
-        if (owned && !linked && current !== null && current !== owned.hash) owned = this.settle(item, target, destination, owned, current, approvals) ?? owned;
-        const state: Installation['state'] = owned ? (current === owned.hash ? 'installed' : 'drifted') : 'external';
+        if (owned && !linked && current !== null && current !== this.wrote(owned, current)) owned = this.settle(item, target, destination, owned, current, approvals) ?? owned;
+        const state: Installation['state'] = owned ? (current === this.wrote(owned, current) ? 'installed' : 'drifted') : 'external';
         const outdated = owned && state === 'installed' && this.behindFacts(item, target, destination, owned, approved === undefined ? approved = this.approvedFacts(item, approvals) : approved);
         result.push({ itemId: item.id, targetId: target.id, provider: target.provider, location: revision.kind === 'skill' ? location : undefined, scope: target.scope, destination, state, linked, matches: current !== null && current === revision.rendered, receiptId: owned?.id ?? null, ...(outdated ? { outdated: true as const } : {}) });
       }
@@ -535,7 +537,7 @@ export class DeploymentService {
       if (path.dirname(path.resolve(receipt.destination)) !== root) continue;
       const stat = fs.lstatSync(receipt.destination, { throwIfNoEntry: false }); if (!stat) continue;
       const current = this.currentState(receipt.destination);
-      copies.push({ itemId: item.id, targetId: target.id, provider: target.provider, location: item.kind === 'skill' ? skillLocation(target) : undefined, scope: target.scope, destination: receipt.destination, state: current === receipt.hash ? 'installed' : 'drifted', linked: stat.isSymbolicLink(), matches: current === this.renderedHash(this.wb.getRevision(item.id)), receiptId: receipt.id });
+      copies.push({ itemId: item.id, targetId: target.id, provider: target.provider, location: item.kind === 'skill' ? skillLocation(target) : undefined, scope: target.scope, destination: receipt.destination, state: current === this.wrote(receipt, current) ? 'installed' : 'drifted', linked: stat.isSymbolicLink(), matches: current === this.renderedHash(this.wb.getRevision(item.id)), receiptId: receipt.id });
     }
     return copies;
   }
@@ -661,13 +663,11 @@ export class DeploymentService {
    * another machine, or without Keep these changes), or written back by another tool. There is nothing to decide, so it is recorded
    * as that revision, as Update would, and reads as installed (or outdated, for an older approval) instead of edited. Nothing on
    * disk changes. Skipped at once, without waiting, while another process holds the library lock; the next read records it.
-   * The same records an unchanged copy of a revision whose receipt counted an attachment a copy is read without (`legacyCopyHash`).
    */
   private settle(item: Item, target: Target, destination: string, owned: Receipt, current: string, approvals: Approval[]): Receipt | undefined {
     const revisions = [...new Set(approvals.filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(a => a.revision))];
-    const revision = revisions.find(hash => { try { return this.facts.get(item, hash).rendered === current; } catch { return false; } })
-      ?? (owned.itemId === item.id && revisions.includes(owned.revision) && this.legacyCopyHash(item, owned.revision) === current ? owned.revision : undefined);
+    const revision = revisions.find(hash => { try { return this.facts.get(item, hash).rendered === current; } catch { return false; } });
     if (!revision) return undefined;
     try {
       return underLock(this.wb.canonical, () => {
@@ -680,19 +680,24 @@ export class DeploymentService {
     } catch { return undefined; }
   }
   /**
-   * For a revision with an attachment named __pycache__ or .DS_Store, which only Kiln before 0.27.4 approved and installed: the state
-   * hash of its installed copy, which is read without those (DISPOSABLE_ENTRIES), while its receipt counted them. Null for any other.
+   * The state hash the copy a receipt wrote reads with now: the receipt's own, except for a revision approved before 0.27.4 with an
+   * attachment named __pycache__ or .DS_Store. Its receipt counted that attachment, and a copy is now read without it
+   * (DISPOSABLE_ENTRIES), so its copy reads with the hash of its other files. The revision is read only for a copy that differs from
+   * its receipt, once per revision, so other copies cost nothing.
    */
-  private legacyCopyHash(item: Item, hash: string) {
-    if (!this.legacyCopies.has(hash)) {
-      let copy: string | null = null;
+  private wrote(receipt: Receipt, current: string | null) {
+    if (current === null || current === receipt.hash) return receipt.hash;
+    if (!this.legacyCopies.has(receipt.revision)) {
+      let legacy: { rendered: string; copy: string } | null = null;
       try {
-        const revision = this.wb.getRevision(item.id, hash), disposable = (name: string) => name.split('/').some(part => DISPOSABLE_ENTRIES.includes(part));
-        if (revision.kind === 'skill' && Object.keys(revision.files).some(disposable)) copy = this.renderedHash({ ...revision, files: Object.fromEntries(Object.entries(revision.files).filter(([name]) => !disposable(name))) });
+        const revision = this.wb.getRevision(receipt.itemId, receipt.revision), disposable = (name: string) => name.split('/').some(part => DISPOSABLE_ENTRIES.includes(part));
+        if (revision.kind === 'skill' && Object.keys(revision.files).some(disposable))
+          legacy = { rendered: this.renderedHash(revision), copy: this.renderedHash({ ...revision, files: Object.fromEntries(Object.entries(revision.files).filter(([name]) => !disposable(name))) }) };
       } catch { /* An unreadable revision has no copy to match. */ }
-      this.legacyCopies.set(hash, copy);
+      this.legacyCopies.set(receipt.revision, legacy);
     }
-    return this.legacyCopies.get(hash);
+    const legacy = this.legacyCopies.get(receipt.revision);
+    return legacy?.rendered === receipt.hash ? legacy.copy : receipt.hash;
   }
   /** Records Kiln ownership of a folder whose bytes already equal the revision, so it can later be updated or removed like any install. */
   private adopt(target: Target, item: Item, revision: Revision, destination: string) {
@@ -731,7 +736,7 @@ export class DeploymentService {
         const mine = this.owns(owned, item.id);
         if (owned?.itemId === item.id && current === wanted) { receipt = owned; method = 'unchanged'; }
         else if (current === wanted) { receipt = this.adopt(target, item, revision, destination); method = 'adopted'; }
-        else if (mine && current === owned.hash) method = 'updated';
+        else if (mine && current === this.wrote(owned, current)) method = 'updated';
         else {
           invariant(data.replace, mine ? 'TARGET_DRIFTED' : 'TARGET_UNMANAGED', mine ? 'The installed copy was edited outside Kiln. Choose Replace to set those edits aside and reinstall.' : `A different “${name}” folder already exists there. Import it into the library first, or choose Replace to set it aside and install the library version.`);
           setAside = this.setAside(destination, target);
@@ -776,7 +781,7 @@ export class DeploymentService {
       else {
         let owned = this.latest(destination); const current = this.currentState(destination);
         if (!this.owns(owned, item.id) && current === this.renderedHash(revision)) owned = this.adopt(target, item, revision, destination);
-        if (this.owns(owned, item.id) && owned.hash === current) { this.uninstall({ receiptId: owned.id, expectState: owned.hash, confirm: true }); method = 'uninstalled'; }
+        if (this.owns(owned, item.id) && this.wrote(owned, current) === current) { this.uninstall({ receiptId: owned.id, expectState: owned.hash, confirm: true }); method = 'uninstalled'; }
         else { invariant(data.force, owned ? 'TARGET_DRIFTED' : 'TARGET_UNMANAGED', `The “${name}” folder there differs from your library. Import it first to keep those changes, or choose Remove anyway to set the folder aside.`); this.setAside(destination, target); method = 'set aside'; this.wb.record('uninstalled', `Set aside an external “${name}” folder from ${target.name}`, item.id, revision.hash); }
       }
     }
@@ -894,7 +899,7 @@ export class DeploymentService {
     const { list, latest } = this.receiptState();
     return [...new Set(list.map(r => r.destination))].flatMap(destination => {
       const last = latest.get(destination), receipt = last?.status === 'applied' ? last : undefined; if (!receipt) return [];
-      try { const actualHash = stateHash(readDestination(destination)); return [{ ...receipt, actualHash, drifted: actualHash !== receipt.hash, checkedAt: now() }]; }
+      try { const actualHash = stateHash(readDestination(destination)); return [{ ...receipt, actualHash, drifted: actualHash !== this.wrote(receipt, actualHash), checkedAt: now() }]; }
       catch (error) { return [{ ...receipt, actualHash: null, drifted: true, checkedAt: now(), error: error instanceof Error ? error.message : String(error) }]; }
     });
   }
@@ -1061,7 +1066,7 @@ export class DeploymentService {
     invariant(current !== null && current === this.renderedHash(revision), 'TARGET_CHANGED', 'The folder no longer matches the kept revision, so nothing was approved or installed. Compare it, then keep the changes again.');
     let approved = false;
     if (!this.wb.approvals().some(a => a.itemId === item.id && a.revision === item.revision && a.trust === 'local')) { this.approveHere(item, 'Approved by choosing Approve & install after keeping changes made outside Kiln.'); approved = true; }
-    const owned = this.latest(destination), unchanged = owned?.itemId === item.id && owned.hash === current;
+    const owned = this.latest(destination), unchanged = owned?.itemId === item.id && this.wrote(owned, current) === current;
     const receipt = unchanged ? owned : this.adopt(target, item, revision, destination);
     this.rememberInstall(item, target, true);
     return { itemId: item.id, revision: revision.hash, destination, method: unchanged ? 'unchanged' as const : 'adopted' as const, approved, receipt };
@@ -1081,7 +1086,7 @@ export class DeploymentService {
     if (!stat) return { ...base, state: 'absent', current: null };
     if (stat.isSymbolicLink()) return { ...base, state: 'linked', current: null };
     const current = this.currentState(destination), owned = this.latest(destination), wanted = this.renderedHash(revision);
-    if (this.owns(owned, item.id)) return { ...base, current, state: current !== owned.hash ? 'drifted' : current === wanted ? 'installed' : 'older' };
+    if (this.owns(owned, item.id)) return { ...base, current, state: current !== this.wrote(owned, current) ? 'drifted' : current === wanted ? 'installed' : 'older' };
     return { ...base, current, state: current === wanted ? 'identical' : 'differs' };
   }
 }
