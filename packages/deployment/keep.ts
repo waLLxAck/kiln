@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
 import { invariant } from '../domain/errors';
-import { IGNORED_SKILL_ENTRIES } from '../domain/skills-import';
+import { DISPOSABLE_ENTRIES, IGNORED_SKILL_ENTRIES } from '../domain/skills-import';
 import { bundleFiles, contained, digest, noLinks, safeRelative } from '../storage/files';
 
 export type InstalledCopy = { content: string; files: Record<string, string>; /** Entries left out by the importer's rules, relative to the copy. */ ignored: string[]; /** The state hash of the bytes read (as a deployment hashes a folder), so exactness needs no second read. */ hash: string };
@@ -26,6 +26,8 @@ export function readInstalledCopy(destination: string, kind: 'skill' | 'agent'):
     invariant(depth <= 12, 'INVALID_TARGET', 'The installed copy is nested too deeply to keep.');
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const name = relative ? `${relative}/${entry.name}` : entry.name;
+      // Disposable entries are no part of the copy (readDestination leaves them out too), so leaving them out keeps it exact.
+      if (DISPOSABLE_ENTRIES.includes(entry.name)) continue;
       if (IGNORED_SKILL_ENTRIES.includes(entry.name)) { ignored.push(name); continue; }
       invariant(!entry.isSymbolicLink(), 'SYMLINK_REJECTED', `The copy contains a link (${name}). Kiln only keeps files that live inside the folder itself.`);
       safeRelative(name);

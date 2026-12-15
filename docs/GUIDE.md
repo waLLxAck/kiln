@@ -62,7 +62,7 @@ What ships today:
 | Usage | See which skills your agents used on this machine (uses, trend, last use, projects), installed skills nobody uses, used skills that aren't in the library or approved (import them in one click), and tokens with an estimated cost by model, project, month and Kiln run, all read locally from Claude Code's and Codex's session logs. |
 | Features added in 0.22.0 | Keeping outside edits, a code editor, background GitHub sync, run notifications and a run queue, and keyboard navigation and undo. Always on. |
 
-Everything above is free. Kiln 0.27.3 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
+Everything above is free. Kiln 0.27.4 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
 
 ## Installing
 
@@ -70,7 +70,7 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.27.3 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.27.3). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.27.4 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.27.4). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
 **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
@@ -79,27 +79,27 @@ Before running a manual download, compare its SHA-256 checksum with the matching
 **Linux.** There are three files. The AppImage is one executable file:
 
 ```sh
-chmod +x Kiln-0.27.3-x86_64.AppImage
-./Kiln-0.27.3-x86_64.AppImage
+chmod +x Kiln-0.27.4-x86_64.AppImage
+./Kiln-0.27.4-x86_64.AppImage
 ```
 
 AppImages need FUSE 2. If it fails with `dlopen(): error loading libfuse.so.2`, install it (`sudo pacman -S fuse2` on Arch, `sudo apt install libfuse2` on Debian and older Ubuntu, `sudo apt install libfuse2t64` on Ubuntu 24.04 and later), or run it without FUSE:
 
 ```sh
-./Kiln-0.27.3-x86_64.AppImage --appimage-extract-and-run
+./Kiln-0.27.4-x86_64.AppImage --appimage-extract-and-run
 ```
 
 The tar.gz is the same app as a plain folder and needs no FUSE. Unpack it anywhere and run `kiln-workbench` inside:
 
 ```sh
-tar -xzf Kiln-0.27.3-x64.tar.gz
-./Kiln-0.27.3-x64/kiln-workbench
+tar -xzf Kiln-0.27.4-x64.tar.gz
+./Kiln-0.27.4-x64/kiln-workbench
 ```
 
 The Debian/Ubuntu package adds Kiln to the applications menu (the package is named `kiln-workbench`; remove it with `sudo apt remove kiln-workbench`):
 
 ```sh
-sudo apt install ./kiln_0.27.3_amd64.deb
+sudo apt install ./kiln_0.27.4_amd64.deb
 ```
 
 Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. The .deb installs an AppArmor profile meant to keep the sandbox on.
@@ -140,7 +140,7 @@ The main Codex default is **GPT‑6.1 Sol / xhigh**. CLI commit messages default
 
 The default quick-search shortcut is **Ctrl+Shift+Space** (**Cmd+Shift+Space** on macOS) and can be changed in Settings. Global shortcuts may not work under Wayland on Linux.
 
-See [what changed in 0.27.3](releases/0.27.3.md).
+See [what changed in 0.27.4](releases/0.27.4.md).
 
 ## Quick search
 
@@ -194,7 +194,11 @@ Opening an item shows one page: a compact header, the content, and a rail on the
 
 **History** is one timeline, newest first, grouped by day: revisions saved (note, who made it, hash), test runs (verdict, project, provider and model), approvals and approvals removed, publishes to GitHub (commit), installs (with **Review rollback**), removals and rollbacks, and copies changed outside Kiln (with **Compare** and **Resolve…**). Chips filter it to Revisions, Tests, Approvals or Installs, and long histories load in pages with **Show more**. Tick one revision to compare it with the current draft, or two to compare them; each revision offers **Restore as new draft** and, once approved, **Install this revision…**. Restoring library content does not change installed files. A test run keeps **Record result** and **Copy handoff** until it has a result, then **View local evidence**; each can be deleted.
 
-**Keep these changes** brings a copy edited in its folder (or a different copy of the same skill) into Kiln. It is offered in Compare, in the location dialog, as **Keep** on the copy in the Installs section, and in the Machines cell for this machine. Kiln saves the folder's SKILL.md and supporting files (or the agent file) as a new draft of the same item, noted "Kept changes from the … copy", and leaves the folder as it is; the item keeps its own title, description and tags. Then **Approve & install** (**Approve & update installs** when Kiln has installed it elsewhere too) approves that draft and treats the folder as the installed copy without rewriting it, and updates the other copies Kiln installed. If the item changed in the meantime, nothing is overwritten: Kiln reloads it so you can compare and keep again. A folder holding entries the importer skips (`.git`, `node_modules`, `__pycache__`, `.DS_Store`) can be kept, but it won't match the kept revision exactly, so Kiln warns and doesn't offer to approve and adopt it.
+**Keep these changes** brings a copy edited in its folder (or a different copy of the same skill) into Kiln. It is offered in Compare, in the location dialog, as **Keep** on the copy in the Installs section, and in the Machines cell for this machine. Kiln saves the folder's SKILL.md and supporting files (or the agent file) as a new draft of the same item, noted "Kept changes from the … copy", and leaves the folder as it is; the item keeps its own title, description and tags. Then **Approve & install** (**Approve & update installs** when Kiln has installed it elsewhere too) approves that draft and treats the folder as the installed copy without rewriting it, and updates the other copies Kiln installed. If the item changed in the meantime, nothing is overwritten: Kiln reloads it so you can compare and keep again. A folder holding a repository or dependencies (`.git`, `node_modules`) can be kept, but it won't match the kept revision exactly, so Kiln warns and doesn't offer to approve and adopt it.
+
+A link (symlink or junction) to a folder holding a different version, such as Claude's folder linking into another client's own skills folder, opens with the file comparison, which names the folder it points to. **Keep these changes** saves that folder's version as a new draft. **Approve & install** then puts a real copy of it in place of the link, so the client keeps using the same files, and leaves the linked folder as it is.
+
+Python's bytecode cache (`__pycache__`, made when a skill's script runs) and Finder's `.DS_Store` are not part of a copy. They never make it read as edited or different, Keep leaves them out without a warning, and removing or updating the copy removes them with it.
 
 A copy Kiln installed that changed since, but now holds exactly an approved version of the skill, isn't an edit. For example, the edit was approved without **Keep these changes**, or on another machine, or another tool put an approved version back. Kiln records it as that version without asking: it reads as installed, or as **update available** for an older approval. Nothing on disk changes.
 
@@ -645,7 +649,7 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 
 ## Kiln Cloud
 
-**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.27.3 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
+**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.27.4 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
 
 **The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). Email-restricted guest links are disabled and remote requests are paused. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
 
@@ -853,7 +857,7 @@ In the hosted pilot, choose **Anyone with the link**. Send the expiring link pri
 - MCP servers are installed into client configs, never started or tested by Kiln. Which servers are installed is recorded on this machine only (receipts), not in the library, so another machine installs them from its own item pages. Secrets stay in each machine's environment.
 - Usage reads Claude Code's and Codex's session logs on this machine only; Copilot's aren't read, other machines' use isn't combined, and a Codex skill the agent chose itself is inferred from a SKILL.md read. Dollar figures are estimates from list prices, not billing.
 - Kiln has no SSH command runner or unattended remote installer. The hosted pilot keeps [requests between machines](#requests-between-machines) paused. A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
-- The 0.27.3 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
+- The 0.27.4 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
 
 See [implementation and verification](IMPLEMENTATION.md) for earlier checks of the local workflow.
 

@@ -30,6 +30,7 @@ export function FolderComparison({ itemId, targetId }: { itemId: string; targetI
   const count = (status: ComparedFile['status']) => data.files.filter(f => f.status === status).length;
   const age = compareAge(data), library = librarySide(data.approved);
   return <div className="compare">
+    {data.linkedTo && <p className="muted small">A link to <code>{data.linkedTo}</code>: these are that folder’s files.</p>}
     <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to {library}.</b> : <><b>{differing.length} of {data.files.length} file{data.files.length === 1 ? '' : 's'} differ.</b>{count('changed') > 0 && <span>{count('changed')} changed</span>}{count('only_library') > 0 && <span>{count('only_library')} only in {library}</span>}{count('only_installed') > 0 &&<span>{count('only_installed')} only in folder</span>}</>}</div>
     {age && <p className={`compare-age ${age.newer}`}><b>{age.title}</b> {age.detail}</p>}
     {!data.exists && <p className="notice warning">The folder could not be read, so every file shows as only in {library}.</p>}

@@ -17,6 +17,13 @@ const LIMIT = MAX_ATTACHMENT_BYTES;
 /** Folder entries a skill import leaves out: version control, dependencies and OS litter. */
 export const IGNORED_SKILL_ENTRIES = ['.git', 'node_modules', '__pycache__', '.DS_Store'];
 /**
+ * The ignored entries that tools and the OS write next to a skill's files and write again when needed: Python's bytecode cache
+ * (running a skill's script makes one) and Finder's folder settings. An installed copy is read without them everywhere (its
+ * state hash, the comparison, Keep), so they never make it read as edited, and removing a copy takes them with it. A repository
+ * or dependencies stay part of the copy: they make it differ, so nothing deletes them unasked.
+ */
+export const DISPOSABLE_ENTRIES = ['__pycache__', '.DS_Store'];
+/**
  * Reads a skill folder for import, following links so a skill that points at shared files elsewhere arrives complete.
  * Unlike the library's own bundle reader this dereferences symlinks and junctions; a cycle guard and the 25 MB cap keep it bounded.
  */

@@ -1,6 +1,7 @@
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
 import { targetSkillsFolder, skillLocation, skillLocationLabel, locationFolder, type SkillLocation } from '../providers/skill-locations';
 import { readInstalledCopy } from './keep';
+import { DISPOSABLE_ENTRIES } from '../domain/skills-import';
 import { CopyStates, FolderIndex, RACY_MS } from './copies';
 import { factsCache, type RevisionFacts, type RevisionFactsCache } from '../domain/revision-facts';
 import { libraryIdentity } from '../domain/library-identity';
@@ -26,6 +27,7 @@ export function readDestination(destination: string): Record<string, string> | n
   let bytes = 0;
   const visit = (dir: string, relative: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (DISPOSABLE_ENTRIES.includes(entry.name)) continue;
       invariant(!entry.isSymbolicLink(), 'SYMLINK_REJECTED', 'A managed destination contains a symlink.');
       const name = relative ? `${relative}/${entry.name}` : entry.name; safeRelative(name);
       const file = path.join(dir, entry.name);
@@ -50,6 +52,8 @@ export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_li
  * copy holds exactly, if it holds one (then it is an older version, not an edit). Together they say which side is newer.
  */
 export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[];
+  /** For a link (symlink or junction): the folder it points to, whose files are compared. */
+  linkedTo: string | null;
   changedAt: string | null; savedAt: string | null; approved: boolean; wrote: { revision: string; savedAt: string | null; at: string } | null;
   same: { revision: string; savedAt: string | null; approved: boolean } | null };
 /** When anything in a copy last changed: the newest modification time of its files and folders (a folder's records a deletion). */
@@ -58,7 +62,7 @@ function newestChange(destination: string): string | null {
   const visit = (file: string) => {
     const stat = fs.statSync(file);
     newest = Math.max(newest, stat.mtimeMs);
-    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) visit(path.join(file, name));
+    if (stat.isDirectory()) for (const name of fs.readdirSync(file)) if (!DISPOSABLE_ENTRIES.includes(name)) visit(path.join(file, name));
   };
   try { visit(fs.realpathSync(destination)); } catch { return null; }
   return newest ? new Date(newest).toISOString() : null;
@@ -356,7 +360,9 @@ export class DeploymentService {
       }
       this.facts.save();
     }
-    return { destination, revision: revision.hash, exists: installed !== null, files, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, approved: approved.has(revision.hash), wrote, same };
+    let linkedTo: string | null = null;
+    try { if (fs.lstatSync(destination).isSymbolicLink()) linkedTo = fs.realpathSync(destination); } catch { /* Gone, or a link to nothing: nothing to name. */ }
+    return { destination, revision: revision.hash, exists: installed !== null, files, linkedTo, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, approved: approved.has(revision.hash), wrote, same };
   }
   /** `folderName` from a revision's facts, so scans need not read the revision. */
   private nameOf(item: Item, facts: RevisionFacts | null) {
@@ -985,7 +991,7 @@ export class DeploymentService {
     return { itemId: item.id, title: item.title, revision: revision.hash, updated, adopted, current, skipped };
   }
   /**
-   * Keep these changes: saves an installed copy (edited outside Kiln, or an external folder that differs) as a new draft of the
+   * Keep these changes: saves an installed copy (edited outside Kiln, an external folder that differs, or a link to one) as a new draft of the
    * same item. The update names the revision the user was looking at, so an edit made meanwhile raises the usual conflict.
    * `exact` says whether the folder's bytes equal the new revision, which is what lets approving adopt it without rewriting.
    * Not under the deployment lock: `wb.update` takes the same (non-reentrant) library lock itself, and approveKept re-reads the
@@ -999,15 +1005,18 @@ export class DeploymentService {
     invariant(item.revision === data.expect, 'REVISION_CONFLICT', 'This item changed elsewhere. Reload it, then keep the installed copy again.');
     const revision = this.wb.getRevision(item.id), name = this.folderName(item, revision); invariant(name, 'INVALID_SKILL_NAME', 'This item has no usable folder name.');
     const destination = this.skillDestination(target, name, revision);
-    const copy = readInstalledCopy(destination, revision.kind === 'agent' ? 'agent' : 'skill');
+    // A link is kept from the folder it points to (another client's own skills folder, say). That folder is left as it is.
+    const linked = fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+    const copy = readInstalledCopy(linked ? fs.realpathSync(destination) : destination, revision.kind === 'agent' ? 'agent' : 'skill');
     invariant(revision.kind === 'agent' || this.folderName(item, { ...revision, content: copy.content }) === name, 'NAME_CHANGED', `The copy’s SKILL.md no longer names the skill “${name}” like its folder. Put the name back, or import the folder as a new item.`);
     const label = this.copyLabel({ targetId: target.id, scope: target.scope, provider: target.provider, location: revision.kind === 'skill' ? skillLocation(target) : undefined });
     const summary = `Kept changes from the ${label} copy`;
     const updated = this.wb.update({ id: item.id, expect: data.expect, summary, value: { ...this.wb.authoring(item.id), content: copy.content, files: copy.files } });
     invariant(updated.revision !== data.expect, 'NOTHING_TO_KEEP', 'The installed copy already matches this revision; there is nothing to keep.');
-    // Exact only when nothing was left out and the bytes read are the revision just saved (not whatever is current by now).
-    const exact = !copy.ignored.length && copy.hash === this.renderedHash(this.wb.getRevision(item.id, updated.revision));
-    return { itemId: item.id, revision: updated.revision, destination, label, summary, exact, ignored: copy.ignored };
+    // Exact only when nothing was left out and the bytes read are the revision just saved (not whatever is current by now). A link
+    // never is: it can't be recorded as installed as it is, so installing the draft replaces it with a real copy of those files.
+    const exact = !linked && !copy.ignored.length && copy.hash === this.renderedHash(this.wb.getRevision(item.id, updated.revision));
+    return { itemId: item.id, revision: updated.revision, destination, label, summary, exact, linked, ignored: copy.ignored };
   }
   /**
    * Approve & install after keeping: approves the kept revision and records the folder it came from as the installed copy, without
