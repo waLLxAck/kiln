@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { invariant } from '../domain/errors';
 import { atomicWrite, bundleFiles, contained, noLinks, safeRelative } from './files';
+import { DISPOSABLE_ENTRIES } from '../domain/content-checks';
 
 export function readFiles(root: string): Record<string, string> {
   if (!fs.existsSync(root)) return {};
@@ -10,6 +11,8 @@ export function readFiles(root: string): Record<string, string> {
   const visit = (relative: string) => {
     const directory = relative ? contained(root, relative) : root;
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      // Python's cache and Finder's settings in the working files are no attachment (DISPOSABLE_ENTRIES), and stay where they are.
+      if (DISPOSABLE_ENTRIES.includes(entry.name)) continue;
       const name = relative ? `${relative}/${entry.name}` : entry.name;
       safeRelative(name); invariant(!entry.isSymbolicLink(), 'SYMLINK_REJECTED', `Linked bundle file: ${name}`);
       const file = contained(root, name);

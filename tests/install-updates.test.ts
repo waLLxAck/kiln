@@ -6,6 +6,7 @@ import os from 'node:os';
 import { Workbench } from '../packages/domain/workbench';
 import { DeploymentService } from '../packages/deployment/service';
 import { WorkbenchError } from '../packages/domain/errors';
+import { validateContent } from '../packages/domain/content';
 
 // Update installed copies, and keep changes made outside Kiln.
 const skill = (body: string) => `---\nname: careful-review\ndescription: Review a change for correctness and clear evidence.\n---\n\n# Procedure\n${body}\n`;
@@ -337,6 +338,55 @@ test('a link to a different folder says where it points and can be kept; install
     assert.equal(fs.readFileSync(path.join(f.claudeCopy, 'patches', 'README.md'), 'utf8'), 'Local patches.\n');
     assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'installed');
     assert.equal(fs.readFileSync(path.join(elsewhere, 'SKILL.md'), 'utf8'), skill('Patched.'));
+  } finally { f.close(); }
+});
+
+test('a link that took the place of a copy Kiln installed can be kept and installed over; a failed install puts the link back', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.') });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, confirm: true });
+    // Another installer replaced Kiln's copy in Claude with a link to a patched version: Kiln's receipt for the folder stays open.
+    const elsewhere = path.join(f.home, 'patched', 'careful-review');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'SKILL.md'), skill('Patched.'));
+    fs.rmSync(f.claudeCopy, { recursive: true });
+    fs.symlinkSync(elsewhere, f.claudeCopy, 'junction');
+    const kept = f.deployment.keepCopy({ itemId: item.id, targetId: f.claude.id, expect: f.wb.getItem(item.id).revision });
+    approve(f.wb, item.id);
+    // An install that fails after the link was removed leaves the link as it was.
+    const plan = f.deployment.plan;
+    f.deployment.plan = () => { throw new WorkbenchError('LIBRARY_BUSY', 'Busy.'); };
+    assert.throws(() => f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true }), hasCode('LIBRARY_BUSY'));
+    f.deployment.plan = plan;
+    assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), true);
+    assert.equal(fs.realpathSync(f.claudeCopy), fs.realpathSync(elsewhere));
+    const installed = f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true });
+    assert.equal(installed.method, 'installed');
+    assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(f.claudeCopy, 'SKILL.md'), 'utf8'), skill('Patched.'));
+    assert.equal(copy(f, item.id, f.claudeCopy)?.state, 'installed');
+    assert.equal(fs.readFileSync(path.join(elsewhere, 'SKILL.md'), 'utf8'), skill('Patched.'));
+  } finally { f.close(); }
+});
+
+test('an attachment named __pycache__ or .DS_Store is a problem to fix before approving or installing, and working files never gain one', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Version one.'), files: { 'scripts/__pycache__/run.cpython-312.pyc': Buffer.from('cache').toString('base64') } });
+    assert.match(validateContent(f.wb.getRevision(item.id)).join('\n'), /Remove the attachment scripts\/__pycache__\/run\.cpython-312\.pyc: Python writes __pycache__/);
+    assert.throws(() => approve(f.wb, item.id), hasCode('VALIDATION_FAILED'));
+    assert.throws(() => f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true }), (error: unknown) => hasCode('VALIDATION_FAILED')(error) && /Remove the attachment/.test((error as Error).message));
+    assert.equal(fs.existsSync(f.agents), false);
+    // Python and Finder writing into the library's working files make no draft: their files are no attachment.
+    const clean = f.wb.create({ title: 'Clean review', kind: 'skill', content: skill('Clean.').replace('careful-review', 'clean-review'), files: { 'scripts/run.py': Buffer.from('print(1)\n').toString('base64') } });
+    const files = path.join(f.wb.itemDir(clean.id), 'files');
+    fs.mkdirSync(path.join(files, 'scripts', '__pycache__'), { recursive: true });
+    fs.writeFileSync(path.join(files, 'scripts', '__pycache__', 'run.cpython-312.pyc'), 'cache');
+    fs.writeFileSync(path.join(files, '.DS_Store'), 'finder');
+    f.wb.refresh();
+    assert.equal(f.wb.getItem(clean.id).revision, clean.revision);
+    assert.deepEqual(Object.keys(f.wb.getRevision(clean.id).files), ['scripts/run.py']);
   } finally { f.close(); }
 });
 
