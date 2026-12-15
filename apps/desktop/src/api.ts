@@ -27,7 +27,7 @@ function deadline<T>(call: Promise<T>, method: string, ms: number): Promise<T> {
 }
 export function api<T = unknown>(method: string, args: unknown = {}, options: CallOptions = {}): Promise<T> {
   if (!readMethods.has(method)) return deadline(window.kiln.call<T>(method, args), method, options.timeoutMs ?? 0).then(result => {
-    if (['agent.chat', 'agent.start', 'agent.capture', 'agent.cancel'].includes(method)) window.dispatchEvent(new Event('kiln:agent-refresh'));
+    if (['agent.chat', 'agent.start', 'agent.capture', 'agent.cancel', 'agent.compare'].includes(method)) window.dispatchEvent(new Event('kiln:agent-refresh'));
     return result;
   });
   const key = method + JSON.stringify(args);

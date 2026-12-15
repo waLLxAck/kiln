@@ -36,9 +36,9 @@ test('keep a copy edited outside Kiln from the Installs rail, Compare and Machin
   try {
     const itemId = await setUp(page, home);
     const installs = page.getByRole('region', { name: 'Installs', exact: true });
-    // Personal locations are toggles in the rail; a changed copy's toggle opens its dialog, which offers Keep these changes.
+    // Personal locations are toggles in the rail; a changed copy's toggle opens its dialog, whose installed copy card has Keep this version.
     const claudeCopy = installs.getByRole('group', { name: 'Installed for' }).getByRole('button', { name: /^Claude/ });
-    const keepFromRail = async () => { await claudeCopy.click(); await page.getByRole('dialog').getByRole('button', { name: 'Keep these changes' }).click(); };
+    const keepFromRail = async () => { await claudeCopy.click(); await page.getByRole('dialog').getByRole('button', { name: 'Keep this version' }).click(); };
     const toast = page.locator('.toast');
 
     // The changed copy in the rail keeps it with one button; approving adopts the folder without rewriting it.
@@ -65,8 +65,8 @@ test('keep a copy edited outside Kiln from the Installs rail, Compare and Machin
     await page.getByRole('button', { name: 'Open history', exact: true }).click();
     await page.getByRole('button', { name: 'Compare', exact: true }).first().click();
     dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('1 of 1 file differ.')).toBeVisible();
-    await dialog.getByRole('button', { name: 'Keep these changes' }).click();
+    await expect(dialog.getByText('1 of 1 file differ')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep this version' }).click();
     await expect(page.getByRole('dialog').getByRole('heading', { name: 'Changes kept as a draft' })).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: 'Not now' }).click();
     await expect(toast).toContainText('kept the Claude copy as a new draft');
@@ -145,11 +145,14 @@ test('a link to a folder holding another version says where it points and which 
     await claudeCopy.click();
     const dialog = page.getByRole('dialog', { name: 'Linked copy in Claude' });
     await expect(dialog).toContainText('that folder holds a different version');
-    await expect(dialog).toContainText(`A link to ${fs.realpathSync(elsewhere)}`);
-    await expect(dialog.getByText('2 of 2 files differ.')).toBeVisible();
-    await expect(dialog.locator('.compare-age')).toContainText('The installed copy changed more recently.');
+    const copyCard = dialog.getByRole('region', { name: 'Installed copy' });
+    await expect(copyCard).toContainText(`→ ${fs.realpathSync(elsewhere)}`);
+    await expect(copyCard).toContainText('A link to another folder. Kiln didn’t install this copy');
+    await expect(dialog.getByText('2 of 2 files differ')).toBeVisible();
+    await expect(copyCard.locator('.pill.newer')).toHaveText('Newer');
     await page.screenshot({ path: 'test-results/keep-link.png' });
-    await dialog.getByRole('button', { name: 'Keep these changes' }).click();
+    await expect(dialog.getByRole('region', { name: 'The approved version' }).getByText('Replaces the link with a real copy of this version; the folder it points to is left alone.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep this version' }).click();
     const kept = page.getByRole('dialog');
     await expect(kept.getByRole('heading', { name: 'Changes kept as a draft' })).toBeVisible();
     await expect(kept).toContainText('in place of the link');

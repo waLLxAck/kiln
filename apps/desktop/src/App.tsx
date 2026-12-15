@@ -60,11 +60,10 @@ import { ResizeHandle, usePanelWidth } from './ResizeHandle';
 import { AgentTrialDialog, CreateSkillDialog } from './AgentPanel';
 import { personalTarget, SkillInstallDialog, skillState } from './Skills';
 import { McpImportDialog } from './Mcp';
-import { CompareDialog } from './Compare';
 import { ConsolidateDialog } from './Consolidate';
 import { duplicateIds, groupOf } from './consolidate-model';
 import { updateInstalls } from './InstallUpdates';
-import { canKeep, useKeepChanges } from './KeepChanges';
+import { useKeepChanges } from './KeepChanges';
 import { HomeFilesView } from './HomeFiles';
 import { UpdateAction, UpdatesPanel } from './Updates';
 import { ASK_AGENT_EVENT, reviewOf, type AskAgentDetail } from './TrialLoop';
@@ -688,7 +687,10 @@ export default function App() {
   };
   const purgeTarget = dialog?.name === 'purge' ? snapshot.items.find(i => i.id === dialog.itemId) : undefined;
   // Until the agent CLIs are detected (slow on a busy machine), the client's name is enough for the copy's dialog.
-  const installTarget = dialog?.name === 'skill-install' ? { item: snapshot.items.find(i => i.id === dialog.itemId), provider: providers.find(p => p.id === dialog.provider) ?? (dialog.provider ? { id: dialog.provider, label: providerName[dialog.provider] } : undefined), target: snapshot.targets.find(t => t.id === dialog.targetId) } : null;
+  // Compare (the Installs rail, Machines) opens the same dialog: the copy's two versions side by side, each with the button that keeps it.
+  const compared = dialog?.name.startsWith('compare:') ? dialog.name.split(':') : null, comparedTarget = compared && snapshot.targets.find(t => t.id === compared[2]);
+  const installTarget = dialog?.name === 'skill-install' ? { item: snapshot.items.find(i => i.id === dialog.itemId), provider: providers.find(p => p.id === dialog.provider) ?? (dialog.provider ? { id: dialog.provider, label: providerName[dialog.provider] } : undefined), target: snapshot.targets.find(t => t.id === dialog.targetId) }
+    : compared ? { item: snapshot.items.find(i => i.id === compared[1]), provider: comparedTarget ? providers.find(p => p.id === comparedTarget.provider) ?? { id: comparedTarget.provider, label: providerName[comparedTarget.provider] } : undefined, target: comparedTarget ?? undefined } : null;
   // The chat is about the focused item. A video, or an entry distilled from one, brings the transcript along; the video is recognised by the tags prepareVideo adds.
   // Sources carry the material behind their entries; a video captured before sources existed counts as one too.
   const isSource = (i: Item | undefined) => Boolean(i && (i.kind === 'source' || (i.kind === 'link' && i.tags.includes('youtube'))));
@@ -863,7 +865,6 @@ export default function App() {
     {bulkReview && <BulkRemovalDialog itemIds={bulkReview} onClose={() => { setBulkReview(null); setBulkIds([]); }} onDone={async () => { await refresh(); setInstallations(await api<Installation[]>('deploy.installations')); }} />}
     {dialog?.name === 'empty-trash' && <Modal title="Empty the trash?" subtitle={`${matching.length} item${matching.length === 1 ? '' : 's'} will be deleted permanently.`} onClose={() => setDialog(null)}><p>Revisions, approvals and experiment records of these items are removed from the library folder. Installed copies in agent folders stay as they are.</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { try { await undoStack.each(matching, item => api('items.purge', { id: item.id, confirm: true }), (done, total) => `Deleting ${done} of ${total}…`, 'deleted'); } finally { await refresh(); } setSelected(''); await completed(); }, 'Trash emptied')}><Trash2 size={14} />Delete {matching.length} item{matching.length === 1 ? '' : 's'}</button></div></Modal>}
     {dialog?.name.startsWith('rollback:') && (() => { const receipt = snapshot.receipts.find(r => r.id === dialog.name.split(':')[1]); return receipt ? <Modal title="Reverse this install?" subtitle="Installed files will be checked again before rollback." onClose={() => setDialog(null)}><code className="path-text">{receipt.destination}</code><p>{receipt.previousRevision ? `Restore approved revision ${shortHash(receipt.previousRevision)}.` : 'Remove the snapshot Kiln created. There was no previous file at this destination.'}</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { await api('deploy.rollback', { receiptId: receipt.id, expectState: receipt.hash, confirm: true }); await completed(); }, 'Install reversed')}>Confirm rollback</button></div></Modal> : null; })()}
-    {dialog?.name.startsWith('compare:') && (() => { const [, itemId, targetId] = dialog.name.split(':'); const item = snapshot.items.find(i => i.id === itemId), installation = installations.find(i => i.itemId === itemId && i.targetId === targetId); return item ? <CompareDialog itemId={itemId} targetId={targetId} title={item.title} destination={installation?.destination ?? snapshot.receipts.find(r => r.itemId === itemId && r.targetId === targetId)?.destination ?? ''} onClose={() => setDialog(null)} onKeep={canKeep(installation) ? () => { setDialog(null); keeper.keep(itemId, targetId); } : undefined} /> : null; })()}
     {keeper.dialog}
     {consolidating && <ConsolidateDialog group={consolidating} snapshot={snapshot} installations={installations} where={copyName} perform={perform} refresh={refresh} onMessage={setMessage} onClose={() => setConsolidating(null)} onDone={consolidated} />}
     {dialog?.name.startsWith('uninstall:') && (() => { const receipt = snapshot.receipts.find(r => r.id === dialog.name.split(':')[1]); return receipt ? <Modal title="Remove this skill?" subtitle="Only the matching Kiln-owned folder will be removed." onClose={() => setDialog(null)}><code className="path-text">{receipt.destination}</code><p>The skill stays in your library, with its approvals and history. You can install it again later.</p><div className="modal-actions"><button className="button" onClick={() => setDialog(null)}>Cancel</button><button className="button primary" onClick={() => void perform(async () => { await api('deploy.uninstall', { receiptId: receipt.id, expectState: receipt.hash, confirm: true }); await completed(); }, 'Skill removed; library retained')}>Confirm removal</button></div></Modal> : null; })()}

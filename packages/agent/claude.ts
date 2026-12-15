@@ -6,6 +6,16 @@ import { killTree, settled, treeOptions } from './process';
 import type { RunInput } from './codex';
 
 /**
+ * The schema without its `$schema` keywords. zod writes JSON Schema draft 2020-12 and names it there, and Claude Code's validator
+ * refuses a draft it doesn't know ("no schema with key or ref"), failing every structured run. The rest of the schema uses nothing
+ * that needs the newer draft. Nested schemas (one embedded in another) carry the keyword too.
+ */
+export function withoutDialect(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(withoutDialect);
+  if (!schema || typeof schema !== 'object') return schema;
+  return Object.fromEntries(Object.entries(schema).filter(([key]) => key !== '$schema').map(([key, value]) => [key, withoutDialect(value)]));
+}
+/**
  * Command line for one Claude Code turn. First turns get read-only tools and a JSON schema; a continued conversation (`--resume`) that may
  * change the library additionally gets Bash, Write and Edit with `--add-dir` for the folders it may touch. A Tune run (`workspaceWrite`)
  * gets those in its working folder plus the Agent tool for its field trial.
@@ -13,7 +23,7 @@ import type { RunInput } from './codex';
 export function claudeArguments(input: RunInput): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--strict-mcp-config'];
   if (input.resume) args.push('--resume', input.resume);
-  if (input.schema) args.push('--json-schema', JSON.stringify(input.schema));
+  if (input.schema) args.push('--json-schema', JSON.stringify(withoutDialect(input.schema)));
   if (input.textOnly) args.push('--tools', '', '--no-session-persistence', '--max-turns', '2');
   else if (input.writable?.length) args.push('--tools', 'Read,Glob,Grep,Bash,Write,Edit', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...input.writable.flatMap(dir => ['--add-dir', dir]), '--max-turns', '80');
   // Tune: edits and commands in its working folder and a subagent for the field trial. No --add-dir: the file tools stay in the folder.

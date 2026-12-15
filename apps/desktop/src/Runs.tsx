@@ -38,7 +38,8 @@ export function RunsStatus({ jobs, items, onOpen, onOpenCollection }: Props) {
   useEffect(() => {
     const before = seen.current; seen.current = new Map(jobs.map(j => [j.id, j.status]));
     if (!before) return;
-    const done = jobs.filter(j => ended(j) && (before.has(j.id) ? activeRun({ status: before.get(j.id)! }) : Date.parse(j.startedAt) >= session.current));
+    // What changed? answers in the dialog the user is looking at, so it gets no toast of its own.
+    const done = jobs.filter(j => j.kind !== 'compare' && ended(j) && (before.has(j.id) ? activeRun({ status: before.get(j.id)! }) : Date.parse(j.startedAt) >= session.current));
     if (done.length) setToast(current => [...done, ...current.filter(j => !done.some(d => d.id === j.id))]);
   }, [jobs]);
   const openResult = (job: RunRef) => { setOpen(false); setToast([]); onOpen(job); };

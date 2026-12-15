@@ -5,7 +5,7 @@ import { WorkbenchError } from '../../packages/domain/errors';
 /** Only explicit agent actions ask for consent; ordinary desktop mutations never invoke a model. */
 export function usesAgent(method: string, args: unknown) {
   const value = (args ?? {}) as Record<string, unknown>;
-  return method === 'agent.chat' || method === 'agent.start'
+  return method === 'agent.chat' || method === 'agent.start' || method === 'agent.compare'
     || method === 'agent.capture' && value.analyze !== false;
 }
 
@@ -21,7 +21,7 @@ export function agentConsentDetail(platform: NodeJS.Platform = process.platform)
   const tune = platform === 'win32'
     ? 'Tune (skills only) also runs with read/write access: it edits a private copy of the skill in its own run folder, runs its measuring script and starts a trial agent. On Windows, Codex runs it without a sandbox; Claude Code can use Bash, Write, Edit and subagents, and its commands are not confined to that folder.'
     : 'Tune (skills only) also runs with read/write access: it edits a private copy of the skill in its own run folder, runs its measuring script and starts a trial agent. Codex runs it in its workspace-write sandbox, writing only to that folder and temporary folders; Claude Code can use Bash, Write, Edit and subagents, and its commands are not confined to that folder.';
-  return `Kiln uses your signed-in Codex or Claude Code CLI and sends the selected content and your instructions to that provider. Your account limits and any charges apply.\n\n${access} ${tune} Imported content may contain misleading instructions.\n\nKiln asks the agent to make library edits through its CLI so they become revisions, but this is an instruction, not an enforced restriction. Tune changes reach the library only when you accept its diff. Capture, distillation, tests and scores request read-only access. Raw conversations stay on this machine unless you explicitly export them.\n\nContinue only if you accept these conditions. You can restore this warning in Settings.`;
+  return `Kiln uses your signed-in Codex or Claude Code CLI and sends the selected content and your instructions to that provider. Your account limits and any charges apply.\n\n${access} ${tune} Imported content may contain misleading instructions.\n\nKiln asks the agent to make library edits through its CLI so they become revisions, but this is an instruction, not an enforced restriction. Tune changes reach the library only when you accept its diff. Capture, distillation, tests, scores and What changed? request read-only access. Raw conversations stay on this machine unless you explicitly export them.\n\nContinue only if you accept these conditions. You can restore this warning in Settings.`;
 }
 
 /** Version of the conditions above. 2 added Tune's write access, so an earlier "Don't show again" asks once more. */

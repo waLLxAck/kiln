@@ -76,8 +76,8 @@ test('outdated copies show Update on their location and under Installs, update f
     const edited = fs.readFileSync(claude, 'utf8'), inode = fs.statSync(claude).ino;
     await toggles.getByRole('button', { name: /^Claude/ }).click();
     dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(/Keep these changes saves this folder as a new draft/)).toBeVisible();
-    await dialog.getByRole('button', { name: 'Keep these changes' }).click();
+    await expect(dialog.getByText('Saved as a new draft of this skill; the folder stays as it is. You approve the draft next.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep this version' }).click();
     await expect(dialog.getByRole('heading', { name: 'Changes kept as a draft' })).toBeVisible();
     await expect(dialog).toContainText('Kept changes from the Claude copy');
     await page.screenshot({ path: 'test-results/install-updates-kept.png' });
@@ -124,8 +124,8 @@ test('outdated copies show Update on their location and under Installs, update f
     await page.getByRole('button', { name: 'Careful review in Claude: Changed outside Kiln' }).click();
     await page.getByRole('dialog', { name: 'Careful review in Claude' }).getByRole('button', { name: 'Compare…' }).click();
     dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('1 of 1 file differ.')).toBeVisible();
-    await dialog.getByRole('button', { name: 'Keep these changes' }).click();
+    await expect(dialog.getByText('1 of 1 file differ')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep this version' }).click();
     await dialog.getByRole('button', { name: 'Not now' }).click();
     await expect(toast).toContainText('kept the Claude copy as a new draft');
     const detail = await api<any>(page, 'items.read', { id: itemId });

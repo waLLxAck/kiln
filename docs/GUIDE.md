@@ -62,7 +62,7 @@ What ships today:
 | Usage | See which skills your agents used on this machine (uses, trend, last use, projects), installed skills nobody uses, used skills that aren't in the library or approved (import them in one click), and tokens with an estimated cost by model, project, month and Kiln run, all read locally from Claude Code's and Codex's session logs. |
 | Features added in 0.22.0 | Keeping outside edits, a code editor, background GitHub sync, run notifications and a run queue, and keyboard navigation and undo. Always on. |
 
-Everything above is free. Kiln 0.27.4 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
+Everything above is free. Kiln 0.28.0 is a stable update for everyone through the [GitHub updater](#updating-the-installed-app). You can use a local library, GitHub and the CLI without a [Kiln Cloud](#kiln-cloud) account or subscription. Only the hosted Cloud pilot needs an invitation.
 
 ## Installing
 
@@ -70,7 +70,7 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.27.4 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.27.4). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.28.0 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.28.0). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
 **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
@@ -79,27 +79,27 @@ Before running a manual download, compare its SHA-256 checksum with the matching
 **Linux.** There are three files. The AppImage is one executable file:
 
 ```sh
-chmod +x Kiln-0.27.4-x86_64.AppImage
-./Kiln-0.27.4-x86_64.AppImage
+chmod +x Kiln-0.28.0-x86_64.AppImage
+./Kiln-0.28.0-x86_64.AppImage
 ```
 
 AppImages need FUSE 2. If it fails with `dlopen(): error loading libfuse.so.2`, install it (`sudo pacman -S fuse2` on Arch, `sudo apt install libfuse2` on Debian and older Ubuntu, `sudo apt install libfuse2t64` on Ubuntu 24.04 and later), or run it without FUSE:
 
 ```sh
-./Kiln-0.27.4-x86_64.AppImage --appimage-extract-and-run
+./Kiln-0.28.0-x86_64.AppImage --appimage-extract-and-run
 ```
 
 The tar.gz is the same app as a plain folder and needs no FUSE. Unpack it anywhere and run `kiln-workbench` inside:
 
 ```sh
-tar -xzf Kiln-0.27.4-x64.tar.gz
-./Kiln-0.27.4-x64/kiln-workbench
+tar -xzf Kiln-0.28.0-x64.tar.gz
+./Kiln-0.28.0-x64/kiln-workbench
 ```
 
 The Debian/Ubuntu package adds Kiln to the applications menu (the package is named `kiln-workbench`; remove it with `sudo apt remove kiln-workbench`):
 
 ```sh
-sudo apt install ./kiln_0.27.4_amd64.deb
+sudo apt install ./kiln_0.28.0_amd64.deb
 ```
 
 Ubuntu 23.10 and later restrict the unprivileged user namespaces that Chromium's sandbox uses. When they are unavailable, the AppImage's launcher starts Kiln with `--no-sandbox`, so the renderer runs without Chromium's sandbox. The .deb installs an AppArmor profile meant to keep the sandbox on.
@@ -140,7 +140,7 @@ The main Codex default is **GPT‑6.1 Sol / xhigh**. CLI commit messages default
 
 The default quick-search shortcut is **Ctrl+Shift+Space** (**Cmd+Shift+Space** on macOS) and can be changed in Settings. Global shortcuts may not work under Wayland on Linux.
 
-See [what changed in 0.27.4](releases/0.27.4.md).
+See [what changed in 0.28.0](releases/0.28.0.md).
 
 ## Quick search
 
@@ -164,7 +164,7 @@ The footer shows the keys for the highlighted row, and each one can be clicked. 
 ## Set up a library
 
 1. On first launch, sign in with the official `gh` CLI to create or open a Kiln repository on GitHub, or choose **Start with a local library** without GitHub. In a local library, drafts, approvals and installs work on this machine. The status bar says **Local library** and approvals read **approved locally**. Kiln makes no Git commits, pushes or fetches for this library. Setup offers this for the current folder only when it is Kiln's own: never a folder in a Git repository (yours or anyone's), a skills repository, or a folder of other files. Otherwise **Create a local library** makes a new folder under one you choose, and the CLI's `repository useLocally` is refused the same way. **Settings → Kiln library → Connect GitHub…** opens setup to create or open a Kiln repository in a folder of its own and switch Kiln to it; the local library stays as it is. To take its items along, use **Export library** first and **Restore export** in the new repository (approvals there need a fresh review); **Keep using the local library** goes back. Choose your skill and agent locations to bring existing and new entries into the library automatically as drafts. **Import from a skills repository** brings in skills from a different local repository or GitHub; supporting and linked files come along. Review and approve the entries you want. Two different skills with the same name stay separate items, with their source folders shown in the library and item header. **Settings & repository** has the same location choices and repository imports later, including **Connect a different repository**.
-2. In **Settings → Skill & agent locations**, choose **Agents** (`~/.agents/skills`, shared by Codex, Copilot and other clients) and **Claude** (`~/.claude/skills`). Both skill and client-specific agent-definition paths are shown. Existing and new skills and agent definitions in checked locations appear in the library automatically as unapproved drafts. Kiln watches for arrivals, checks at startup and on library refresh, and makes a lightweight fallback check every minute. Identical content is not duplicated, and editing or deleting a library item does not make its original folder reappear as another draft. External edits to an existing copy can be brought in with **Keep these changes**. Optional `.codex/skills` and `.copilot/skills` copies are under **Client-specific locations**; Copilot project copies use `.github/skills`. The **Installs** section of an item's rail shows one toggle per personal location; copies anywhere else, such as project copies under **Projects**, are listed with one action each; client-specific copies are in a disclosure. See [verified compatibility and sources](SKILL_LOCATIONS.md).
+2. In **Settings → Skill & agent locations**, choose **Agents** (`~/.agents/skills`, shared by Codex, Copilot and other clients) and **Claude** (`~/.claude/skills`). Both skill and client-specific agent-definition paths are shown. Existing and new skills and agent definitions in checked locations appear in the library automatically as unapproved drafts. Kiln watches for arrivals, checks at startup and on library refresh, and makes a lightweight fallback check every minute. Identical content is not duplicated, and editing or deleting a library item does not make its original folder reappear as another draft. External edits to an existing copy can be brought in with **Keep this version**. Optional `.codex/skills` and `.copilot/skills` copies are under **Client-specific locations**; Copilot project copies use `.github/skills`. The **Installs** section of an item's rail shows one toggle per personal location; copies anywhere else, such as project copies under **Projects**, are listed with one action each; client-specific copies are in a disclosure. See [verified compatibility and sources](SKILL_LOCATIONS.md).
 3. Browse **Library**, or a stage such as **Approved** in the rail; type `kind:skill` in the query bar for skills only. **Archive** holds rejected and archived items. Right-click any item for status, favourite, install, move and trash actions. Right-click a collection in the sidebar to add a subfolder, rename or delete it, and drag it to nest or reorder it; deleting asks whether its items stay in the library or move to Trash. Items in **Trash** can be restored or deleted permanently.
 4. **Test** opens the experiments grid, where you run an experiment with Codex or Claude Code (or a manual handoff); output and the agent assessment are saved automatically against the exact revision. **Create skill** asks the chosen agent to draft a SKILL.md from a prompt, image or note using Kiln's bundled writing-for-agents guidance; the draft arrives as a new unapproved skill linked to its source.
 5. Every skill shows one toggle per configured location. **Install** copies the approved version into the agent's skills folder (approving the current draft first if needed); new agent sessions see it. **Approve & install** does both for every configured location in one click. **Remove** deletes only that copy. An identical folder Kiln did not create is adopted rather than rewritten; a junction is replaced by a real copy; a differing folder is set aside under Kiln's private data only after you confirm. **Install into project…** in the item's Installs section installs into any project folder (see [Installing into projects](#installing-into-projects)), and [Machines](#machines) shows every copy on this machine in one matrix.
@@ -194,15 +194,19 @@ Opening an item shows one page: a compact header, the content, and a rail on the
 
 **History** is one timeline, newest first, grouped by day: revisions saved (note, who made it, hash), test runs (verdict, project, provider and model), approvals and approvals removed, publishes to GitHub (commit), installs (with **Review rollback**), removals and rollbacks, and copies changed outside Kiln (with **Compare** and **Resolve…**). Chips filter it to Revisions, Tests, Approvals or Installs, and long histories load in pages with **Show more**. Tick one revision to compare it with the current draft, or two to compare them; each revision offers **Restore as new draft** and, once approved, **Install this revision…**. Restoring library content does not change installed files. A test run keeps **Record result** and **Copy handoff** until it has a result, then **View local evidence**; each can be deleted.
 
-**Keep these changes** brings a copy edited in its folder (or a different copy of the same skill) into Kiln. It is offered in Compare, in the location dialog, as **Keep** on the copy in the Installs section, and in the Machines cell for this machine. Kiln saves the folder's SKILL.md and supporting files (or the agent file) as a new draft of the same item, noted "Kept changes from the … copy", and leaves the folder as it is; the item keeps its own title, description and tags. Then **Approve & install** (**Approve & update installs** when Kiln has installed it elsewhere too) approves that draft and treats the folder as the installed copy without rewriting it, and updates the other copies Kiln installed. If the item changed in the meantime, nothing is overwritten: Kiln reloads it so you can compare and keep again. A folder holding a repository or dependencies (`.git`, `node_modules`) can be kept, but it won't match the kept revision exactly, so Kiln warns and doesn't offer to approve and adopt it.
+**Choosing a version.** A copy edited in its folder, a different copy of the same skill, or a link to a folder holding another version opens as a choice between two versions, from its location toggle, **Compare** or **Resolve…**. A card for the installed copy (amber) and one for the library version (blue) say when each last changed, where it came from and which is **Newer**. Below them, the files that differ are shown side by side: the installed copy on the left, the library version on the right, with line numbers and the differing words marked. Identical files are listed on request. **Keep this version** on the installed copy's card keeps it, as described next. **Use this version** on the library card sets the copy aside (kept under Kiln's private data, not deleted) and writes the library version in its place; for a link, it puts a real copy in place of the link. **Remove anyway** (**Remove link** for a link) deletes it.
 
-A link (symlink or junction) to a folder holding a different version, such as Claude's folder linking into another client's own skills folder, opens with the file comparison, which names the folder it points to. **Keep these changes** saves that folder's version as a new draft. **Approve & install** then puts a real copy of it in place of the link, so the client keeps using the same files, and leaves the linked folder as it is.
+**What changed?** beside the comparison asks your agent CLI (the one chosen in Settings) to read both versions. It explains the differences in plain English, translating text in other languages, and recommends one version, with the reason and what the other choice would lose. The recommended card says **Recommended**, and the explanation has the same button. Ask follow-up questions under it; they continue the same session. The run is read-only: the agent gets a copy of both versions in its own folder. The conversation stays with that copy on this machine, so reopening the dialog shows it again. Once either side changes it is marked out of date, and **Explain again** starts a new one.
+
+**Keep this version** brings a copy edited in its folder (or a different copy of the same skill) into Kiln. It is on the installed copy's card when choosing a version, **Keep** on the copy in the Installs section, and **Keep these changes** in the Machines cell for this machine. Kiln saves the folder's SKILL.md and supporting files (or the agent file) as a new draft of the same item, noted "Kept changes from the … copy", and leaves the folder as it is; the item keeps its own title, description and tags. Then **Approve & install** (**Approve & update installs** when Kiln has installed it elsewhere too) approves that draft and treats the folder as the installed copy without rewriting it, and updates the other copies Kiln installed. If the item changed in the meantime, nothing is overwritten: Kiln reloads it so you can compare and keep again. A folder holding a repository or dependencies (`.git`, `node_modules`) can be kept, but it won't match the kept revision exactly, so Kiln warns and doesn't offer to approve and adopt it.
+
+A link (symlink or junction) to a folder holding a different version, such as Claude's folder linking into another client's own skills folder, opens the same way; the installed copy's card names the folder it points to. **Keep this version** saves that folder's version as a new draft. **Approve & install** then puts a real copy of it in place of the link, so the client keeps using the same files, and leaves the linked folder as it is.
 
 Python's bytecode cache (`__pycache__`, made when a skill's script runs) and Finder's `.DS_Store` are not part of a copy. They never make it read as edited or different, Keep leaves them out without a warning, and removing or updating the copy removes them with it. The library leaves them out of an item's working files as well, and an attachment named either one is a problem to fix before approving or installing.
 
-A copy Kiln installed that changed since, but now holds exactly an approved version of the skill, isn't an edit. For example, the edit was approved without **Keep these changes**, or on another machine, or another tool put an approved version back. Kiln records it as that version without asking: it reads as installed, or as **update available** for an older approval. Nothing on disk changes.
+A copy Kiln installed that changed since, but now holds exactly an approved version of the skill, isn't an edit. For example, the edit was approved without **Keep this version**, or on another machine, or another tool put an approved version back. Kiln records it as that version without asking: it reads as installed, or as **update available** for an older approval. Nothing on disk changes.
 
-The file comparison says which side is newer. A copy that is exactly an earlier version from the skill's history is an older version: replacing it loses no file content, since that version stays in the history. For a copy Kiln installed and someone edited, it says when Kiln installed it and when the copy last changed. For a copy Kiln didn't install, it compares when anything in the copy last changed with when the library version was saved. When that version is a draft you haven't approved, the comparison calls it the library draft throughout.
+The cards say which side is newer. A copy that is exactly an earlier version from the skill's history is an older version: replacing it loses no file content, since that version stays in the history. For a copy Kiln installed and someone edited, it says when Kiln installed it and when the copy last changed. For a copy Kiln didn't install, it compares when anything in the copy last changed with when the library version was saved. When that version is a draft you haven't approved, the comparison calls it the library draft throughout.
 
 For a source, the page shows the source in place of the content and keeps the same header and rail, without the Approval and Tests sections (see [Sources](#sources)).
 
@@ -649,7 +653,7 @@ The desktop leaves Git machine reporting off. The free CLI's `machines status` s
 
 ## Kiln Cloud
 
-**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.27.4 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
+**Kiln Cloud is optional.** You can [run your own server](KILN_SELF_HOST.md) or, if invited, test the hosted pilot. Both work with the regular 0.28.0 download. Neither requires a Kiln subscription. Self-hosting uses your own Clerk, Convex and hosting accounts and may incur provider costs.
 
 **The hosted pilot runs in development.** Use only synthetic, non-sensitive data. There’s no public signup or payment. You can [share one approved test skill by expiring link](#share-one-skill-with-a-link). Email-restricted guest links are disabled and remote requests are paused. See [Kiln Cloud help](KILN_CLOUD_SUPPORT.md) if you get stuck.
 
@@ -696,7 +700,7 @@ Check **Cloud sync results** for skips and errors. Review blocked scripts, permi
 
 ### Check status and manage assignments
 
-- **Sidebar.** Click the **Kiln Cloud** status to see pending changes and offline machines. **Needs attention** comes first: use **Compare…** for conflicts, **Review…** for held changes and **Resolve…** for a copy on this machine that is edited, unmanaged, linked or missing. Each copy says which folder it is in. A link to another copy of the skill on this machine, such as Claude's folder linking to the Agents copy, isn't listed separately: resolving the copy it points to resolves both. **Resolve…** opens that copy over the panel with the file comparison: keep its changes as a new draft, replace it with the approved version, or remove it. For a moved or deleted copy, choose **Install again** or **Forget it**. The panel checks again when you close it. Check **Ready to sync** before choosing **Sync all machines**. With only one trusted machine nothing waits for it, and machines you add later receive Core skills. Unrelated skills can still sync.
+- **Sidebar.** Click the **Kiln Cloud** status to see pending changes and offline machines. **Needs attention** comes first: use **Compare…** for conflicts, **Review…** for held changes and **Resolve…** for a copy on this machine that is edited, unmanaged, linked or missing. Each copy says which folder it is in. A link to another copy of the skill on this machine, such as Claude's folder linking to the Agents copy, isn't listed separately: resolving the copy it points to resolves both. **Resolve…** opens that copy over the panel with both versions side by side: keep it as a new draft, use the approved version instead, or remove it. For a moved or deleted copy, choose **Install again** or **Forget it**. The panel checks again when you close it. Check **Ready to sync** before choosing **Sync all machines**. With only one trusted machine nothing waits for it, and machines you add later receive Core skills. Unrelated skills can still sync.
 - **Library.** Filter by **All skills**, **Core**, **Selected machines** or **Local only**. Check each skill’s scope and sync status. Open its details to see machines, revisions and customizations. Look under **Only in Kiln Cloud** for skills you haven’t brought here.
 - **Bulk changes.** Select skills in Library, including any under **Only in Kiln Cloud**. **Make Core** keeps existing exclusions. **Assign to machines** replaces the selected skills’ assignments. **Make local only** stops sync and queued uploads here while keeping local files and published versions. Review affected machines and skipped skills, then choose **Confirm changes**.
 - **Machines → All machines.** After setup, each card shows when the machine was last seen and counts of assignments, pending changes and issues. Select a card to focus on that machine. Choose **Show all machines** to compare them again.
@@ -761,14 +765,14 @@ A report tells your other machines which skill folders this machine has and in w
 
 - **Publish…** shows every file with its size, flags scripts and programs, likely secrets and personal paths, and how agents may start the skill. Acknowledge findings or choose **Save a cleaned draft** to review and approve a cleaned copy. Kiln publishes local approvals and prevents sending a received revision back. The legacy **Publish future approvals** option queues later approvals of that skill, holding ones with findings for review. Confirming guided setup turns off these legacy options for the library.
 - **Sync here…** lists proposed installs and explains skips, including **Edited outside Kiln**, **Not installed by Kiln** or **Deleted outside Kiln**. **Install** works one skill at a time and reads each copy back to check it. One failure leaves the others alone. **Undo** puts a copy back while its files still match what Kiln wrote.
-- Sync here never overwrites a copy you changed. To replace an edited copy, use the skill's page on that machine (**Compare…**, **Keep these changes**, or install from there), where every overwrite asks first.
+- Sync here never overwrites a copy you changed. To replace an edited copy, use the skill's page on that machine (**Compare…**, **Keep this version**, or install from there), where every overwrite asks first.
 - A library that has never used Kiln Cloud lists your account's libraries and offers **Join**. Joining links this library to the account library without installing, approving or replacing anything.
 - **Export…** saves the readable versions you select in one or more files. See [export and deletion](#subscription-export-and-deletion).
 - **Publish to GitHub…** (libraries on GitHub only) is how a revision received from Kiln Cloud and approved here reaches your repository. Confirm the exact revision. Changing the model invocation flag doesn't release a held approval. Your own approvals publish as before. See [GitHub publication consent](KILN_CLOUD_GITHUB_HOLD.md).
 
 ### When versions disagree
 
-In **Machines → Skills in Kiln Cloud**, choose **Needs a look** to find differences. If you edited an installed file outside Kiln, use **Compare… → Keep these changes** on the skill page to bring that edit into your library first.
+In **Machines → Skills in Kiln Cloud**, choose **Needs a look** to find differences. If you edited an installed file outside Kiln, use **Compare… → Keep this version** on the skill page to bring that edit into your library first.
 
 Use **Compare changes…** on a conflicting or customized skill. Kiln compares **This machine**, **Original** and **Kiln Cloud**. Without a verified original, review the whole text together.
 
@@ -857,7 +861,7 @@ In the hosted pilot, choose **Anyone with the link**. Send the expiring link pri
 - MCP servers are installed into client configs, never started or tested by Kiln. Which servers are installed is recorded on this machine only (receipts), not in the library, so another machine installs them from its own item pages. Secrets stay in each machine's environment.
 - Usage reads Claude Code's and Codex's session logs on this machine only; Copilot's aren't read, other machines' use isn't combined, and a Codex skill the agent chose itself is inferred from a SKILL.md read. Dollar figures are estimates from list prices, not billing.
 - Kiln has no SSH command runner or unattended remote installer. The hosted pilot keeps [requests between machines](#requests-between-machines) paused. A self-managed service can allow a report refresh with a one-way grant and confirmation on the receiver. Remote installs remain blocked without verified signed releases.
-- The 0.27.4 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
+- The 0.28.0 Windows installer is unsigned and the full Windows release matrix is uncertified. The macOS builds are ad-hoc signed, unnotarized and untested on a real Mac. The Linux build has been tried on one Arch Linux desktop.
 
 See [implementation and verification](IMPLEMENTATION.md) for earlier checks of the local workflow.
 

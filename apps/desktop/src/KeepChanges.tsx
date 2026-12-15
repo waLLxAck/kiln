@@ -18,24 +18,18 @@ export const canKeep = (copy?: Installation) => Boolean(copy && copy.targetId &&
 export const keepExplanation = 'Keep these changes saves this folder as a new draft of the same item, so nothing edited here is lost. The folder is left as it is; you can then approve the draft and install it everywhere.';
 
 const conflicted = (error: unknown) => String(error instanceof Error ? error.message : error).startsWith('REVISION_CONFLICT');
-const plain = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^[A-Z_]+: /, '');
+export const plain = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^[A-Z_]+: /, '');
 /**
  * Saves the copy as a draft of the revision the user was looking at. When the item changed in the meantime nothing is
  * overwritten: `reload` brings the new revision in and the user keeps the copy again after looking at it.
  */
-async function keepCopy(item: Item, targetId: string, reload?: () => Promise<void>) {
+export async function keepCopy(item: Item, targetId: string, reload?: () => Promise<void>) {
   try { return await api<KeepResult>('deploy.keepCopy', { itemId: item.id, targetId, expect: item.revision }); }
   catch (error) {
     if (!conflicted(error) || !reload) throw new Error(plain(error));
     await reload();
     throw new Error(`${item.title} changed since you opened it, so nothing was kept. Kiln reloaded it: compare the copy again, then keep it.`);
   }
-}
-
-/** The "Keep these changes" button inside a dialog; on success the dialog shows `KeptDialog` in its place. */
-export function KeepButton({ item, targetId, disabled, onKept, onError, reload }: { item: Item; targetId: string; disabled?: boolean; onKept: (result: KeepResult) => void; onError: (message: string) => void; /** Re-reads the library when the item changed meanwhile. */ reload?: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  return <button className="button" disabled={disabled || busy} title={keepExplanation} onClick={async () => { setBusy(true); onError(''); try { onKept(await keepCopy(item, targetId, reload)); } catch (e) { onError(plain(e)); setBusy(false); } }}><Save size={14} />{busy ? 'Keeping…' : 'Keep these changes'}</button>;
 }
 
 /**

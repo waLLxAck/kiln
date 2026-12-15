@@ -13,7 +13,7 @@ import { useAgentJob, type JobLike } from './agent-job';
 
 /** Announces a new run. Detail listens to jump to the tab where that kind of result appears. */
 export function agentStarted(kind: AgentKind) { window.dispatchEvent(new CustomEvent('kiln:agent-started', { detail: { kind } })); }
-const heading: Record<AgentKind, string> = { capture: 'notes', trial: 'experiment', derive: 'skill draft', distill: 'source analysis', chat: 'reply', score: 'score', tune: 'Tune', 'distill-repo': 'repository analysis' };
+const heading: Record<AgentKind, string> = { capture: 'notes', trial: 'experiment', derive: 'skill draft', distill: 'source analysis', chat: 'reply', score: 'score', tune: 'Tune', 'distill-repo': 'repository analysis', compare: 'comparison' };
 const entryLabel: Record<string, string> = { ...Object.fromEntries(Object.entries(entryTypeInfo).map(([type, info]) => [type, info.plural])), skill: 'skills' };
 const stepIcon: Record<AgentStep['kind'], typeof Terminal> = { status: Loader2, message: MessageSquare, reasoning: Brain, command: Terminal, search: Search, file: FileText, tool: Wrench, todo: ListChecks, error: AlertTriangle };
 export const tokens = (n: number) => n >= 10000 ? `${Math.round(n / 1000)}k` : n.toLocaleString();
@@ -147,7 +147,7 @@ function TuneOutcome({ job, onReview }: { /** The full record: the summary has n
 export function AgentPanel({ itemId, jobs, kinds, onOpen, onOpenCollection, collections, onReviewTune }: { itemId: string; jobs: AgentJobSummary[]; kinds?: AgentKind[]; onOpen: (id: string) => void; onOpenCollection?: (name: string) => void; /** Current collections: a run's collection may have been renamed or deleted since. */ collections?: string[]; /** Opens a Tune run's diff (Score.tsx's TuneReview). */ onReviewTune?: (jobId: string) => void }) {
   const [error,setError] = useState('');
   // A finished score lives on in the score panel; its card would say the same thing twice.
-  const relevant = jobs.filter(job => job.itemId === itemId && job.kind !== 'chat' && (!kinds || kinds.includes(job.kind)) && !(job.kind === 'score' && job.status === 'completed'));
+  const relevant = jobs.filter(job => job.itemId === itemId && job.kind !== 'chat' && job.kind !== 'compare' && (!kinds || kinds.includes(job.kind)) && !(job.kind === 'score' && job.status === 'completed'));
   return <>{error && <p className="error-box">{error}</p>}{relevant.map(job => <RunCard key={job.id} job={job} onOpen={onOpen} onOpenCollection={onOpenCollection} collections={collections} onReviewTune={onReviewTune} onError={setError} />)}</>;
 }
 /** One run's card. Its steps and result come from the full record, read while the card is shown. */
@@ -163,6 +163,7 @@ function RunCard({ job, onOpen, onOpenCollection, collections, onReviewTune, onE
     {result && full && ('report' in result ? <TuneOutcome job={full} onReview={onReviewTune} />
       : 'improvements' in result ? <p>Scored {result.score}/100</p>
       : 'entries' in result ? <><p>{result.summary}</p><p><b>Takeaway:</b> {result.takeaway}</p><p className="distill-counts">{Object.entries(result.entries.reduce<Record<string, number>>((acc, e) => { acc[e.type] = (acc[e.type] ?? 0) + 1; return acc; }, {})).map(([type, n]) => <span key={type}>{n} {n === 1 ? type : entryLabel[type] ?? type}</span>)}{!result.entries.length && <span>Nothing reusable found</span>}</p>{result.skipped && <p className="muted">Skipped: {result.skipped}</p>}{job.collection && onOpenCollection && (!collections || collections.includes(job.collection)) && <button className="button" onClick={() => onOpenCollection(job.collection!)}>Open “{job.collection}” <ArrowRight size={14} /></button>}</>
+      : 'differences' in result ? <p>{result.summary}</p>
       : 'summary' in result ? <><p>{result.summary}</p>{result.extractedText && <details><summary>Extracted text</summary><pre className="prompt-preview">{result.extractedText}</pre></details>}<p><b>Next test:</b> {result.nextTest}</p>{result.limitations && <p className="muted">{result.limitations}</p>}</>
       : 'judgement' in result ? <><p><b>{result.judgement}</b> · Agent assessment</p><p>{result.note}</p><pre className="prompt-preview">{result.output}</pre></>
       : 'reply' in result ? <pre className="chat-text">{result.reply}</pre>
