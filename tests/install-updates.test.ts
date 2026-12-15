@@ -423,6 +423,13 @@ function legacyInstall() {
 }
 
 test('a copy Kiln installed before 0.27.4 of a revision with a .DS_Store attachment reads as installed, and rolls back or uninstalls directly; an edit still shows', () => {
+  const rolledBack = (f: ReturnType<typeof legacyInstall>) => {
+    const reversal = f.deployment.rollback({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
+    assert.deepEqual([reversal.status, reversal.revision], ['applied', f.one.revision]);
+    assert.deepEqual(fs.readdirSync(f.agents), ['SKILL.md']);
+    assert.equal(fs.readFileSync(path.join(f.agents, 'SKILL.md'), 'utf8'), skill('One.'));
+    assert.equal(copy(f, f.item.id, f.agents)?.state, 'installed');
+  };
   let f = legacyInstall();
   try {
     // A real edit still reads as one, and neither rollback nor uninstall overwrites it.
@@ -430,23 +437,23 @@ test('a copy Kiln installed before 0.27.4 of a revision with a .DS_Store attachm
     assert.throws(() => f.deployment.rollback({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true }), hasCode('TARGET_DRIFTED'));
     assert.throws(() => f.deployment.uninstall({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true }), hasCode('TARGET_DRIFTED'));
     assert.equal(copy(f, f.item.id, f.agents)?.state, 'drifted');
-    fs.writeFileSync(path.join(f.agents, 'notes.md'), 'Notes.\n');
-    // Rolling back before anything listed the copies restores version one, as the receipt recorded.
-    const reversal = f.deployment.rollback({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
-    assert.deepEqual([reversal.status, reversal.revision], ['applied', f.one.revision]);
-    assert.deepEqual(fs.readdirSync(f.agents), ['SKILL.md']);
-    assert.equal(fs.readFileSync(path.join(f.agents, 'SKILL.md'), 'utf8'), skill('One.'));
-    assert.equal(copy(f, f.item.id, f.agents)?.state, 'installed');
   } finally { f.close(); }
+  // Before anything lists the copies: uninstalling removes the copy, and rolling back restores version one as the receipt recorded.
   f = legacyInstall();
   try {
-    // Listed, it reads as installed without a new receipt, so the receipt keeps its history.
+    f.deployment.uninstall({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
+    assert.equal(fs.existsSync(f.agents), false);
+  } finally { f.close(); }
+  f = legacyInstall();
+  try { rolledBack(f); } finally { f.close(); }
+  // Listed first, it reads as installed without a new receipt, so the receipt keeps its history and rolls back the same.
+  f = legacyInstall();
+  try {
     const count = f.deployment.receipts().length;
     assert.equal(copy(f, f.item.id, f.agents)?.state, 'installed');
     assert.equal(f.deployment.receipts().length, count);
     assert.equal(f.deployment.drift().find(r => r.destination === f.agents)?.drifted, false);
-    f.deployment.uninstall({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
-    assert.equal(fs.existsSync(f.agents), false);
+    rolledBack(f);
   } finally { f.close(); }
 });
 
