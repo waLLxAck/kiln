@@ -8,6 +8,7 @@ import { DeploymentService } from '../packages/deployment/service';
 import { WorkbenchError } from '../packages/domain/errors';
 import { validateContent } from '../packages/domain/content';
 import { digest } from '../packages/storage/files';
+import { comparisonFingerprint } from '../packages/agent/compare';
 import { randomUUID } from 'node:crypto';
 
 // Update installed copies, and keep changes made outside Kiln.
@@ -476,5 +477,25 @@ test('a comparison says what Kiln installed, when the copy last changed and whic
     const older = f.deployment.compare({ itemId: item.id, targetId: f.codex.id });
     assert.deepEqual(older.same && { revision: older.same.revision, approved: older.same.approved }, { revision: first, approved: true });
     assert.equal(older.revision, f.wb.getItem(item.id).revision);
+  } finally { f.close(); }
+});
+
+test('the dialog gets a long file cut and the agent gets it whole, with the same fingerprint, which an edit past the cut still changes', () => {
+  const f = fixture();
+  try {
+    const long = 'A line of the guide.\n'.repeat(12_000);
+    const item = f.wb.create({ title: 'Long guide', kind: 'skill', content: skill('Read guide.md.'), files: { 'guide.md': Buffer.from(long).toString('base64') } });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    fs.writeFileSync(path.join(f.agents, 'guide.md'), long + 'An ending added here.\n');
+    const shown = f.deployment.compare({ itemId: item.id, targetId: f.codex.id }), whole = f.deployment.compare({ itemId: item.id, targetId: f.codex.id, full: true });
+    const guide = (c: typeof shown) => c.files.find(file => file.path === 'guide.md')!;
+    assert.match(guide(shown).installed!, /… truncated for display$/);
+    assert.equal(guide(whole).installed, long + 'An ending added here.\n');
+    assert.equal(comparisonFingerprint(shown), comparisonFingerprint(whole), 'an explanation made from whole files is current in the dialog');
+    // The same length, edited past the cut: the dialog's text is unchanged, the fingerprint is not.
+    fs.writeFileSync(path.join(f.agents, 'guide.md'), long + 'An ending changed here.\n'.slice(0, 22));
+    const later = f.deployment.compare({ itemId: item.id, targetId: f.codex.id });
+    assert.equal(guide(later).installed, guide(shown).installed);
+    assert.notEqual(comparisonFingerprint(later), comparisonFingerprint(shown));
   } finally { f.close(); }
 });

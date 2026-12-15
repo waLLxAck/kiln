@@ -25,7 +25,7 @@ function fixture() {
   const rollout = path.join(codexHome, 'sessions', '2026', '12', '15', `rollout-2026-12-15T10-00-00-${thread}.jsonl`);
   const item = wb.create({ title: 'Video review', kind: 'skill', content: '---\nname: video-review\ndescription: Review a video.\n---\n\nRun `video --help` first.\n', files: {}, collection: 'Personal', source: '', licence: 'Unknown' });
   const comparison = (installed: string): Comparison => ({
-    destination: path.join(root, 'claude', 'skills', 'video-review'), revision: item.revision, exists: true, linkedTo: null,
+    destination: path.join(root, 'claude', 'skills', 'video-review'), revision: item.revision, exists: true, installedHash: `state of ${installed}`, linkedTo: null,
     changedAt: '2026-12-10T10:02:00Z', savedAt: '2026-11-18T09:17:00Z', approved: true, wrote: null, same: null,
     files: [
       { path: 'SKILL.md', status: 'changed', text: true, library: wb.getRevision(item.id).content, installed, librarySize: 80, installedSize: 120 },
@@ -88,6 +88,28 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     assert.deepEqual(service.compareThread({ itemId: item.id, targetId: item.id }).map(j => j.id), [again.id]);
     assert.notEqual(service.job({ id: again.id }).compare!.fingerprint, done.compare!.fingerprint);
     assert.deepEqual(service.compareThread({ itemId: item.id, targetId: '00000000-0000-4000-8000-000000000999' }), []);
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a conversation whose first turn was archived still opens, and its follow-ups still find it', async () => {
+  const { root, wb, item, rollout, comparison, close } = fixture();
+  try {
+    const runner = async (input: RunInput) => {
+      if (!input.resume && !input.prompt.includes('<question>')) { input.onEvent({ type: 'thread.started', thread_id: thread }); fs.mkdirSync(path.dirname(rollout), { recursive: true }); fs.writeFileSync(rollout, '{}\n'); return explained; }
+      return 'Still the installed copy.';
+    };
+    const installed = 'Edited.\n';
+    const service = new AgentService(wb, () => {}, runner, async () => []);
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison(installed)); await wait(service);
+    const follow = service.compare({ itemId: item.id, targetId: item.id, question: 'Why?', conversationId: first.conversationId }, comparison(installed)); await wait(service);
+    // Archiving keeps an item's newest run of each kind: here the follow-up stays and the first turn moves to the archive.
+    const jobs = path.join(wb.local, 'agent-jobs'), archive = path.join(jobs, 'archive', item.id);
+    fs.mkdirSync(archive, { recursive: true }); fs.renameSync(path.join(jobs, `${first.id}.json`), path.join(archive, `${first.id}.json`));
+    const reopened = new AgentService(wb, () => {}, runner, async () => []);
+    assert.deepEqual(reopened.compareThread({ itemId: item.id, targetId: item.id }).map(j => j.id), [first.id, follow.id]);
+    const more = reopened.compare({ itemId: item.id, targetId: item.id, question: 'And now?', conversationId: first.conversationId }, comparison(installed)); await wait(reopened);
+    assert.equal(reopened.job({ id: more.id }).status, 'completed', reopened.job({ id: more.id }).error);
+    assert.deepEqual(reopened.compareThread({ itemId: item.id, targetId: item.id }).map(j => j.id), [first.id, follow.id, more.id]);
   } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

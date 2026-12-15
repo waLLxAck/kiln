@@ -71,7 +71,7 @@ parentPort!.on('message', request => {
       else if (request.method === 'rpc' && request.args[0] === 'agent.start') data = agent.start(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.chat') data = agent.chat(request.args[1]);
       // What changed?: the agent reads the same comparison the dialog shows, read again now.
-      else if (request.method === 'rpc' && request.args[0] === 'agent.compare') data = agent.compare(request.args[1], await router.call('deploy.compare', request.args[1]) as Comparison);
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compare') data = agent.compare(request.args[1], await router.call('deploy.compare', { ...request.args[1], full: true }) as Comparison);
       else if (request.method === 'rpc' && request.args[0] === 'agent.compareThread') data = agent.compareThread(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.exportSession') data = agent.exportSession(request.args[1].id);
       else if (request.method === 'rpc' && request.args[0] === 'agent.jobs') data = agent.list();

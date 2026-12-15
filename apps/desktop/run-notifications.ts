@@ -27,6 +27,6 @@ export async function notifyRunFinished(event: RunFinished, options: { window: (
  * result and cancels the event; while setup is showing (no status bar) the item opens the ordinary way.
  */
 export function openRunScript(event: RunFinished) {
-  const detail = JSON.stringify({ id: event.id, itemId: event.itemId, kind: event.kind });
+  const detail = JSON.stringify({ id: event.id, itemId: event.itemId, kind: event.kind, ...(event.compare ? { compare: event.compare } : {}) });
   return `if (window.dispatchEvent(new CustomEvent('kiln:open-run', { cancelable: true, detail: ${detail} }))) location.hash = ${JSON.stringify('item=' + encodeURIComponent(event.itemId) + '&open=' + Date.now())}; true`;
 }

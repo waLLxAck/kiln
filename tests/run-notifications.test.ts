@@ -128,3 +128,10 @@ test('notices name the kind of run and its result; user cancellations and interr
   assert.equal(notice({ kind: 'trial', status: 'interrupted' }), null);
   assert.equal(runFinished({ ...base, kind: 'chat', status: 'completed', itemId: 'gone' } as AgentJob, title).itemTitle, 'Chat reply');
 });
+
+test('a finished What changed? names its copy, which the notification and Runs → Open use to open that copy’s dialog', () => {
+  const job = { id: 'a', itemId: 'i', revision: 'r', provider: 'claude', startedAt: '', phase: '', model: '', effort: '', steps: [], kind: 'compare', status: 'completed', compare: { targetId: 't', label: 'Claude', fingerprint: 'f' } } as unknown as AgentJob;
+  const event = runFinished(job, () => 'Rea review');
+  assert.deepEqual(event.compare, { targetId: 't' });
+  assert.equal(runNotice(event)!.body, 'The explanation is ready in the copy’s dialog.');
+});

@@ -476,8 +476,8 @@ export class AgentService {
     if ([...this.jobs.values()].some(j => j.kind === 'compare' && j.itemId === item.id && j.compare?.targetId === data.targetId && activeRun(j))) throw new Error('Wait for the current answer before asking again.');
     if (question && !data.conversationId) throw new Error('Ask What changed? first, then ask about the answer.');
     const conversationId = question ? data.conversationId! : randomUUID();
-    const turns = question ? [...this.jobs.values()].filter(j => j.kind === 'compare' && j.conversationId === conversationId).sort((a, b) => a.startedAt.localeCompare(b.startedAt)) : [];
-    if (question && (!turns.length || turns[0].itemId !== item.id || turns[0].compare?.targetId !== data.targetId)) throw new Error('This conversation is about another copy. Ask What changed? again.');
+    const turns = question ? this.compareTurns(item.id, data.targetId).filter(j => j.conversationId === conversationId) : [];
+    if (question && !turns.length) throw new Error('This conversation is about another copy. Ask What changed? again.');
     const previous = turns.filter(j => j.status === 'completed' && j.threadId).at(-1);
     if (previous && data.provider && data.provider !== previous.provider) throw new Error(`This conversation runs on ${providerLabel[previous.provider]}. Ask What changed? again to switch to ${providerLabel[data.provider]}.`);
     const provider = previous?.provider ?? turns[0]?.provider ?? data.provider ?? this.wb.settings().agentProvider, label = providerLabel[provider];
@@ -500,9 +500,17 @@ export class AgentService {
   /** The latest "What changed?" conversation about one copy, oldest turn first, or none. */
   compareThread(input: unknown): AgentJob[] {
     const data = z.object({ itemId: idSchema, targetId: idSchema }).parse(input);
-    const turns = [...this.jobs.values()].filter(j => j.kind === 'compare' && j.itemId === data.itemId && j.compare?.targetId === data.targetId).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    const turns = this.compareTurns(data.itemId, data.targetId);
     const latest = turns.filter(j => !j.question).at(-1);
     return latest ? turns.filter(j => j.conversationId === latest.conversationId) : [];
+  }
+  /**
+   * "What changed?" turns about one copy, oldest first, from memory and the archive: `archiveOld` keeps an item's newest run of each
+   * kind, so a conversation's first turn can be archived while its latest follow-up is not.
+   */
+  private compareTurns(itemId: string, targetId: string) {
+    const mine = (j: AgentJob) => j.kind === 'compare' && j.itemId === itemId && j.compare?.targetId === targetId;
+    return [...[...this.jobs.values()].filter(mine), ...this.archived(itemId).filter(j => mine(j) && !this.jobs.has(j.id))].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
   /** Items whose revision differs from `before`, newest edits first; items that did not exist are listed as created. Trash excluded. */
   private changesSince(before: Map<string, string>): ChatChange[] {

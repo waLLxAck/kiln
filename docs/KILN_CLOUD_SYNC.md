@@ -24,7 +24,7 @@ authorized manual reports and publications can continue while setup is deferred.
    **Needs attention** comes first and stays open. A skill blocked by a copy here names the folder and the problem:
    edited after Kiln installed it, a different or unmanaged copy, a link, or a moved copy. **Resolve…** opens that
    copy over setup with both versions side by side. Choose **Keep this version** (a new draft), **Use this version**
-   (the approved one) or **Remove anyway**. A moved or deleted copy offers **Install again** or **Forget it**. Setup then checks again
+   (the approved one) or **Remove anyway** (**Remove link** for a link). A moved or deleted copy offers **Install again** or **Forget it**. Setup then checks again
    in place and keeps your other choices. The sidebar **Kiln Cloud** panel and the skill's **Machines and versions**
    in **Library** list the same copies with the same **Resolve…**.
    Under **Selected machines**, review peer assignments and opt into extras here. Existing assignments here
