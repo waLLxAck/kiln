@@ -111,6 +111,8 @@ export class DeploymentService {
   private batchApprovals?: Approval[];
   /** Installed copies' state hashes, re-read only when a copy's files change (copies.ts). */
   private readonly states: CopyStates;
+  /** `legacyCopyHash` per revision hash: revisions never change, so each is read once. */
+  private readonly legacyCopies = new Map<string, string | null>();
   constructor(private wb: Workbench) { this.states = new CopyStates(wb.local); }
   private get facts(): RevisionFactsCache { return factsCache(this.wb); }
   private receiptState() {
@@ -659,11 +661,13 @@ export class DeploymentService {
    * another machine, or without Keep these changes), or written back by another tool. There is nothing to decide, so it is recorded
    * as that revision, as Update would, and reads as installed (or outdated, for an older approval) instead of edited. Nothing on
    * disk changes. Skipped at once, without waiting, while another process holds the library lock; the next read records it.
+   * The same records an unchanged copy of a revision whose receipt counted an attachment a copy is read without (`legacyCopyHash`).
    */
   private settle(item: Item, target: Target, destination: string, owned: Receipt, current: string, approvals: Approval[]): Receipt | undefined {
     const revisions = [...new Set(approvals.filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(a => a.revision))];
-    const revision = revisions.find(hash => { try { return this.facts.get(item, hash).rendered === current; } catch { return false; } });
+    const revision = revisions.find(hash => { try { return this.facts.get(item, hash).rendered === current; } catch { return false; } })
+      ?? (owned.itemId === item.id && revisions.includes(owned.revision) && this.legacyCopyHash(item, owned.revision) === current ? owned.revision : undefined);
     if (!revision) return undefined;
     try {
       return underLock(this.wb.canonical, () => {
@@ -674,6 +678,21 @@ export class DeploymentService {
         return receipt;
       }, 0);
     } catch { return undefined; }
+  }
+  /**
+   * For a revision with an attachment named __pycache__ or .DS_Store, which only Kiln before 0.27.4 approved and installed: the state
+   * hash of its installed copy, which is read without those (DISPOSABLE_ENTRIES), while its receipt counted them. Null for any other.
+   */
+  private legacyCopyHash(item: Item, hash: string) {
+    if (!this.legacyCopies.has(hash)) {
+      let copy: string | null = null;
+      try {
+        const revision = this.wb.getRevision(item.id, hash), disposable = (name: string) => name.split('/').some(part => DISPOSABLE_ENTRIES.includes(part));
+        if (revision.kind === 'skill' && Object.keys(revision.files).some(disposable)) copy = this.renderedHash({ ...revision, files: Object.fromEntries(Object.entries(revision.files).filter(([name]) => !disposable(name))) });
+      } catch { /* An unreadable revision has no copy to match. */ }
+      this.legacyCopies.set(hash, copy);
+    }
+    return this.legacyCopies.get(hash);
   }
   /** Records Kiln ownership of a folder whose bytes already equal the revision, so it can later be updated or removed like any install. */
   private adopt(target: Target, item: Item, revision: Revision, destination: string) {
@@ -706,11 +725,8 @@ export class DeploymentService {
     let setAside: string | null = null, receipt: Receipt | null = null, method: 'installed' | 'updated' | 'adopted' | 'unchanged' = 'installed';
     let link: string | null = null;
     if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
-      if (fs.lstatSync(destination).isSymbolicLink()) {
-        link = fs.readlinkSync(destination); this.removeLink(destination);
-        // A link another installer put where Kiln's copy was ends that copy, as a copy deleted outside Kiln does.
-        if (this.latest(destination)) this.setAside(destination, target, true);
-      } else {
+      if (fs.lstatSync(destination).isSymbolicLink()) { link = fs.readlinkSync(destination); this.removeLink(destination); }
+      else {
         const owned = this.latest(destination), current = this.currentState(destination), wanted = this.renderedHash(revision);
         const mine = this.owns(owned, item.id);
         if (owned?.itemId === item.id && current === wanted) { receipt = owned; method = 'unchanged'; }
@@ -727,6 +743,8 @@ export class DeploymentService {
       this.setAside(destination, target, true);
     }
     try {
+      // A link another installer put where Kiln's copy was ends that copy, as a copy deleted outside Kiln does.
+      if (link !== null && this.latest(destination)) this.setAside(destination, target, true);
       receipt ??= this.batch(() => {
         const plan = this.plan({ itemId: item.id, revision: revision.hash, targetId: target.id });
         invariant(!plan.blocked, 'TARGET_BLOCKED', plan.blocked ?? 'Destination blocked.');
