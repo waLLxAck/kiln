@@ -198,7 +198,7 @@ Opening an item shows one page: a compact header, the content, and a rail on the
 
 A link (symlink or junction) to a folder holding a different version, such as Claude's folder linking into another client's own skills folder, opens with the file comparison, which names the folder it points to. **Keep these changes** saves that folder's version as a new draft. **Approve & install** then puts a real copy of it in place of the link, so the client keeps using the same files, and leaves the linked folder as it is.
 
-Python's bytecode cache (`__pycache__`, made when a skill's script runs) and Finder's `.DS_Store` are not part of a copy. They never make it read as edited or different, Keep leaves them out without a warning, and removing or updating the copy removes them with it.
+Python's bytecode cache (`__pycache__`, made when a skill's script runs) and Finder's `.DS_Store` are not part of a copy. They never make it read as edited or different, Keep leaves them out without a warning, and removing or updating the copy removes them with it. The library leaves them out of an item's working files as well, and an attachment named either one is a problem to fix before approving or installing.
 
 A copy Kiln installed that changed since, but now holds exactly an approved version of the skill, isn't an edit. For example, the edit was approved without **Keep these changes**, or on another machine, or another tool put an approved version back. Kiln records it as that version without asking: it reads as installed, or as **update available** for an older approval. Nothing on disk changes.
 

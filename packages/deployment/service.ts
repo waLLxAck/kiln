@@ -704,9 +704,13 @@ export class DeploymentService {
       item = this.wb.getItem(item.id);
     }
     let setAside: string | null = null, receipt: Receipt | null = null, method: 'installed' | 'updated' | 'adopted' | 'unchanged' = 'installed';
+    let link: string | null = null;
     if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
-      if (fs.lstatSync(destination).isSymbolicLink()) this.removeLink(destination);
-      else {
+      if (fs.lstatSync(destination).isSymbolicLink()) {
+        link = fs.readlinkSync(destination); this.removeLink(destination);
+        // A link another installer put where Kiln's copy was ends that copy, as a copy deleted outside Kiln does.
+        if (this.latest(destination)) this.setAside(destination, target, true);
+      } else {
         const owned = this.latest(destination), current = this.currentState(destination), wanted = this.renderedHash(revision);
         const mine = this.owns(owned, item.id);
         if (owned?.itemId === item.id && current === wanted) { receipt = owned; method = 'unchanged'; }
@@ -722,11 +726,17 @@ export class DeploymentService {
       // nothing is there to lose: close the old ownership so the plan creates the folder again.
       this.setAside(destination, target, true);
     }
-    receipt ??= this.batch(() => {
-      const plan = this.plan({ itemId: item.id, revision: revision.hash, targetId: target.id });
-      invariant(!plan.blocked, 'TARGET_BLOCKED', plan.blocked ?? 'Destination blocked.');
-      return this.apply({ planId: plan.id, expectState: plan.expectedState, confirm: true });
-    });
+    try {
+      receipt ??= this.batch(() => {
+        const plan = this.plan({ itemId: item.id, revision: revision.hash, targetId: target.id });
+        invariant(!plan.blocked, 'TARGET_BLOCKED', plan.blocked ?? 'Destination blocked.');
+        return this.apply({ planId: plan.id, expectState: plan.expectedState, confirm: true });
+      });
+    } catch (error) {
+      // The client keeps using what the link pointed to when nothing took its place.
+      if (link !== null && !fs.lstatSync(destination, { throwIfNoEntry: false })) try { fs.symlinkSync(link, destination, 'junction'); } catch { /* reported below as the install's own error */ }
+      throw error;
+    }
     this.rememberInstall(item, target, true);
     return { destination, method, setAside, receipt, provider: target.provider };
   }

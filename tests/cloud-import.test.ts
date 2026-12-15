@@ -112,10 +112,10 @@ test('A freezes exactly one approved revision: unapproved, stale, revoked and un
     assert.equal(a.call('cloudLocal.freeze', { itemId: keyed.id, revision: keyed.revision, expect: flagged.digest, acknowledgeFindings: true, confirm: true }).bundle.authoring.content.includes('AKIA'), true);
 
     // Material that never leaves a machine blocks freezing; only an explicit cleaned draft removes it, for review.
-    const littered = create(a, 'tidy-notes', { files: { '.DS_Store': b64('mac'), 'node_modules/pkg/index.js': b64('x'), 'notes.md': b64('# Notes\n') } }); approve(a, littered.id);
+    const littered = create(a, 'tidy-notes', { files: { 'Thumbs.db': b64('win'), 'node_modules/pkg/index.js': b64('x'), 'notes.md': b64('# Notes\n') } }); approve(a, littered.id);
     const dirty: FreezePreview = a.call('cloudLocal.previewFreeze', { itemId: littered.id, revision: littered.revision });
     assert.deepEqual(dirty.blocked.map(b => b.code), ['SCRUB_CHANGES_IDENTITY']);
-    assert.deepEqual(dirty.scrub.map(c => c.kind === 'file' ? c.path : c.kind), ['.DS_Store', 'node_modules/pkg/index.js']);
+    assert.deepEqual(dirty.scrub.map(c => c.kind === 'file' ? c.path : c.kind), ['Thumbs.db', 'node_modules/pkg/index.js']);
     assert.throws(() => a.call('cloudLocal.freeze', { itemId: littered.id, revision: littered.revision, expect: dirty.digest, confirm: true }), code('SCRUB_CHANGES_IDENTITY'));
     assert.equal(a.wb.getItem(littered.id).revision, littered.revision, 'nothing was changed by previewing or refusing');
     const cleaned = a.call('cloudLocal.saveCleanedDraft', { itemId: littered.id, revision: littered.revision, expect: dirty.digest, confirm: true });

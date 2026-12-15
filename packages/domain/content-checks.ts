@@ -6,6 +6,14 @@ import type { Authoring } from '../protocol/schema';
 /** One problem found in an item's text, with the 1-based line it is about when there is one. */
 export type ContentCheck = { message: string; line?: number };
 type Checked = Pick<Authoring, 'kind' | 'content' | 'files' | 'agent'>;
+/**
+ * The entries that tools and the OS write next to a skill's files and write again when needed: Python's bytecode cache
+ * (running a skill's script makes one) and Finder's folder settings. They are never part of an item: imports and the library's
+ * working files leave them out, and no attachment may be named so (contentChecks). An installed copy is read without them
+ * everywhere (its state hash, the comparison, Keep), so they never make it read as edited, and removing a copy takes them with
+ * it. A repository or dependencies stay part of a copy: they make it differ, so nothing deletes them unasked.
+ */
+export const DISPOSABLE_ENTRIES = ['__pycache__', '.DS_Store'];
 
 /** 1-based line number of a character offset. */
 const lineAt = (text: string, offset: number) => { let line = 1; for (let i = 0; i < offset && i < text.length; i++) if (text.charCodeAt(i) === 10) line++; return line; };
@@ -44,6 +52,10 @@ export function contentChecks(value: Checked): ContentCheck[] {
   }
   if (value.kind === 'link') {
     try { const url = new URL(value.content.trim().split('\n')[0]); if (!['http:', 'https:'].includes(url.protocol)) problems.push({ message: 'Links must use HTTP or HTTPS.', line: 1 }); } catch { problems.push({ message: 'The first line must be a valid web URL.', line: 1 }); }
+  }
+  for (const name of Object.keys(value.files)) {
+    const entry = name.split('/').find(part => DISPOSABLE_ENTRIES.includes(part));
+    if (entry) problems.push({ message: `Remove the attachment ${name}: ${entry === '.DS_Store' ? 'macOS writes .DS_Store' : 'Python writes __pycache__'} by itself, and installed copies leave it out.` });
   }
   if (value.kind === 'mcp') problems.push(...mcpChecks(value.content));
   if (value.kind === 'reference' && !value.content.trim()) problems.push({ message: 'Add an absolute file path. This is a reference, not a backup.', line: 1 });
