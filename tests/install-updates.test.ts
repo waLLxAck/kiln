@@ -395,31 +395,57 @@ test('an attachment named __pycache__ or .DS_Store is a problem to fix before ap
   } finally { f.close(); }
 });
 
-test('a copy Kiln installed before 0.27.4 of a revision with a .DS_Store attachment reads as installed and can be removed; an edit to it still shows', () => {
+/**
+ * What Kiln before 0.27.4 left: version one installed, then version two, with a .DS_Store attachment, approved and installed over it.
+ * Version two's receipt counted that file and keeps version one to roll back to.
+ */
+function legacyInstall() {
   const f = fixture();
+  const item = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('One.') });
+  f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+  // Both receipts dated in the past, as they were, so what this test does next comes after them.
+  const one = { ...f.deployment.receipts().at(-1)!, createdAt: new Date(Date.now() - 2000).toISOString() };
+  fs.writeFileSync(path.join(f.wb.local, 'receipts', `${one.id}.json`), JSON.stringify(one));
+  const files = { '.DS_Store': Buffer.from('finder').toString('base64'), 'notes.md': Buffer.from('Notes.\n').toString('base64') };
+  const two = edit(f.wb, item.id, skill('Two.')).revision;
+  f.wb.update({ id: item.id, expect: two, summary: 'Notes', value: { ...f.wb.authoring(item.id), files } });
+  const revision = f.wb.getItem(item.id).revision;
+  const approvals = path.join(f.wb.canonical, 'approvals'), [file] = fs.readdirSync(approvals);
+  const record = JSON.parse(fs.readFileSync(path.join(approvals, file), 'utf8')), id = randomUUID();
+  fs.writeFileSync(path.join(approvals, `${id}.json`), JSON.stringify({ ...record, id, revision }));
+  fs.writeFileSync(path.join(f.agents, 'SKILL.md'), skill('Two.'));
+  for (const [name, value] of Object.entries(files)) fs.writeFileSync(path.join(f.agents, name), Buffer.from(value, 'base64'));
+  const receipt = { ...one, id: randomUUID(), planId: randomUUID(), revision, hash: digest({ 'SKILL.md': Buffer.from(skill('Two.')).toString('base64'), ...files }),
+    previousHash: one.hash, previousFiles: { 'SKILL.md': Buffer.from(skill('One.')).toString('base64') }, previousRevision: one.revision, createdAt: new Date(Date.now() - 1000).toISOString() };
+  fs.writeFileSync(path.join(f.wb.local, 'receipts', `${receipt.id}.json`), JSON.stringify(receipt));
+  // A new service, as after a restart: nothing has listed the copies yet.
+  return { ...f, deployment: new DeploymentService(f.wb), item, one, receipt };
+}
+
+test('a copy Kiln installed before 0.27.4 of a revision with a .DS_Store attachment reads as installed, and rolls back or uninstalls directly; an edit still shows', () => {
+  let f = legacyInstall();
   try {
-    // Kiln before 0.27.4 approved and installed a revision with a .DS_Store attachment, and its receipt counted that file.
-    const files = { '.DS_Store': Buffer.from('finder').toString('base64'), 'notes.md': Buffer.from('Notes.\n').toString('base64') };
-    const legacy = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Legacy.'), files });
-    const clean = f.wb.create({ title: 'Other', kind: 'skill', content: skill('Other.').replace('careful-review', 'other-review') });
-    approve(f.wb, clean.id);
-    const approvals = path.join(f.wb.canonical, 'approvals'), [file] = fs.readdirSync(approvals);
-    const record = JSON.parse(fs.readFileSync(path.join(approvals, file), 'utf8')), id = randomUUID();
-    fs.writeFileSync(path.join(approvals, `${id}.json`), JSON.stringify({ ...record, id, itemId: legacy.id, revision: legacy.revision }));
-    fs.mkdirSync(f.agents, { recursive: true });
-    fs.writeFileSync(path.join(f.agents, 'SKILL.md'), skill('Legacy.'));
-    for (const [name, value] of Object.entries(files)) fs.writeFileSync(path.join(f.agents, name), Buffer.from(value, 'base64'));
-    const receipt = { id: randomUUID(), planId: randomUUID(), itemId: legacy.id, revision: legacy.revision, targetId: f.codex.id, destination: f.agents,
-      hash: digest({ 'SKILL.md': Buffer.from(skill('Legacy.')).toString('base64'), ...files }), previousHash: null, previousFiles: null, previousRevision: null, status: 'applied', createdAt: new Date(Date.now() - 60_000).toISOString() };
-    fs.mkdirSync(path.join(f.wb.local, 'receipts'), { recursive: true });
-    fs.writeFileSync(path.join(f.wb.local, 'receipts', `${receipt.id}.json`), JSON.stringify(receipt));
-    // A real edit still reads as one.
+    // A real edit still reads as one, and neither rollback nor uninstall overwrites it.
     fs.appendFileSync(path.join(f.agents, 'notes.md'), 'Local edit.\n');
-    assert.equal(copy(f, legacy.id, f.agents)?.state, 'drifted');
-    // Unchanged, the copy is recorded at the hash it has on disk, so it reads as installed and removing it works.
+    assert.throws(() => f.deployment.rollback({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true }), hasCode('TARGET_DRIFTED'));
+    assert.throws(() => f.deployment.uninstall({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true }), hasCode('TARGET_DRIFTED'));
+    assert.equal(copy(f, f.item.id, f.agents)?.state, 'drifted');
     fs.writeFileSync(path.join(f.agents, 'notes.md'), 'Notes.\n');
-    assert.equal(copy(f, legacy.id, f.agents)?.state, 'installed');
-    assert.equal(f.deployment.removeSkill({ itemId: legacy.id, targetId: f.codex.id, confirm: true }).method, 'uninstalled');
+    // Rolling back before anything listed the copies restores version one, as the receipt recorded.
+    const reversal = f.deployment.rollback({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
+    assert.deepEqual([reversal.status, reversal.revision], ['applied', f.one.revision]);
+    assert.deepEqual(fs.readdirSync(f.agents), ['SKILL.md']);
+    assert.equal(fs.readFileSync(path.join(f.agents, 'SKILL.md'), 'utf8'), skill('One.'));
+    assert.equal(copy(f, f.item.id, f.agents)?.state, 'installed');
+  } finally { f.close(); }
+  f = legacyInstall();
+  try {
+    // Listed, it reads as installed without a new receipt, so the receipt keeps its history.
+    const count = f.deployment.receipts().length;
+    assert.equal(copy(f, f.item.id, f.agents)?.state, 'installed');
+    assert.equal(f.deployment.receipts().length, count);
+    assert.equal(f.deployment.drift().find(r => r.destination === f.agents)?.drifted, false);
+    f.deployment.uninstall({ receiptId: f.receipt.id, expectState: f.receipt.hash, confirm: true });
     assert.equal(fs.existsSync(f.agents), false);
   } finally { f.close(); }
 });
