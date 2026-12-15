@@ -7,6 +7,8 @@ import { Workbench } from '../packages/domain/workbench';
 import { DeploymentService } from '../packages/deployment/service';
 import { WorkbenchError } from '../packages/domain/errors';
 import { validateContent } from '../packages/domain/content';
+import { digest } from '../packages/storage/files';
+import { randomUUID } from 'node:crypto';
 
 // Update installed copies, and keep changes made outside Kiln.
 const skill = (body: string) => `---\nname: careful-review\ndescription: Review a change for correctness and clear evidence.\n---\n\n# Procedure\n${body}\n`;
@@ -354,13 +356,16 @@ test('a link that took the place of a copy Kiln installed can be kept and instal
     fs.symlinkSync(elsewhere, f.claudeCopy, 'junction');
     const kept = f.deployment.keepCopy({ itemId: item.id, targetId: f.claude.id, expect: f.wb.getItem(item.id).revision });
     approve(f.wb, item.id);
-    // An install that fails after the link was removed leaves the link as it was.
-    const plan = f.deployment.plan;
-    f.deployment.plan = () => { throw new WorkbenchError('LIBRARY_BUSY', 'Busy.'); };
-    assert.throws(() => f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true }), hasCode('LIBRARY_BUSY'));
-    f.deployment.plan = plan;
-    assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), true);
-    assert.equal(fs.realpathSync(f.claudeCopy), fs.realpathSync(elsewhere));
+    // An install that fails after the link was removed, closing Kiln's old copy or installing, leaves the link as it was.
+    const service = f.deployment as unknown as Record<'plan' | 'setAside', unknown>;
+    for (const step of ['setAside', 'plan'] as const) {
+      const original = service[step];
+      service[step] = () => { throw new WorkbenchError('LIBRARY_BUSY', 'Busy.'); };
+      assert.throws(() => f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true }), hasCode('LIBRARY_BUSY'));
+      service[step] = original;
+      assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), true, step);
+      assert.equal(fs.realpathSync(f.claudeCopy), fs.realpathSync(elsewhere), step);
+    }
     const installed = f.deployment.installSkill({ itemId: item.id, targetId: f.claude.id, expectRevision: kept.revision, confirm: true });
     assert.equal(installed.method, 'installed');
     assert.equal(fs.lstatSync(f.claudeCopy).isSymbolicLink(), false);
@@ -387,6 +392,35 @@ test('an attachment named __pycache__ or .DS_Store is a problem to fix before ap
     f.wb.refresh();
     assert.equal(f.wb.getItem(clean.id).revision, clean.revision);
     assert.deepEqual(Object.keys(f.wb.getRevision(clean.id).files), ['scripts/run.py']);
+  } finally { f.close(); }
+});
+
+test('a copy Kiln installed before 0.27.4 of a revision with a .DS_Store attachment reads as installed and can be removed; an edit to it still shows', () => {
+  const f = fixture();
+  try {
+    // Kiln before 0.27.4 approved and installed a revision with a .DS_Store attachment, and its receipt counted that file.
+    const files = { '.DS_Store': Buffer.from('finder').toString('base64'), 'notes.md': Buffer.from('Notes.\n').toString('base64') };
+    const legacy = f.wb.create({ title: 'Careful review', kind: 'skill', content: skill('Legacy.'), files });
+    const clean = f.wb.create({ title: 'Other', kind: 'skill', content: skill('Other.').replace('careful-review', 'other-review') });
+    approve(f.wb, clean.id);
+    const approvals = path.join(f.wb.canonical, 'approvals'), [file] = fs.readdirSync(approvals);
+    const record = JSON.parse(fs.readFileSync(path.join(approvals, file), 'utf8')), id = randomUUID();
+    fs.writeFileSync(path.join(approvals, `${id}.json`), JSON.stringify({ ...record, id, itemId: legacy.id, revision: legacy.revision }));
+    fs.mkdirSync(f.agents, { recursive: true });
+    fs.writeFileSync(path.join(f.agents, 'SKILL.md'), skill('Legacy.'));
+    for (const [name, value] of Object.entries(files)) fs.writeFileSync(path.join(f.agents, name), Buffer.from(value, 'base64'));
+    const receipt = { id: randomUUID(), planId: randomUUID(), itemId: legacy.id, revision: legacy.revision, targetId: f.codex.id, destination: f.agents,
+      hash: digest({ 'SKILL.md': Buffer.from(skill('Legacy.')).toString('base64'), ...files }), previousHash: null, previousFiles: null, previousRevision: null, status: 'applied', createdAt: new Date(Date.now() - 60_000).toISOString() };
+    fs.mkdirSync(path.join(f.wb.local, 'receipts'), { recursive: true });
+    fs.writeFileSync(path.join(f.wb.local, 'receipts', `${receipt.id}.json`), JSON.stringify(receipt));
+    // A real edit still reads as one.
+    fs.appendFileSync(path.join(f.agents, 'notes.md'), 'Local edit.\n');
+    assert.equal(copy(f, legacy.id, f.agents)?.state, 'drifted');
+    // Unchanged, the copy is recorded at the hash it has on disk, so it reads as installed and removing it works.
+    fs.writeFileSync(path.join(f.agents, 'notes.md'), 'Notes.\n');
+    assert.equal(copy(f, legacy.id, f.agents)?.state, 'installed');
+    assert.equal(f.deployment.removeSkill({ itemId: legacy.id, targetId: f.codex.id, confirm: true }).method, 'uninstalled');
+    assert.equal(fs.existsSync(f.agents), false);
   } finally { f.close(); }
 });
 
