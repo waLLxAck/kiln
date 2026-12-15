@@ -30,28 +30,30 @@ test('comparing a CRLF folder copy shows only the real change, with the differin
     await page.locator('.item-card', { hasText: /Desktop review skill/ }).click();
     await page.getByRole('button', { name: 'Compare', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('1 of 1 file differ.')).toBeVisible();
-    const diff = dialog.locator('.diff');
-    await expect(diff.locator('pre.removed')).toHaveCount(1);
-    await expect(diff.locator('pre.added')).toHaveCount(1);
-    await expect(diff.locator('pre.removed mark')).toHaveText(['wait']);
-    await expect(diff.locator('pre.added mark')).toHaveText(['pause']);
+    await expect(dialog.getByText('1 of 1 file differ')).toBeVisible();
+    // Side by side: the copy's line on the left, the library's on the right, each with the differing word marked.
+    const diff = dialog.locator('.split-diff');
+    await expect(diff.locator('.split-text.left.changed')).toHaveCount(1);
+    await expect(diff.locator('.split-text.right.changed')).toHaveCount(1);
+    await expect(diff.locator('.split-text.left.changed mark')).toHaveText(['wait']);
+    await expect(diff.locator('.split-text.right.changed mark')).toHaveText(['pause']);
     // The item was only created, never approved, so the comparison names its side as the library draft, not the approved version.
     await expect(diff.locator('.diff-note')).toContainText('the installed copy CRLF, the library draft LF');
-    await expect(dialog.locator('.compare-legend')).toContainText('Only in the library draft');
-    const collapsed = diff.locator('pre.collapsed');
+    await expect(dialog.getByRole('region', { name: 'The library draft' })).toContainText('A draft in your library, not approved yet.');
+    await expect(diff.locator('.split-head.right')).toHaveText('The library draft');
+    const collapsed = diff.locator('.split-collapsed');
     await expect(collapsed).toHaveText(/33 unchanged lines/);
     await page.screenshot({ path: 'test-results/compare-crlf.png' });
     await collapsed.click();
-    await expect(diff.locator('pre.collapsed')).toHaveCount(0);
-    await expect(diff.getByText('Step 1: read the supplied diff and verify every claim.')).toBeVisible();
+    await expect(diff.locator('.split-collapsed')).toHaveCount(0);
+    await expect(diff.locator('.split-text.left', { hasText: 'Step 1: read the supplied diff and verify every claim.' })).toBeVisible();
     // A copy that differs only by line endings says so instead of showing an empty or all-red diff.
     fs.writeFileSync(path.join(destination, 'SKILL.md'), library.replace(/\n/g, '\r\n'));
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'Refresh library' }).click();
     await page.getByRole('button', { name: 'Compare', exact: true }).click();
     await expect(page.getByRole('dialog').locator('.diff-note')).toContainText('Only line endings differ: the installed copy uses CRLF, the library draft uses LF.');
-    await expect(page.getByRole('dialog').locator('.diff pre.removed, .diff pre.added')).toHaveCount(0);
+    await expect(page.getByRole('dialog').locator('.split-text.changed')).toHaveCount(0);
     await page.screenshot({ path: 'test-results/compare-line-endings.png' });
     expect(errors).toEqual([]);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }

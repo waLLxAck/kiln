@@ -33,12 +33,12 @@ export function KindIcon({ kind, size = 19 }: { kind: Item['kind']; size?: numbe
 }
 /** A status or state chip. The stored `captured` status reads as "draft", the word the rest of the app uses. */
 export function Badge({ status }: { status: string }) { return <span className={`badge ${status}`} title={statusHelp[status]}>{(status === 'approved' || status === 'approved_locally') && <Check size={11} />}{status === 'captured' ? 'draft' : status.replaceAll('_', ' ')}</span>; }
-export function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+export function Modal({ title, subtitle, children, onClose, wide = false, full = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean; /** Nearly the whole window: side-by-side comparisons. */ full?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null), titleId = useId();
   const [error, setError] = useState('');
   useEffect(() => { const receive = (event: Event) => setError((event as CustomEvent<string>).detail); window.addEventListener('kiln:error', receive); return () => window.removeEventListener('kiln:error', receive); }, []);
   useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
-  return <dialog ref={ref} className={`modal ${wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby={titleId} onClick={event => { if (event.target === ref.current) onClose(); }}>
+  return <dialog ref={ref} className={`modal ${full ? 'full' : wide ? 'wide' : ''}`} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby={titleId} onClick={event => { if (event.target === ref.current) onClose(); }}>
     <div className="modal-head"><div><h2 id={titleId}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={20} /></button></div>{error && <InlineError error={error} />}{children}
   </dialog>;
 }

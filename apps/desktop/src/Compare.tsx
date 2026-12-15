@@ -1,52 +1,99 @@
-import { useState } from 'react';
-import { FileDiff, FolderOpen, Save } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ChevronRight, FileDiff, Sparkles } from 'lucide-react';
 import type { ComparedFile, Comparison } from '../../../packages/deployment/service';
-import { compareAge } from './compare-age';
+import { compareSides } from '../../../packages/deployment/compare-sides';
+import type { CompareResult } from '../../../packages/agent/compare';
 import { api } from './api';
-import { Modal } from './components';
 import { LoadError, useLoad, Waiting } from './Loading';
-import { LineDiff } from './Diff';
-import { keepExplanation } from './KeepChanges';
+import { SplitDiff } from './Diff';
+import { ExplainChanges } from './ExplainChanges';
+import './compare.css';
 
+/**
+ * Choosing between an installed copy and the library version: one card per side, saying when it changed, where it came from and which
+ * is newer, each with the button that keeps it; below them the files that differ, side by side, the copy on the left in amber and the
+ * library on the right in blue; beside them "What changed?", an agent that explains the difference and recommends a side.
+ */
+
+/** What choosing a side does: the card's button and the sentence under it. */
+export type SideAction = { label: string; note: string; onChoose: () => void; disabled?: boolean };
+export type Recommendation = CompareResult['recommendation'];
 /** The library side of a comparison: the item's current revision, named as a draft until it is approved. */
 const librarySide = (approved: boolean) => approved ? 'the approved version' : 'the library draft';
-const statusLabel = (status: ComparedFile['status'], library: string) => ({ same: 'identical', changed: 'changed', only_library: `only in ${library}`, only_installed: 'only in the installed copy' })[status];
-const kb = (n: number | null) => n === null ? '' : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
 const upper = (text: string) => text[0].toUpperCase() + text.slice(1);
+const kb = (n: number | null) => n === null ? '' : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+const when = (iso: string | null) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'unknown';
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const statusLabel = (status: ComparedFile['status'], library: string) => ({ same: 'Identical', changed: 'Changed', only_library: `Only in ${library}`, only_installed: 'Only in the installed copy' })[status];
+
 function FileView({ file, library }: { file: ComparedFile; library: string }) {
-  if (!file.text) return <p className="muted small">Binary file. {upper(library)} {kb(file.librarySize) || 'absent'} · installed copy {kb(file.installedSize) || 'absent'}.</p>;
-  if (file.status === 'changed') return <LineDiff before={file.installed ?? ''} after={file.library ?? ''} names={{ before: 'the installed copy', after: library }} className="compare-diff" />;
-  if (file.status === 'only_library') return <div className="diff compare-diff"><pre className="added">{file.library}</pre></div>;
-  if (file.status === 'only_installed') return <div className="diff compare-diff"><pre className="removed">{file.installed}</pre></div>;
-  return <div className="diff compare-diff"><pre>{file.library}</pre></div>;
+  if (!file.text) return <p className="muted small compare-binary">Binary file. {upper(library)} {kb(file.librarySize) || 'absent'} · installed copy {kb(file.installedSize) || 'absent'}.</p>;
+  const names = { before: 'the installed copy', after: library };
+  if (file.status === 'only_installed') return <SplitDiff before={file.installed ?? ''} after="" names={names} absent="right" className="compare-diff" />;
+  if (file.status === 'only_library') return <SplitDiff before="" after={file.library ?? ''} names={names} absent="left" className="compare-diff" />;
+  return <SplitDiff before={file.installed ?? ''} after={file.library ?? ''} names={names} className="compare-diff" />;
 }
-/** Summary, file list and per-file diff for one skill folder against the library. Loads on mount; read-only. */
-export function FolderComparison({ itemId, targetId }: { itemId: string; targetId: string }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const reading = useLoad(async () => { const result = await api<Comparison>('deploy.compare', { itemId, targetId }); setOpen(result.files.find(f => f.status !== 'same')?.path ?? null); return result; }, [itemId, targetId]), data = reading.data;
-  if (reading.error) return <LoadError error={reading.error} onRetry={reading.retry} />;
-  if (!data) return <Waiting since={reading.since} label="Reading both versions">Reading both versions…</Waiting>;
-  const differing = data.files.filter(f => f.status !== 'same');
-  const count = (status: ComparedFile['status']) => data.files.filter(f => f.status === status).length;
-  const age = compareAge(data), library = librarySide(data.approved);
-  return <div className="compare">
-    {data.linkedTo && <p className="muted small">A link to <code>{data.linkedTo}</code>: these are that folder’s files.</p>}
-    <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to {library}.</b> : <><b>{differing.length} of {data.files.length} file{data.files.length === 1 ? '' : 's'} differ.</b>{count('changed') > 0 && <span>{count('changed')} changed</span>}{count('only_library') > 0 && <span>{count('only_library')} only in {library}</span>}{count('only_installed') > 0 &&<span>{count('only_installed')} only in folder</span>}</>}</div>
-    {age && <p className={`compare-age ${age.newer}`}><b>{age.title}</b> {age.detail}</p>}
+function FileRow({ file, library, open, onToggle }: { file: ComparedFile; library: string; open: boolean; onToggle: () => void }) {
+  return <li className={file.status}>
+    <button className={`compare-file ${open ? 'open' : ''}`} aria-expanded={open} onClick={onToggle}><ChevronRight size={13} className="chevron" /><FileDiff size={13} /><code>{file.path}</code><span className={`side-badge ${file.status}`}>{statusLabel(file.status, library)}</span></button>
+    {open && <FileView file={file} library={library} />}
+  </li>;
+}
+/** The files that differ, the first one open; identical files are listed on request. */
+function ComparedFiles({ data }: { data: Comparison }) {
+  const differing = data.files.filter(f => f.status !== 'same'), same = data.files.filter(f => f.status === 'same');
+  const [open, setOpen] = useState<Set<string>>(() => new Set(differing.slice(0, 1).map(f => f.path)));
+  const [showSame, setShowSame] = useState(false);
+  const library = librarySide(data.approved);
+  const toggle = (path: string) => { const next = new Set(open); if (next.has(path)) next.delete(path); else next.add(path); setOpen(next); };
+  return <section className="compare-files-section" aria-label="Files">
+    <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to {library}.</b> : <b>{differing.length} of {plural(data.files.length, 'file')} differ</b>}{differing.length > 1 && <button className="text-button" onClick={() => setOpen(open.size === differing.length ? new Set() : new Set(differing.map(f => f.path)))}>{open.size === differing.length ? 'Collapse all' : 'Expand all'}</button>}</div>
     {!data.exists && <p className="notice warning">The folder could not be read, so every file shows as only in {library}.</p>}
-    <div className="compare-legend"><span className="removed">Only in the installed copy</span><span className="added">Only in {library}</span><span>Replacing with {library} removes red lines and adds green ones.</span></div>
-    <ul className="compare-files">{data.files.map(file => <li key={file.path} className={file.status}><button className={`compare-file ${open === file.path ? 'open' : ''}`} onClick={() => setOpen(open === file.path ? null : file.path)}><FileDiff size={13} /><code>{file.path}</code><span className={`badge ${file.status === 'same' ? 'current' : file.status === 'changed' ? 'review' : file.status === 'only_library' ? 'create' : 'drifted'}`}>{statusLabel(file.status, library)}</span></button>{open === file.path && <FileView file={file} library={library} />}</li>)}</ul>
+    <ul className="compare-files">
+      {differing.map(file => <FileRow key={file.path} file={file} library={library} open={open.has(file.path)} onToggle={() => toggle(file.path)} />)}
+      {same.length > 0 && <li className="same-toggle"><button className="compare-file" aria-expanded={showSame} onClick={() => setShowSame(!showSame)}><ChevronRight size={13} className="chevron" />{showSame ? 'Hide' : 'Show'} {plural(same.length, 'identical file')}</button></li>}
+      {showSame && same.map(file => <FileRow key={file.path} file={file} library={library} open={open.has(file.path)} onToggle={() => toggle(file.path)} />)}
+    </ul>
+  </section>;
+}
+/** One side's card: what it is, when it changed, where it came from, and the button that keeps it. */
+function VersionCard({ side, title, where, verb, at, note, counts, newer, recommended, action, children }: { side: 'copy' | 'library'; title: string; where: string; verb: string; at: string | null; note: string; counts: string[]; newer: boolean; recommended: boolean; action?: SideAction; children?: ReactNode }) {
+  return <section className={`version-card ${side}${recommended ? ' recommended' : ''}`} aria-label={title}>
+    <header><span className="side-dot" aria-hidden="true" /><b>{title}</b><span className="muted">{where}</span>{newer && <span className="pill newer">Newer</span>}{recommended && <span className="pill recommended"><Sparkles size={11} />Recommended</span>}</header>
+    <p className="version-when">{verb} {when(at)}</p>
+    <p className="version-note">{note}</p>
+    {children}
+    {counts.length > 0 && <p className="version-counts">{counts.join(' · ')}</p>}
+    {action && <div className="version-action"><button className="button side-button" disabled={action.disabled} onClick={action.onChoose}>{action.label}</button><small>{action.note}</small></div>}
+  </section>;
+}
+function VersionCards({ data, place, copyAction, libraryAction, recommended }: { data: Comparison; place: string; copyAction?: SideAction; libraryAction?: SideAction; recommended: Recommendation | null }) {
+  const sides = compareSides(data);
+  const count = (status: ComparedFile['status']) => data.files.filter(f => f.status === status).length;
+  const changed = count('changed'), onlyCopy = count('only_installed'), onlyLibrary = count('only_library');
+  const both = changed ? [plural(changed, 'file') + ' changed'] : [];
+  return <div className="version-cards">
+    <VersionCard side="copy" title="Installed copy" where={place ? `in ${place}` : ''} verb={sides.copy.verb} at={sides.copy.at} note={sides.copy.note} counts={[...both, ...(onlyCopy ? [`${plural(onlyCopy, 'file')} only here`] : [])]} newer={sides.newer === 'copy'} recommended={recommended === 'installed'} action={copyAction}>
+      {data.linkedTo && <code className="path-text version-link" title="The folder this link points to">→ {data.linkedTo}</code>}
+    </VersionCard>
+    <VersionCard side="library" title={upper(sides.libraryName)} where="in your library" verb={sides.library.verb} at={sides.library.at} note={sides.library.note} counts={[...both, ...(onlyLibrary ? [`${plural(onlyLibrary, 'file')} only here`] : [])]} newer={sides.newer === 'library'} recommended={recommended === 'library'} action={libraryAction} />
   </div>;
 }
 /**
- * The library version (approved, or a draft named as one) against an installed copy. `onKeep` is passed only for a copy edited outside Kiln or a different
- * copy (`canKeep`), and adds Keep these changes, which closes this dialog and continues with `useKeepChanges`.
+ * The whole comparison for one copy: both cards, the files side by side, and (when the files differ and `explain` is on) the
+ * "What changed?" panel. `place` names the copy's location, as in "Claude". Without actions the cards only describe.
  */
-export function CompareDialog({ targetId, itemId, title, destination, onClose, onKeep }: { itemId: string; targetId: string; title: string; destination: string; onClose: () => void; onKeep?: () => void }) {
-  return <Modal title="Library version vs installed copy" subtitle={title} onClose={onClose} wide>
-    <code className="path-text">{destination}</code>
-    <FolderComparison itemId={itemId} targetId={targetId} />
-    {onKeep && <p className="notice">{keepExplanation}</p>}
-    <div className="modal-actions"><button className="button" onClick={() => void api('desktop.revealPath', { path: destination })}><FolderOpen size={14} />Open folder</button>{onKeep && <button className="button" title={keepExplanation} onClick={onKeep}><Save size={14} />Keep these changes</button>}<button className="button primary" onClick={onClose}>Close</button></div>
-  </Modal>;
+export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean }) {
+  const reading = useLoad(() => api<Comparison>('deploy.compare', { itemId, targetId }), [itemId, targetId]), data = reading.data;
+  const [recommended, setRecommended] = useState<Recommendation | null>(null);
+  if (reading.error) return <LoadError error={reading.error} onRetry={reading.retry} />;
+  if (!data) return <Waiting since={reading.since} label="Reading both versions">Reading both versions…</Waiting>;
+  const differs = data.files.some(f => f.status !== 'same') && data.exists;
+  return <div className={`choose-version${explain && differs ? ' with-explain' : ''}`}>
+    <div className="choose-main">
+      <VersionCards data={data} place={place} copyAction={copyAction} libraryAction={libraryAction} recommended={recommended} />
+      <ComparedFiles data={data} />
+    </div>
+    {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} />}
+  </div>;
 }

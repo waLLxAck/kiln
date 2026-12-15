@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDiff, detectLineEnding, markWords } from '../apps/desktop/src/diffModel';
+import { buildDiff, buildSplit, detectLineEnding, markWords } from '../apps/desktop/src/diffModel';
 
 const doc = (body: string) => `---\nname: review\ndescription: Review a change.\n---\n\n# Procedure\n${body}\n`;
 
@@ -48,4 +48,23 @@ test('word marks are skipped when the replaced text is unrelated, and a missing 
   assert.ok(rows.every(r => r.kind === 'context'));
   assert.deepEqual(buildDiff('', '').rows, []);
   assert.deepEqual(buildDiff('', 'new\n').rows, [{ kind: 'added', text: 'new' }]);
+});
+
+test('side by side, a reworded line sits beside its new wording, with line numbers counted on each side', () => {
+  const before = ['one', 'two', 'three', 'four'].join('\n'), after = ['one', 'TWO', 'three', 'three and a half', 'four'].join('\n');
+  const rows = buildSplit(buildDiff(before, after));
+  assert.deepEqual(rows.map(r => r.kind === 'change' ? [r.left && `${r.left.no}:${r.left.text}`, r.right && `${r.right.no}:${r.right.text}`] : r.kind === 'context' ? `${r.left}|${r.right}:${r.text}` : 'collapsed'),
+    ['1|1:one', ['2:two', '2:TWO'], '3|3:three', [undefined, '4:three and a half'], '4|5:four']);
+});
+
+test('side by side, a longer removed hunk leaves empty cells on the right, and a collapsed run keeps both counts', () => {
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  const before = [...lines, 'gone a', 'gone b', 'end'].join('\n'), after = [...lines, 'kept', 'end'].join('\n');
+  const rows = buildSplit(buildDiff(before, after));
+  const collapsed = rows.find(r => r.kind === 'collapsed');
+  assert.ok(collapsed && collapsed.kind === 'collapsed' && collapsed.left === 1 && collapsed.right === 1);
+  const changes = rows.filter(r => r.kind === 'change');
+  assert.deepEqual(changes.map(r => r.kind === 'change' && [r.left?.text, r.right?.text]), [['gone a', 'kept'], ['gone b', undefined]]);
+  const end = rows.at(-1)!;
+  assert.ok(end.kind === 'context' && end.left === 33 && end.right === 32 && end.text === 'end');
 });

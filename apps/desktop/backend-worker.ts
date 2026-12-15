@@ -7,6 +7,7 @@ import { sharedGate } from '../../packages/domain/cloud-gate';
 import { WorkbenchError } from '../../packages/domain/errors';
 import { pureReads, requestName } from './backend-routes';
 import { LocalDiscovery } from './local-discovery';
+import type { Comparison } from '../../packages/deployment/service';
 import { z } from 'zod';
 const log = (event: string, fields?: Record<string, unknown>) => parentPort!.postMessage({ telemetry: { event, fields } });
 const failure = (error: unknown) => ({ code: error instanceof WorkbenchError ? error.code : error instanceof z.ZodError ? 'INVALID_INPUT' : 'OPERATION_FAILED', message: error instanceof Error ? error.message : String(error) });
@@ -53,7 +54,7 @@ parentPort!.on('message', request => {
       if (request.method === 'rpc' && ['settings.distill', 'settings.youtube'].includes(request.args[0]) && request.args[2] !== wb.canonical) {
         throw new WorkbenchError('LIBRARY_CHANGED', 'The library changed meanwhile.');
       }
-      if (request.method === 'rpc' && ['agent.start', 'agent.capture', 'agent.chat'].includes(request.args[0]) && router.clients.installing) throw new Error('Wait for the CLI installation or update to finish before starting an agent.');
+      if (request.method === 'rpc' && ['agent.start', 'agent.capture', 'agent.chat', 'agent.compare'].includes(request.args[0]) && router.clients.installing) throw new Error('Wait for the CLI installation or update to finish before starting an agent.');
       if (request.method === 'attach') {
         if (agent.running || agent.queued) throw new Error('Wait for or cancel active Codex runs before changing libraries.');
         if (router.publisher.busy) throw new Error('An approval is still being pushed to GitHub. Wait for it to finish before changing libraries.');
@@ -69,6 +70,9 @@ parentPort!.on('message', request => {
       else if (request.method === 'rpc' && request.args[0] === 'agent.capture') data = agent.capture(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.start') data = agent.start(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.chat') data = agent.chat(request.args[1]);
+      // What changed?: the agent reads the same comparison the dialog shows, read again now.
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compare') data = agent.compare(request.args[1], await router.call('deploy.compare', request.args[1]) as Comparison);
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compareThread') data = agent.compareThread(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.exportSession') data = agent.exportSession(request.args[1].id);
       else if (request.method === 'rpc' && request.args[0] === 'agent.jobs') data = agent.list();
       else if (request.method === 'rpc' && request.args[0] === 'agent.job') data = agent.job(request.args[1]);
@@ -107,6 +111,6 @@ parentPort!.on('message', request => {
   // So do calls that wait on the network or the Git queue (pulls, merges, the Settings Git buttons, installing what is marked
   // after its fetch, fetching a GitHub repository to import): the Git queue orders them, and their local changes are made in one
   // synchronous step once the wait is over, so nothing queued behind them waits for GitHub.
-  if (request.method === 'rpc' && ['agent.jobs', 'agent.job', 'agent.chatHistory', 'agent.models', 'agent.cancel', 'publish.jobs', 'github.status', 'github.repositories', 'github.kilnRepositories', 'github.defaultRepository', 'github.loginStatus', 'providers.detect', 'providers.updates', 'providers.install', 'settings.youtubeSources', 'repository.defaultParent', 'repository.inspect', 'sync.status', 'sync.fetch', 'fleet.view', 'repos.scan', 'repos.preview', 'repos.registries', 'repos.mine', 'usage.scan', 'usage.report', 'usage.item', 'usage.prices', 'git.sync', 'sync.pull', 'sync.push', 'git.merge', 'git.finishMerge', 'skills.sync', 'repos.import', 'repos.source'].includes(request.args[0])) void run();
+  if (request.method === 'rpc' && ['agent.jobs', 'agent.job', 'agent.chatHistory', 'agent.compareThread', 'agent.models', 'agent.cancel', 'publish.jobs', 'github.status', 'github.repositories', 'github.kilnRepositories', 'github.defaultRepository', 'github.loginStatus', 'providers.detect', 'providers.updates', 'providers.install', 'settings.youtubeSources', 'repository.defaultParent', 'repository.inspect', 'sync.status', 'sync.fetch', 'fleet.view', 'repos.scan', 'repos.preview', 'repos.registries', 'repos.mine', 'usage.scan', 'usage.report', 'usage.item', 'usage.prices', 'git.sync', 'sync.pull', 'sync.push', 'git.merge', 'git.finishMerge', 'skills.sync', 'repos.import', 'repos.source'].includes(request.args[0])) void run();
   else queue = queue.then(() => run());
 });

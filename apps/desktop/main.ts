@@ -201,7 +201,7 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     type: 'warning', title: 'Using your agent CLI', message: 'Allow Kiln to run your installed agent CLI?',
     detail: agentConsentDetail(),
     buttons: ['Cancel', 'Agree and continue'], defaultId: 0, cancelId: 0, checkboxLabel: "Don’t show again", checkboxChecked: false,
-  }), { chatSession: method === 'agent.chat' });
+  }), { chatSession: method === 'agent.chat' || method === 'agent.compare' });
   switch (method) {
     // IPC waits for `opening` before dispatching this, including the private library paths.
     case 'desktop.ready': return true;

@@ -1,6 +1,6 @@
 # Kiln Cloud skill sync
 
-The [regular 0.27.4 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
+The [regular 0.28.0 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
 and [manual sync](#manual-sync). The hosted development pilot is invitation-only. Use synthetic,
 non-sensitive data there. Self-managed servers need a [matching deployment](KILN_CLOUD_SETUP.md#2-convex)
 with [`convex/distribution`](../convex/distribution.ts) and its schema. See the [decision log](KILN_CLOUD_SYNC_UX.md)
@@ -23,8 +23,8 @@ authorized manual reports and publications can continue while setup is deferred.
    skip this machine and leave existing copies in place. Review **Installed without approval** in **Library**.
    **Needs attention** comes first and stays open. A skill blocked by a copy here names the folder and the problem:
    edited after Kiln installed it, a different or unmanaged copy, a link, or a moved copy. **Resolve…** opens that
-   copy over setup with the file comparison. Choose **Keep these changes** (a new draft), **Replace with approved
-   version** or **Remove**. A moved or deleted copy offers **Install again** or **Forget it**. Setup then checks again
+   copy over setup with both versions side by side. Choose **Keep this version** (a new draft), **Use this version**
+   (the approved one) or **Remove anyway**. A moved or deleted copy offers **Install again** or **Forget it**. Setup then checks again
    in place and keeps your other choices. The sidebar **Kiln Cloud** panel and the skill's **Machines and versions**
    in **Library** list the same copies with the same **Resolve…**.
    Under **Selected machines**, review peer assignments and opt into extras here. Existing assignments here
@@ -129,7 +129,7 @@ the skill changes, is shared or is kept local.
   waiting Cloud version. Without a verified base, review the whole text. **Merge changes** combines independent
   edits. Resolve each overlap with **Use local**, **Use Cloud**, **Use both** or **Edit manually**. Clear all
   Git markers. Choose which skill details to keep. Changed attachments require individual review in **History…**.
-  Unchanged attachments carry over. For edits on disk, first use **Keep these changes** in the local comparison.
+  Unchanged attachments carry over. For edits on disk, first use **Keep this version** in the local comparison.
 - **Resolve with AI** requires a separate confirmation per section. The configured agent receives the section’s
   original, local and incoming text and whether the skill is customized. Kiln attaches no files. Review the diff
   and choose **Use suggestion for review** or **Discard suggestion**. Possible private paths can disable AI.

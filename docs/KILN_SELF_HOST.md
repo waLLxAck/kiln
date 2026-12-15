@@ -2,7 +2,7 @@
 
 You can run Kiln Cloud from the MIT-licensed source without a Kiln subscription. You supply a Convex deployment, a Clerk application and HTTPS hosting for the account and guest pages. You control access and pay any provider costs. The managed service and its payment processing are operated separately.
 
-Use the [regular Kiln 0.27.4 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
+Use the [regular Kiln 0.28.0 download](../README.md#download) or a source build. You don’t need a hosted pilot invitation to use your own server. Updates preserve your saved server choice. Local libraries, GitHub and the CLI work independently of Kiln Cloud.
 
 For [guided sync](GUIDE.md#set-up-cloud-sync), deploy the matching [Convex functions and schema](KILN_CLOUD_SETUP.md#2-convex), including `convex/distribution`. Review the skills and destinations on each machine before **Confirm and sync**, or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The regular build requires local confirmation for installs, updates and removals.
 

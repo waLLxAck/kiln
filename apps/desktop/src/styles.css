@@ -432,7 +432,8 @@ button.collection-toggle:hover { color: var(--text); background: var(--subtle-2)
 .diff { border: 1px solid var(--line); border-radius: var(--r-md); overflow: auto; max-height: 560px; margin-bottom: 16px; background: var(--panel); }
 .diff pre { margin: 0; padding: 3px 14px; font-size: 12px; line-height: 1.75; min-height: calc(1.75em + 6px); }
 .diff .added { background: var(--ok-bg); color: var(--ok); }
-.diff .removed { background: var(--bad-bg); color: var(--bad); text-decoration: line-through; }
+/* No strike-through: removed text has to stay as easy to read as added text. */
+.diff .removed { background: var(--bad-bg); color: var(--bad); }
 .diff mark { color: inherit; border-radius: 3px; padding: 1px 0; }
 .diff .added mark { background: var(--ok-line); }
 .diff .removed mark { background: var(--bad-line); }
@@ -629,26 +630,6 @@ button.collection-toggle:hover { color: var(--text); background: var(--subtle-2)
 .agent-model-form { margin-top: 14px; }
 
 /* Folder comparison: which files differ and how */
-.compare { margin: 12px 0 4px; }
-.compare-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; margin-bottom: 8px; color: var(--text-2); }
-.compare-summary b { color: var(--text); }
-.compare-age { font-size: 13px; line-height: 1.55; color: var(--text-2); margin: 0 0 10px; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--subtle); }
-.compare-age b { color: var(--text); }
-.compare-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
-.compare-legend span.removed, .compare-legend span.added { padding: 1px 8px; border-radius: 999px; font-weight: 600; }
-.compare-legend span.removed { color: var(--bad); background: var(--bad-bg); }
-.compare-legend span.added { color: var(--ok); background: var(--ok-bg); }
-.compare-files { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); overflow: hidden; }
-.compare-files li { border-bottom: 1px solid var(--line); }
-.compare-files li:last-child { border-bottom: 0; }
-.compare-files li.same .compare-file { color: var(--muted); }
-.compare-file { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; text-align: left; font-size: 13px; border-radius: 0; background: transparent; transition: background-color .12s; }
-.compare-file:hover, .compare-file.open { background: var(--subtle); }
-.compare-file svg { flex-shrink: 0; color: var(--muted); }
-.compare-file code { flex: 1; overflow-wrap: anywhere; font-size: 12.5px; }
-.compare-files .compare-diff { margin: 0 12px 12px; max-height: 420px; }
-.compare-files > li > p { padding: 4px 14px 12px; margin: 0; }
-.compare-file code { background: none; padding: 0; }
 
 /* Brand row: name on the left, theme switch on the right */
 .brand-row { display: flex; align-items: center; gap: 4px; margin-bottom: 10px; }

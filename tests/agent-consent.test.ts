@@ -18,9 +18,9 @@ test('agent consent cancels, repeats by default, persists only accepted opt-out 
     await new AgentConsent(file).require(agree); assert.equal(prompts, 2);
     consent.reset(); await consent.require(agree); assert.equal(prompts, 3);
     assert.equal(usesAgent('agent.capture', { analyze: false }), false);
-    for (const method of ['agent.chat', 'agent.start', 'agent.capture']) assert.equal(usesAgent(method, {}), true);
+    for (const method of ['agent.chat', 'agent.start', 'agent.capture', 'agent.compare']) assert.equal(usesAgent(method, {}), true);
     assert.equal(usesAgent('items.update', { summary: 'My own note' }), false);
-    for (const method of ['items.update', 'skills.install', 'approvals.approve', 'approvals.unapprove', 'publish.retry', 'agent.jobs', 'agent.cancel']) assert.equal(usesAgent(method, {}), false, method);
+    for (const method of ['items.update', 'skills.install', 'approvals.approve', 'approvals.unapprove', 'publish.retry', 'agent.jobs', 'agent.cancel', 'agent.compareThread']) assert.equal(usesAgent(method, {}), false, method);
     assert.equal(usesAgent('skills.sync', {}), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -34,7 +34,7 @@ test('the consent text describes the Codex sandbox of the platform it runs on', 
     assert.match(text, /Codex chat runs in Codex’s workspace-write sandbox/, platform);
     assert.match(text, /Claude chat can use Bash, Write and Edit, and its access is not confined/, platform);
   }
-  for (const text of [windows, agentConsentDetail('linux')]) assert.match(text, /Capture, distillation, tests and scores request read-only access/);
+  for (const text of [windows, agentConsentDetail('linux')]) assert.match(text, /Capture, distillation, tests, scores and What changed\? request read-only access/);
   // The wording follows what codexArguments asks Codex for on this platform.
   const args = codexArguments({ folder: '/tmp/job', workdir: '/tmp/session', prompt: '', images: [], writable: ['/library', '/tmp/session'], signal: new AbortController().signal, onEvent: () => {} } as Parameters<typeof codexArguments>[0], { schema: 's', result: 'r' }).join(' ');
   if (process.platform === 'win32') assert.match(args, /danger-full-access/); else assert.match(args, /workspace-write/);

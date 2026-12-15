@@ -117,10 +117,10 @@ test('Resolve opens an edited or deleted copy from Kiln Cloud and from setup, an
     const edited = page.getByRole('dialog', { name: 'Edited copy in Claude' });
     await expect(edited).toContainText('1 of 1 file differ');
     // It says which side is newer: Kiln installed the approved version here, and the copy was edited after that.
-    await expect(edited.locator('.compare-age')).toContainText('The installed copy is newer.');
-    await expect(edited.getByRole('button', { name: 'Keep these changes' })).toBeVisible();
+    await expect(edited.getByRole('region', { name: 'Installed copy' }).locator('.pill.newer')).toHaveText('Newer');
+    await expect(edited.getByRole('button', { name: 'Keep this version' })).toBeVisible();
     await page.screenshot({ path: info.outputPath('resolve-dialog.png') });
-    await edited.getByRole('button', { name: 'Reinstall approved version' }).click();
+    await edited.getByRole('button', { name: 'Use this version' }).click();
     await expect(edited).toHaveCount(0);
     expect(fs.readFileSync(copy, 'utf8')).toBe(original);
 

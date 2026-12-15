@@ -91,3 +91,36 @@ export function buildDiff(before: string, after: string, context = 3): DiffModel
   }
   return { rows, identical, lineEndingsOnly: false, endings };
 }
+
+/** One side of a changed row in a side-by-side diff; `segments` mark the words that differ from the other side. */
+export type SplitCell = { no: number; text: string; segments?: Segment[] };
+/**
+ * A row of a side-by-side diff: an unchanged line on both sides, a changed line (either side may be empty, when one side has more
+ * lines in that hunk), or a collapsed run of unchanged lines. `before` is the left side and `after` the right.
+ */
+export type SplitRow =
+  | { kind: 'context'; left: number; right: number; text: string }
+  | { kind: 'change'; left?: SplitCell; right?: SplitCell }
+  | { kind: 'collapsed'; left: number; right: number; lines: string[] };
+
+/**
+ * `buildDiff` laid out side by side, with line numbers on each side. Each removed and added hunk that replaced it are paired line
+ * by line, so a reworded line sits beside its new wording; the longer hunk's extra lines face an empty cell.
+ */
+export function buildSplit(model: DiffModel): SplitRow[] {
+  const rows: SplitRow[] = [];
+  let left = 1, right = 1, removed: SplitCell[] = [], added: SplitCell[] = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(removed.length, added.length); i++) rows.push({ kind: 'change', ...(removed[i] ? { left: removed[i] } : {}), ...(added[i] ? { right: added[i] } : {}) });
+    removed = []; added = [];
+  };
+  for (const row of model.rows) {
+    if (row.kind === 'removed') { if (added.length) flush(); removed.push({ no: left++, text: row.text, segments: row.segments }); continue; }
+    if (row.kind === 'added') { added.push({ no: right++, text: row.text, segments: row.segments }); continue; }
+    flush();
+    if (row.kind === 'collapsed') { rows.push({ kind: 'collapsed', left, right, lines: row.lines }); left += row.lines.length; right += row.lines.length; continue; }
+    rows.push({ kind: 'context', left: left++, right: right++, text: row.text });
+  }
+  flush();
+  return rows;
+}
