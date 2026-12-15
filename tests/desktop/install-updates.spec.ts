@@ -114,6 +114,13 @@ test('outdated copies show Update on their location and under Installs, update f
     await nav(page, 'Machines');
     await expect(page.getByRole('button', { name: 'Careful review in Agents: Outdated' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Careful review in Claude: Changed outside Kiln' })).toBeVisible();
+    // Compare… on an outdated copy shows the comparison at once, with no choice to make: the copy is an older version, not an edit.
+    await page.getByRole('button', { name: 'Careful review in Agents: Outdated' }).click();
+    await page.getByRole('dialog', { name: 'Careful review in Agents' }).getByRole('button', { name: 'Compare…' }).click();
+    await expect(page.getByRole('dialog').getByText('1 of 1 file differ')).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('region', { name: 'Installed copy' })).toContainText('An older version of this skill');
+    await expect(page.getByRole('dialog').getByRole('complementary', { name: 'What changed?' })).toHaveCount(0);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('button', { name: 'Update all outdated' }).click();
     await expect(toast).toContainText('Updated Careful review in Agents to the approved revision. Skipped Careful review in Claude (edited outside Kiln).');
     await expect(page.getByRole('button', { name: 'Careful review in Agents: Installed' })).toBeVisible();

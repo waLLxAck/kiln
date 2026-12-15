@@ -39,7 +39,7 @@ export async function openDemoApp(options: { viewport?: { width: number; height:
       case 'agent.jobs': return agent.list();
       case 'agent.job': return agent.job(args);
       case 'agent.chatHistory': return agent.chatHistory(args);
-      case 'agent.compare': return agent.compare(args, await router.call('deploy.compare', args) as any);
+      case 'agent.compare': return agent.compare(args, await router.call('deploy.compare', { ...args, full: true }) as any);
       case 'agent.compareThread': return agent.compareThread(args);
       case 'agent.models': return [];
       case 'agent.cancel': return agent.cancel(args.id);

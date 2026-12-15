@@ -16,7 +16,8 @@ export const RECENT_MS = 30 * 60_000;
 export const OPEN_RUN_EVENT = 'kiln:open-run';
 /** Detail listens for this to show the view that holds a run's result when the item is already open. */
 export const OPEN_RESULT_TAB_EVENT = 'kiln:open-result-tab';
-export type RunRef = Pick<AgentJobSummary, 'itemId' | 'kind' | 'createdItemId'>;
+/** `compare` names the copy a What changed? run was about: its result is in that copy's dialog. */
+export type RunRef = Pick<AgentJobSummary, 'itemId' | 'kind' | 'createdItemId'> & { compare?: { targetId: string } };
 /** Where a run's result is: the skill a draft created, else the item it ran on; experiments are in its tests, chat replies in the chat. */
 export function resultTarget(job: RunRef) { return { itemId: job.kind === 'derive' && job.createdItemId ? job.createdItemId : job.itemId, view: job.kind === 'trial' ? 'tests' as const : job.kind === 'chat' ? 'chat' as const : 'content' as const }; }
 const ended = (job: AgentJobSummary) => job.status === 'completed' || job.status === 'failed';

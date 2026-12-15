@@ -46,8 +46,11 @@ function ComparedFiles({ data }: { data: Comparison }) {
   const [showSame, setShowSame] = useState(false);
   const library = librarySide(data.approved);
   const toggle = (path: string) => { const next = new Set(open); if (next.has(path)) next.delete(path); else next.add(path); setOpen(next); };
+  // Expand all and Collapse all act on the differing files only; an identical file opened on request stays as it is.
+  const allOpen = differing.every(f => open.has(f.path));
+  const toggleAll = () => { const next = new Set(open); for (const f of differing) { if (allOpen) next.delete(f.path); else next.add(f.path); } setOpen(next); };
   return <section className="compare-files-section" aria-label="Files">
-    <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to {library}.</b> : <b>{differing.length} of {plural(data.files.length, 'file')} differ</b>}{differing.length > 1 && <button className="text-button" onClick={() => setOpen(open.size === differing.length ? new Set() : new Set(differing.map(f => f.path)))}>{open.size === differing.length ? 'Collapse all' : 'Expand all'}</button>}</div>
+    <div className="compare-summary">{differing.length === 0 ? <b>Every file is identical to {library}.</b> : <b>{differing.length} of {plural(data.files.length, 'file')} differ</b>}{differing.length > 1 && <button className="text-button" onClick={toggleAll}>{allOpen ? 'Collapse all' : 'Expand all'}</button>}</div>
     {!data.exists && <p className="notice warning">The folder could not be read, so every file shows as only in {library}.</p>}
     <ul className="compare-files">
       {differing.map(file => <FileRow key={file.path} file={file} library={library} open={open.has(file.path)} onToggle={() => toggle(file.path)} />)}
@@ -94,6 +97,6 @@ export function ChooseVersion({ itemId, targetId, place, copyAction, libraryActi
       <VersionCards data={data} place={place} copyAction={copyAction} libraryAction={libraryAction} recommended={recommended} />
       <ComparedFiles data={data} />
     </div>
-    {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} />}
+    {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRefresh={reading.retry} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} />}
   </div>;
 }

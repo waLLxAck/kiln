@@ -19,9 +19,12 @@ export const compareResult = z.object({
 });
 export type CompareResult = z.infer<typeof compareResult>;
 
-/** Which comparison an explanation was about. A copy or library edit since then changes it, and the explanation is shown as out of date. */
-export function comparisonFingerprint(c: Pick<Comparison, 'revision' | 'files'>): string {
-  const text = JSON.stringify([c.revision, c.files.map(f => [f.path, f.status, f.library, f.installed, f.librarySize, f.installedSize])]);
+/**
+ * Which comparison an explanation was about. A copy or library edit since then changes it, and the explanation is shown as out of date.
+ * Built from the revision and the copy's whole-state hash, not the file text, which the dialog gets cut and the agent whole.
+ */
+export function comparisonFingerprint(c: Pick<Comparison, 'revision' | 'installedHash' | 'files'>): string {
+  const text = JSON.stringify([c.revision, c.installedHash, c.files.map(f => [f.path, f.status])]);
   // cyrb53: a fast 53-bit string hash with no dependency, so the renderer can compute it as well.
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) { const ch = text.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }

@@ -7,7 +7,7 @@ import type { AgentJob, AgentJobSummary, AgentKind } from './service';
 
 /** A run that has not ended: running now, or waiting for a free slot. Only one may be active per item and kind. */
 export const activeRun = (job: Pick<AgentJob, 'status'>) => job.status === 'running' || job.status === 'queued';
-export type RunFinished = { id: string; itemId: string; kind: AgentKind; status: AgentJob['status']; itemTitle: string; error?: string; judgement?: 'pass' | 'fail' | 'uncertain'; entries?: number; collection?: string; createdItemId?: string; createdTitle?: string; /** Score runs: the score out of 100. */ score?: number; /** Tune runs: how many files the proposal changes. */ changes?: number };
+export type RunFinished = { id: string; itemId: string; kind: AgentKind; status: AgentJob['status']; itemTitle: string; error?: string; judgement?: 'pass' | 'fail' | 'uncertain'; entries?: number; collection?: string; createdItemId?: string; createdTitle?: string; /** Score runs: the score out of 100. */ score?: number; /** Tune runs: how many files the proposal changes. */ changes?: number; /** What changed? runs: the copy, so its dialog opens. */ compare?: { targetId: string } };
 /** What each kind of run is called in a sentence of its own. */
 export const runKindLabel: Record<AgentKind, string> = { capture: 'Capture', trial: 'Experiment', derive: 'Skill draft', distill: 'Distillation', chat: 'Chat reply', score: 'Score', tune: 'Tune', 'distill-repo': 'Repository distillation', compare: 'What changed?' };
 const firstLine = (text: string, max = 120) => { const line = text.trim().split('\n')[0].trim(); return line.length > max ? line.slice(0, max - 1) + '…' : line; };
@@ -22,6 +22,7 @@ export function runFinished(job: AgentJob | AgentJobSummary, title: (id: string)
     ...((job.kind === 'distill' || job.kind === 'distill-repo') && job.status === 'completed' ? { entries: job.createdItemIds?.length ?? 0, ...(job.collection ? { collection: job.collection } : {}) } : {}),
     ...(job.kind === 'score' && job.status === 'completed' && typeof result?.score === 'number' ? { score: result.score } : {}),
     ...(job.kind === 'tune' && job.status === 'completed' && job.tune ? { changes: job.tune.changes.length } : {}),
+    ...(job.compare ? { compare: { targetId: job.compare.targetId } } : {}),
     ...(job.createdItemId ? { createdItemId: job.createdItemId, createdTitle: title(job.createdItemId) ?? (typeof result?.name === 'string' ? result.name : undefined) } : {}),
   };
 }

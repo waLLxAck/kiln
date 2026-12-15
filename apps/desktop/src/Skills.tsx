@@ -65,7 +65,7 @@ export function SkillLocationSettings({ providers, targets, onSet }: { providers
   return <><p>Skills and agent definitions in checked folders appear in your library automatically as drafts, ready for you to review and approve. Kiln checks when it opens, as files arrive, and when you refresh the library. Original files stay in place.</p>{providers.filter(p => p.id !== 'copilot').map(p => row(p))}<p className="small muted">Agents is shared by Codex, Copilot, Cursor and other clients. Claude folders can also be read by some other clients. These labels describe locations, not exclusive access.</p><details><summary>Clients that read .agents/skills</summary><p className="small muted">Checked {compatibilityChecked}. Client versions, disabled skills, workspace trust and folder precedence affect what is loaded.</p><ul>{sharedSkillReaders.map(reader => <li key={reader.name}><a href={reader.url} target="_blank" rel="noreferrer">{reader.name}</a> — {reader.note}</li>)}</ul><p className="small muted">The <a href="https://github.com/vercel-labs/skills/blob/main/src/agents.ts" target="_blank" rel="noreferrer">skills installer registry</a> also uses this project convention for Antigravity, Antigravity CLI, Cline, Deep Agents, Dexto, Firebender, Loaf, Replit and PromptScript. Their personal-folder loading is not verified here.</p></details><details><summary>Client-specific locations</summary><p className="small muted">Optional separate copies. A missing folder does not mean skills are unavailable to that client. Codex’s .codex/skills folder is also used by older clients and installers.</p>{providers.filter(p => p.id === 'codex').map(p => row(p, true))}{providers.filter(p => p.id === 'copilot').map(p => row(p))}</details></>;
 }
 /** Explains exactly what will happen in the agent folder before installing or removing. */
-export function SkillInstallDialog({ item, provider, target, installations, approved, settings, onClose, onDone, reload }: { item: Item; provider: Pick<Provider, 'id' | 'label'>; target: Target; installations: Installation[]; approved: boolean; settings?: Snapshot['settings']; onClose: () => void; onDone: (message: string) => void; /** Re-reads the library when Keep finds the item changed meanwhile. */ reload?: () => Promise<void> }) {
+export function SkillInstallDialog({ item, provider, target, installations, approved, settings, onClose, onDone, reload, compare = false }: { item: Item; provider: Pick<Provider, 'id' | 'label'>; target: Target; installations: Installation[]; approved: boolean; settings?: Snapshot['settings']; onClose: () => void; onDone: (message: string) => void; /** Re-reads the library when Keep finds the item changed meanwhile. */ reload?: () => Promise<void>; /** Opened by Compare: the comparison shows at once. */ compare?: boolean }) {
   const { state, installation } = skillState(item, target, installations);
   const github = useContext(PublishesToGitHub);
   // Project copies name their project, since every project has its own Claude or Agents folder.
@@ -79,7 +79,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   // A "differs" or "drifted" verdict, or such a link, is a choice between two versions: the dialog shows both side by side, each
   // with the button that keeps it. Other states can show the comparison on request.
   const choosing = state === 'differs' || state === 'drifted' || linkDiffers;
-  const [comparing, setComparing] = useState(false);
+  const [comparing, setComparing] = useState(compare);
   const destination = installation?.destination ?? (item.kind === 'agent' ? `${target.root}/${agentFolder(target.provider, target.scope)}/${item.agent?.filename}`
     : target.skillFolder === 'custom' ? target.root : `${target.root}/${targetSkillsFolder(target)}`);
   const run = async (action: () => Promise<{ method?: string; destination: string; note?: string }>, message: string) => { setBusy(true); setError(''); try { const result = await action(); onDone(message.replace('{method}', result.method ?? '') + (result.note ?? '')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); } };
@@ -114,7 +114,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     {state === 'differs' && <p>This folder holds a different version from your library. Choose the version to keep.</p>}
     {state === 'drifted' && <p>Kiln installed this skill here, and the copy was edited afterwards. Choose the version to keep.</p>}
     {installation && !choosing && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
-    {installation && (choosing || comparing) && <ChooseVersion itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} />}
+    {installation && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} />}
     {approval.fields}
     <InlineError error={error} />
     <div className="modal-actions">

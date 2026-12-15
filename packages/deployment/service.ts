@@ -52,6 +52,8 @@ export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_li
  * copy holds exactly, if it holds one (then it is an older version, not an edit). Together they say which side is newer.
  */
 export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[];
+  /** The copy's whole state (every file, uncut), null when it can't be read. With `revision` it pins down both sides, however the text is cut for display. */
+  installedHash: string | null;
   /** For a link (symlink or junction): the folder it points to, whose files are compared. */
   linkedTo: string | null;
   changedAt: string | null; savedAt: string | null; approved: boolean; wrote: { revision: string; savedAt: string | null; at: string } | null;
@@ -335,7 +337,8 @@ export class DeploymentService {
    * (capped) for a line diff; binary files carry sizes only. Nothing is written.
    */
   compare(input: unknown): Comparison {
-    const data = z.object({ itemId: idSchema, targetId: idSchema }).parse(input);
+    // `full`: every text file whole, for the agent's copy of both sides; the dialog gets them cut at COMPARE_TEXT_LIMIT.
+    const data = z.object({ itemId: idSchema, targetId: idSchema, full: z.boolean().default(false) }).parse(input);
     const item = this.wb.getItem(data.itemId), revision = this.wb.getRevision(item.id), target = this.target(data.targetId);
     invariant(['skill', 'agent'].includes(revision.kind), 'NOT_DEPLOYABLE', 'Only installed skills and agents can be compared.');
     const name = this.folderName(item, revision); invariant(name, 'INVALID_NAME', 'This skill has no valid folder name.');
@@ -343,7 +346,7 @@ export class DeploymentService {
     const library: Record<string, string> = revision.kind === 'agent' ? { '.instruction': Buffer.from(revision.content).toString('base64') } : { 'SKILL.md': Buffer.from(revision.content).toString('base64'), ...revision.files };
     let installed: Record<string, string> | null = null;
     try { installed = readDestination(destination); } catch { try { installed = readDestination(fs.realpathSync(destination)); } catch { installed = null; } }
-    const decode = (base64: string) => { const text = Buffer.from(base64, 'base64').toString('utf8'); return text.length > COMPARE_TEXT_LIMIT ? text.slice(0, COMPARE_TEXT_LIMIT) + '\n… truncated for display' : text; };
+    const decode = (base64: string) => { const text = Buffer.from(base64, 'base64').toString('utf8'); return !data.full && text.length > COMPARE_TEXT_LIMIT ? text.slice(0, COMPARE_TEXT_LIMIT) + '\n… truncated for display' : text; };
     const size = (base64: string) => Buffer.from(base64, 'base64').length;
     const files: ComparedFile[] = [...new Set([...Object.keys(library), ...Object.keys(installed ?? {})])].sort().map(file => {
       const a = library[file], b = installed?.[file], text = file === '.instruction' || isTextFile(file);
@@ -355,8 +358,9 @@ export class DeploymentService {
     // The copy may be an earlier revision of this item, put back by another tool or never updated: then nothing in it is an edit.
     let same: Comparison['same'] = null;
     const approved = new Set(this.wb.approvals().filter(a => a.itemId === item.id && a.trust === 'local' && !a.revokedAt).map(a => a.revision));
+    const installedHash = installed ? stateHash(installed) : null;
     if (installed) {
-      const hash = stateHash(installed);
+      const hash = installedHash;
       for (let at: string | null = item.revision, steps = 0; at && steps < 500; steps++) {
         let facts: RevisionFacts; try { facts = this.facts.get(item, at); } catch { break; }
         if (facts.rendered === hash) { same = { revision: at, savedAt: savedAt(at), approved: approved.has(at) }; break; }
@@ -366,7 +370,7 @@ export class DeploymentService {
     }
     let linkedTo: string | null = null;
     try { if (fs.lstatSync(destination).isSymbolicLink()) linkedTo = fs.realpathSync(destination); } catch { /* Gone, or a link to nothing: nothing to name. */ }
-    return { destination, revision: revision.hash, exists: installed !== null, files, linkedTo, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, approved: approved.has(revision.hash), wrote, same };
+    return { destination, revision: revision.hash, exists: installed !== null, files, installedHash, linkedTo, changedAt: installed ? newestChange(destination) : null, savedAt: revision.createdAt, approved: approved.has(revision.hash), wrote, same };
   }
   /** `folderName` from a revision's facts, so scans need not read the revision. */
   private nameOf(item: Item, facts: RevisionFacts | null) {

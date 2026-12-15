@@ -24,10 +24,11 @@ function Working({ job }: { job: AgentJob }) {
 /**
  * "What changed?" beside a comparison: asks the user's agent CLI to read both versions and explain the difference in plain words,
  * with a recommended side and the button that takes it, then answers follow-up questions in the same session. The latest conversation
- * about this copy is shown when the dialog opens again; if either side changed since, it is marked out of date. The recommendation
- * is reported up so the matching card says Recommended.
+ * about this copy is shown when the dialog opens again; if either side changed since any of its turns, it is marked out of date. Each
+ * turn reads the files as they are, so asking reads the comparison shown again too (`onRefresh`). The recommendation is reported up
+ * so the matching card says Recommended.
  */
-export function ExplainChanges({ itemId, targetId, place, comparison, onRecommendation, copyAction, libraryAction }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction }) {
+export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh, onRecommendation, copyAction, libraryAction }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRefresh: () => void; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction }) {
   const fingerprint = useMemo(() => comparisonFingerprint(comparison), [comparison]);
   const [turns, setTurns] = useState<AgentJob[] | null>(null);
   const [error, setError] = useState(''), [question, setQuestion] = useState(''), [sending, setSending] = useState(false);
@@ -35,12 +36,13 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRecommen
   useEffect(() => { void load().catch(e => { setTurns([]); setError(errorText(e)); }); }, [load]);
   const active = Boolean(turns?.some(activeRun));
   useEffect(() => { if (!active) return; const timer = setInterval(() => void load().catch(() => {}), POLL_MS); return () => clearInterval(timer); }, [active, load]);
-  const first = turns?.[0], stale = Boolean(first && first.compare?.fingerprint !== fingerprint);
+  // Every turn must be about the files shown: one asked after a change describes other files.
+  const first = turns?.[0], stale = Boolean(turns?.some(turn => turn.compare?.fingerprint !== fingerprint));
   const result = first?.status === 'completed' && first.result && 'differences' in first.result ? first.result as CompareResult : undefined;
   useEffect(() => onRecommendation(result && !stale ? result.recommendation : null), [result?.recommendation, stale]);
   const ask = async (text?: string) => {
     setSending(true); setError('');
-    try { await api('agent.compare', { itemId, targetId, label: place, ...(text ? { question: text, conversationId: first!.conversationId } : {}) }); if (text) setQuestion(''); await load(); }
+    try { await api('agent.compare', { itemId, targetId, label: place, ...(text ? { question: text, conversationId: first!.conversationId } : {}) }); if (text) setQuestion(''); onRefresh(); await load(); }
     catch (e) { setError(errorText(e)); }
     finally { setSending(false); }
   };
