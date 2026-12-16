@@ -498,6 +498,13 @@ test('a patch or a .pth file is compared as text by what it holds; bytes that ar
     assert.equal(file(shown, 'patches/blob').data, undefined);
     assert.deepEqual(file(whole, 'patches/blob').data, { library: null, installed: Buffer.from([1, 0, 2, 3]).toString('base64') });
     assert.equal(file(whole, 'patches/fix.diff').data, undefined, 'text is sent as text');
+    assert.deepEqual(file(whole, 'empty.png').data, { library: null, installed: '' }, 'an empty file is a file');
+    // Text UTF-8 would change (a UTF-16 PowerShell script) is still shown as text, and travels as its bytes too.
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Write-Host ok\r\n', 'utf16le')]);
+    fs.writeFileSync(path.join(f.agents, 'helper.ps1'), utf16);
+    const again = f.deployment.compare({ itemId: item.id, targetId: f.codex.id, full: true });
+    assert.equal(file(again, 'helper.ps1').text, true);
+    assert.deepEqual(file(again, 'helper.ps1').data, { library: null, installed: utf16.toString('base64') });
   } finally { f.close(); }
 });
 

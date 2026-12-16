@@ -227,6 +227,103 @@ test('with What changed? can edit on, a skill turn may build an edited version, 
   } finally { Object.defineProperty(process, 'platform', platform); close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('both folders hold each side byte for byte: an empty image and a UTF-16 script are written exactly', async () => {
+  const { root, wb, item, comparison, close } = fixture();
+  try {
+    const calls: RunInput[] = [];
+    const service = new AgentService(wb, () => {}, async input => { calls.push(input); return explained; }, async () => []);
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Write-Host ok\r\n', 'utf16le')]);
+    const base = comparison('Edited.\n');
+    const withBytes: Comparison = { ...base, files: [...base.files,
+      { path: 'empty.png', status: 'only_installed', text: false, library: null, installed: null, librarySize: null, installedSize: 0, data: { library: null, installed: '' } },
+      { path: 'helper.ps1', status: 'only_installed', text: true, library: null, installed: utf16.toString('utf8'), librarySize: null, installedSize: utf16.length, data: { library: null, installed: utf16.toString('base64') } }] };
+    service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, withBytes); await wait(service);
+    const installed = path.join(calls[0].workdir!, 'installed');
+    assert.equal(fs.readFileSync(path.join(installed, 'empty.png')).length, 0);
+    assert.deepEqual(fs.readFileSync(path.join(installed, 'helper.ps1')), utf16);
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a turn that edits and then fails or is cancelled still updates the offer, and one that removes the edited version withdraws it', async () => {
+  const { root, wb, item, comparison, close } = fixture();
+  try {
+    wb.saveSettings({ compareEdits: true });
+    const skill = (body: string) => `---\nname: video-review\ndescription: Review a video.\n---\n\n${body}\n`;
+    const runner = async (input: RunInput) => {
+      const question = input.prompt.match(/<question>\n([^]*?)\n<\/question>/)?.[1];
+      if (!question) return explained;
+      const proposal = path.join(input.workdir!, 'proposal');
+      if (question.startsWith('Cancel')) {
+        fs.writeFileSync(path.join(proposal, 'SKILL.md'), skill('Third.'));
+        await new Promise((_, reject) => input.signal.addEventListener('abort', () => reject(new Error('Cancelled'))));
+      }
+      if (question.startsWith('Build')) { fs.mkdirSync(proposal, { recursive: true }); fs.writeFileSync(path.join(proposal, 'SKILL.md'), skill('First.')); return 'Built.'; }
+      if (question.startsWith('Break')) { fs.rmSync(path.join(proposal, 'SKILL.md')); throw new Error('The CLI stopped.'); }
+      if (question.startsWith('Rewrite')) { fs.mkdirSync(proposal, { recursive: true }); fs.writeFileSync(path.join(proposal, 'SKILL.md'), skill('Second.')); throw new Error('The CLI stopped.'); }
+      if (question.startsWith('Remove')) { fs.rmSync(proposal, { recursive: true, force: true }); return 'Removed.'; }
+      return 'Yes.';
+    };
+    const service = new AgentService(wb, () => {}, runner, async () => []);
+    const ask = async (conversationId: string, question: string) => { const turn = service.compare({ itemId: item.id, targetId: item.id, question, conversationId }, comparison('Edited.\n')); await wait(service); return service.job({ id: turn.id }); };
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
+    const conversation = service.job({ id: first.id }).conversationId!;
+    const built = await ask(conversation, 'Build it.');
+    assert.equal(built.proposal?.state, 'ready');
+    // Failed after deleting SKILL.md: the offer is now that turn's, and says why there is nothing to save.
+    const broke = await ask(conversation, 'Break it.');
+    assert.equal(broke.status, 'failed');
+    assert.equal(broke.proposal?.state, 'invalid');
+    assert.match(broke.proposal!.problem!, /no SKILL\.md/);
+    assert.throws(() => service.compareProposal({ id: built.id }), /A later answer has a newer edited version/);
+    // Failed after a whole rewrite: what it left is what is offered and reviewed.
+    const rewrote = await ask(conversation, 'Rewrite it.');
+    assert.equal(rewrote.proposal?.state, 'ready');
+    assert.match(service.compareProposal({ id: rewrote.id }).files[0].after!, /Second\./);
+    // Cancelled after writing: the same.
+    const cancelling = service.compare({ itemId: item.id, targetId: item.id, question: 'Cancel after writing.', conversationId: conversation }, comparison('Edited.\n'));
+    for (let i = 0; i < 100 && !fs.readFileSync(path.join(wb.local, 'agent-jobs', `compare-${conversation}`, 'proposal', 'SKILL.md'), 'utf8').includes('Third.'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    service.cancel(cancelling.id); await wait(service);
+    assert.equal(service.job({ id: cancelling.id }).status, 'cancelled');
+    assert.equal(service.job({ id: cancelling.id }).proposal?.state, 'ready');
+    assert.match(service.compareProposal({ id: cancelling.id }).files[0].after!, /Third\./);
+    // Removed: the earlier offer is withdrawn, not left pointing at a folder that is gone.
+    const removed = await ask(conversation, 'Remove it.');
+    assert.equal(removed.proposal?.state, 'invalid');
+    assert.match(removed.proposal!.problem!, /removed it/);
+    // A folder broken outside a turn is reported by the review, not thrown.
+    const again = await ask(conversation, 'Build it again.');
+    fs.rmSync(path.join(wb.local, 'agent-jobs', `compare-${conversation}`, 'proposal', 'SKILL.md'));
+    const review = service.compareProposal({ id: again.id });
+    assert.equal(review.state, 'invalid'); assert.match(review.problem!, /no SKILL\.md/); assert.deepEqual(review.files, []);
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a saved edited version stays saved when its folder cannot be removed', async () => {
+  const { root, wb, item, comparison, close } = fixture();
+  try {
+    wb.saveSettings({ compareEdits: true });
+    const logged: string[] = [];
+    const service = new AgentService(wb, event => logged.push(event), async input => {
+      if (!input.prompt.includes('<question>')) return explained;
+      const proposal = path.join(input.workdir!, 'proposal'); fs.mkdirSync(proposal, { recursive: true });
+      fs.writeFileSync(path.join(proposal, 'SKILL.md'), '---\nname: video-review\ndescription: Review a video.\n---\n\nEdited.\n');
+      return 'Built.';
+    }, async () => []);
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
+    const asked = service.compare({ itemId: item.id, targetId: item.id, question: 'Build it.', conversationId: service.job({ id: first.id }).conversationId }, comparison('Edited.\n')); await wait(service);
+    const workdir = path.join(wb.local, 'agent-jobs', `compare-${service.job({ id: first.id }).conversationId}`);
+    fs.chmodSync(workdir, 0o500);
+    try {
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const saved = service.compareAccept({ id: asked.id });
+        assert.equal(wb.getItem(item.id).revision, saved.revision);
+        assert.equal(service.job({ id: asked.id }).proposal?.state, 'accepted');
+        assert.ok(logged.includes('agent.compare.proposal.cleanup'));
+      }
+    } finally { fs.chmodSync(workdir, 0o700); }
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('an edited version is never saved over a library version that changed since, can be discarded, and is only offered for skills that can edit', async () => {
   const { root, wb, item, comparison, close } = fixture();
   try {

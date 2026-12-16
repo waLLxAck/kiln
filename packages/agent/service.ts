@@ -103,15 +103,16 @@ function experimentWorkspace(folder: string): string {
   } catch { throw new Error('The selected project folder is missing or unreadable. Choose an existing folder.'); }
 }
 /**
- * Both sides of a comparison as files: installed/ and library/ hold each side whole (binary files too, when the comparison carries
- * their bytes), comparison.md the facts and diffs. A path that would leave its folder is skipped. An edited version the agent builds
+ * Both sides of a comparison as files: installed/ and library/ hold each side whole, byte for byte when the comparison carries the
+ * bytes (binary files, and text files UTF-8 would change), comparison.md the facts and diffs. A path that would leave its folder is skipped. An edited version the agent builds
  * from one side goes in proposal/, which is left alone here.
  */
 function writeComparison(workdir: string, comparison: Comparison, material: string) {
   for (const side of ['installed', 'library'] as const) {
     const root = path.join(workdir, side); fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(root);
     for (const file of comparison.files) {
-      const content = file.text ? file[side] : file.data?.[side] ? Buffer.from(file.data[side]!, 'base64') : null, target = path.resolve(root, file.path);
+      // The bytes, when the comparison carries them (binary files, and text that UTF-8 would change), else the text. Empty is a file too.
+      const bytes = file.data?.[side], content = bytes != null ? Buffer.from(bytes, 'base64') : file.text ? file[side] : null, target = path.resolve(root, file.path);
       if (content === null || !target.startsWith(root + path.sep)) continue;
       fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content);
     }
@@ -516,19 +517,24 @@ export class AgentService {
         writeComparison(workdir, current, material);
         const prompt = question ? (resume ? compareFollowUpPrompt(question, undefined, undefined, mode) : compareFollowUpPrompt(question, first, material, mode)) : compareTurnPrompt(material, mode);
         // Editing: write access to the conversation's own folder (Tune's profile; on Windows Codex runs unsandboxed, as for Tune and chat).
-        return this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(edit ? { workspaceWrite: true } : whole ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } });
-      }, raw => {
-        job.result = question ? { reply: String(raw ?? '').trim() || 'The agent finished without a reply.' } : compareResult.parse(raw);
-        if (edit) { const proposal = this.readProposal(workdir, item.id, job.revision); if (proposal) job.proposal = proposal; }
-      });
+        // However the turn ends, even cancelled, proposal/ is read back: a turn that stopped half way may have changed it.
+        try { return await this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(edit ? { workspaceWrite: true } : whole ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } }); }
+        finally { if (edit) { const proposal = this.readProposal(workdir, job); if (proposal) job.proposal = proposal; } }
+      }, raw => { job.result = question ? { reply: String(raw ?? '').trim() || 'The agent finished without a reply.' } : compareResult.parse(raw); });
     });
   }
-  /** The edited version in a conversation's proposal/ against the library revision its turn was about, or none when there is no such folder. */
-  private readProposal(workdir: string, itemId: string, revision: string): CompareProposal | undefined {
+  /**
+   * The edited version in a conversation's proposal/ after `job`, against the library revision the turn was about. None when there is no
+   * such folder, unless an earlier turn still offers one: this turn removed it, so that offer is replaced by one that says so.
+   */
+  private readProposal(workdir: string, job: AgentJob): CompareProposal | undefined {
     const dir = path.join(workdir, PROPOSAL);
-    if (!fs.existsSync(dir)) return undefined;
+    if (!fs.existsSync(dir)) {
+      const offered = this.compareTurns(job.itemId, job.compare!.targetId).some(j => j.conversationId === job.conversationId && j.id !== job.id && j.proposal && ['ready', 'unchanged', 'invalid'].includes(j.proposal.state));
+      return offered ? { changes: [], skipped: [], state: 'invalid', problem: 'the agent removed it. Ask for the changes again.' } : undefined;
+    }
     try {
-      const { changes, skipped } = readTunedSkill(dir, this.wb.getRevision(itemId, revision), [SESSION_FILE]);
+      const { changes, skipped } = readTunedSkill(dir, this.wb.getRevision(job.itemId, job.revision), [SESSION_FILE]);
       return { changes, skipped, state: changes.length ? 'ready' : 'unchanged' };
     } catch (error) { return { changes: [], skipped: [], state: 'invalid', problem: error instanceof Error ? error.message : String(error) }; }
   }
@@ -547,9 +553,11 @@ export class AgentService {
   /** Every file of a What changed? edited version beside the library revision it was built against, as Tune's review shows them, with the agent's answer. */
   compareProposal(input: unknown) {
     const { job, proposal, dir, before } = this.proposalJob(z.object({ id: idSchema }).parse(input).id);
-    const after = proposal.state === 'ready' ? readTunedSkill(dir, before, [SESSION_FILE]) : null;
+    let after: ReturnType<typeof readTunedSkill> | null = null, problem = proposal.problem;
+    if (proposal.state === 'ready') { try { after = readTunedSkill(dir, before, [SESSION_FILE]); } catch (error) { problem = error instanceof Error ? error.message : String(error); } }
+    const state = proposal.state === 'ready' && !after ? 'invalid' : proposal.state;
     const reply = job.result && 'reply' in job.result ? job.result.reply : job.result && 'summary' in job.result ? String(job.result.summary) : '';
-    return { jobId: job.id, itemId: job.itemId, revision: job.revision, state: proposal.state, ...(proposal.problem ? { problem: proposal.problem } : {}), summary: 'Edited with What changed?', report: reply, skipped: after?.skipped ?? proposal.skipped, files: after ? tuneFiles(before, after, [SESSION_FILE]) : [] };
+    return { jobId: job.id, itemId: job.itemId, revision: job.revision, state, ...(problem ? { problem } : {}), summary: 'Edited with What changed?', report: reply, skipped: after?.skipped ?? proposal.skipped, files: after ? tuneFiles(before, after, [SESSION_FILE]) : [] };
   }
   /**
    * Saves a What changed? edited version as one new draft revision of the skill (SKILL.md plus every bundled file in proposal/), only
@@ -564,7 +572,7 @@ export class AgentService {
     const updated = this.wb.update({ id: job.itemId, expect: job.revision, summary: data.summary || 'Edited with What changed?', value: { ...this.wb.authoring(job.itemId), content: after.content, files: after.files } });
     job.proposal = { ...proposal, state: 'accepted', revision: updated.revision }; this.save(job);
     // Gone, so a later answer offers only what it builds anew.
-    fs.rmSync(dir, { recursive: true, force: true });
+    this.removeProposal(job, dir);
     return updated;
   }
   /** Drops a What changed? edited version and its folder. */
@@ -572,8 +580,16 @@ export class AgentService {
     const { job, proposal, dir } = this.proposalJob(z.object({ id: idSchema }).parse(input).id, true);
     if (proposal.state === 'accepted') throw new Error('This edited version is already a draft.');
     job.proposal = { ...proposal, state: 'discarded' }; this.save(job);
-    fs.rmSync(dir, { recursive: true, force: true });
+    this.removeProposal(job, dir);
     return job;
+  }
+  /**
+   * Removes a settled edited version's folder. The choice is already saved, so a folder that cannot be removed is logged, not reported
+   * as a failed save; the next edit turn reads whatever is left as a new edited version.
+   */
+  private removeProposal(job: AgentJob, dir: string) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); }
+    catch (error) { this.log('agent.compare.proposal.cleanup', { jobId: job.id, message: error instanceof Error ? error.message : String(error) }); }
   }
   /** The latest "What changed?" conversation about one copy, oldest turn first, or none. */
   compareThread(input: unknown): AgentJob[] {

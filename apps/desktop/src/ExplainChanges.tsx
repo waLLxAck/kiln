@@ -19,7 +19,7 @@ const verdict: Record<Recommendation, string> = { installed: 'Keep the installed
 /** What the agent's edits came to: an edited version to review, or why there is none. */
 function EditedVersion({ proposal, onReview }: { proposal: NonNullable<AgentJob['proposal']>; onReview: () => void }) {
   if (proposal.state === 'ready') return <div className="explain-edited"><FilePen size={15} /><div><b>Edited version ready</b><small>{proposal.changes.length} file{proposal.changes.length === 1 ? '' : 's'} differ from the library version. Nothing is saved until you accept it.</small></div><button className="button primary" onClick={onReview}>Review and save as draft</button></div>;
-  if (proposal.state === 'invalid') return <p className="notice warning small">The edited version is not a skill Kiln can save: {proposal.problem}</p>;
+  if (proposal.state === 'invalid') return <p className="notice warning small">No edited version to save: {proposal.problem}</p>;
   if (proposal.state === 'unchanged') return <p className="muted small">The edited version is the same as the library version.</p>;
   if (proposal.state === 'discarded') return <p className="muted small">Edited version discarded.</p>;
   return null;
@@ -46,7 +46,7 @@ export function CompareEditsSwitch({ on, hint = true }: { on: boolean; hint?: bo
   };
   return <div className="explain-edits">
     <label className="check-row"><input type="checkbox" checked={value} disabled={busy} onChange={e => void change(e.target.checked)} /><span>What changed? can edit</span></label>
-    {hint && <small className="muted">Ask it to change a skill and it builds an edited version, which you review and save as a draft. It can then write files and run commands in its own folder, as Tune does{navigator.platform.startsWith('Win') ? '; Codex on Windows runs without a sandbox' : ''}.</small>}
+    {hint && <small className="muted">Ask it to change a skill and it builds an edited version, which you review and save as a draft. It can then write files and run commands in its own folder, as Tune does. Claude Code’s commands are not confined to that folder{navigator.platform.startsWith('Win') ? ', and Codex on Windows runs without a sandbox' : ''}.</small>}
     <InlineError error={error} />
   </div>;
 }
@@ -59,7 +59,7 @@ export function CompareEditsSwitch({ on, hint = true }: { on: boolean; hint?: bo
  * so the matching card says Recommended. For a skill (`canEdit` given) the agent can also edit, when the switch under the panel is on:
  * the latest turn's edited version is reviewed in Tune's review and saved as a draft (`onSaved` re-reads the library).
  */
-export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh, onRecommendation, copyAction, libraryAction, canEdit, onSaved }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRefresh: () => void; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction; /** Skills: whether What changed? may edit; absent for other kinds. */ canEdit?: boolean; onSaved?: () => void }) {
+export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh, onRecommendation, copyAction, libraryAction, canEdit, onSaved }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRefresh: () => void; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction; /** Skills: whether What changed? may edit; absent for other kinds. */ canEdit?: boolean; onSaved?: () => Promise<void> | void }) {
   const fingerprint = useMemo(() => comparisonFingerprint(comparison), [comparison]);
   const [turns, setTurns] = useState<AgentJob[] | null>(null);
   const [error, setError] = useState(''), [question, setQuestion] = useState(''), [sending, setSending] = useState(false), [reviewing, setReviewing] = useState<string | null>(null);
@@ -87,6 +87,9 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
   const saved = proposal?.state === 'accepted' && proposal.revision === comparison.revision;
   const fresh = !first || stale || (!result && !activeRun(first));
   const editing = canEdit === true;
+  const offer = edited && proposal && !active ? <EditedVersion proposal={proposal} onReview={() => setReviewing(edited.id)} /> : null;
+  // Saved: the library is read again so its install button sends the new revision. A failed read is said, not left unhandled.
+  const accepted = () => { onRefresh(); void Promise.resolve(onSaved?.()).catch(e => setError(`Saved as a draft, but the library could not be read again (${errorText(e)}). Refresh the library before installing it.`)); };
   return <aside className="explain-panel" aria-label="What changed?">
     <h3><Sparkles size={15} />What changed?</h3>
     {fresh && <>
@@ -99,6 +102,9 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
     {first && !stale && activeRun(first) && <Working job={first} />}
     {/* Out of date while a turn runs: it can still be cancelled. */}
     {stale && turns!.filter(activeRun).map(turn => <Working key={turn.id} job={turn} />)}
+    {/* The explanation is out of date once the installed copy changes, but an edited version built on a library version that has not
+        changed can still be reviewed and saved; Kiln refuses it once the library has moved on. */}
+    {stale && !saved && proposal?.state === 'ready' && offer}
     {result && !stale && <>
       <p className="explain-summary">{result.summary}</p>
       <div className={`explain-verdict ${result.recommendation}`}>
@@ -113,7 +119,7 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
         {activeRun(turn) ? <Working job={turn} /> : turn.status === 'completed' ? <Markdown>{(turn.result as ChatResult).reply}</Markdown> : <p className="error-box">{turn.error || `No answer: the run ${turn.status}.`}</p>}
       </div>)}</div>
       {/* Hidden while a turn runs: it may be changing the edited version. */}
-      {edited && proposal && !active && <EditedVersion proposal={proposal} onReview={() => setReviewing(edited.id)} />}
+      {offer}
       <form className="explain-ask" onSubmit={event => { event.preventDefault(); if (question.trim() && !sending && !active) void ask(question.trim()); }}>
         {/* Enter that confirms an input method's composition (Chinese, Japanese) is not a send. */}
         <textarea aria-label="Ask about these changes" rows={2} placeholder="Ask a follow-up, e.g. is the patch needed on my machine?" value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
@@ -123,6 +129,6 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
     </>}
     <InlineError error={error} />
     {canEdit !== undefined && <CompareEditsSwitch on={canEdit} />}
-    {reviewing && <TuneReview jobId={reviewing} source="compare" onClose={() => { setReviewing(null); void load().catch(() => {}); }} onAccepted={() => { onSaved?.(); onRefresh(); }} />}
+    {reviewing && <TuneReview jobId={reviewing} source="compare" onClose={() => { setReviewing(null); void load().catch(() => {}); }} onAccepted={accepted} />}
   </aside>;
 }

@@ -87,7 +87,7 @@ function VersionCards({ data, place, copyAction, libraryAction, recommended }: {
  * "What changed?" panel. `place` names the copy's location, as in "Claude". Without actions the cards only describe. `canEdit` and
  * `onSaved` are for skills, whose What changed? can build an edited version to save as a draft.
  */
-export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true, canEdit, onSaved }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean; /** Skills: whether What changed? may edit (ExplainChanges). */ canEdit?: boolean; onSaved?: () => void }) {
+export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true, canEdit, onSaved }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean; /** Skills: whether What changed? may edit (ExplainChanges). */ canEdit?: boolean; onSaved?: () => Promise<void> | void }) {
   const reading = useLoad(() => api<Comparison>('deploy.compare', { itemId, targetId }), [itemId, targetId]), data = reading.data;
   const [recommended, setRecommended] = useState<Recommendation | null>(null);
   // Back from editing either side (Open folder, say): read both again, so an explanation of the old files shows as out of date.
