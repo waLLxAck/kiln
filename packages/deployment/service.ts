@@ -45,7 +45,7 @@ export function readDestination(destination: string): Record<string, string> | n
 const stateHash = (files: Record<string, string> | null) => files === null ? null : digest(files);
 const COMPARE_TEXT_LIMIT = 200_000;
 /** One path present in the library revision, the installed folder, or both. `library`/`installed` hold decoded text for text files, null otherwise. */
-export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null; /** `full` only: a binary file's bytes (base64) on each side, so the agent's copies of both sides are complete. */ data?: { library: string | null; installed: string | null } };
+export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null; /** `full` only: the bytes (base64) on each side of a binary file, or of text UTF-8 would change, so the agent's copies are exact. */ data?: { library: string | null; installed: string | null } };
 /**
  * `changedAt`: when anything in the copy last changed. `savedAt`: when the compared revision (the item's current one, possibly an
  * unapproved draft) was saved, and `approved` whether it is approved here. `wrote`: the revision
@@ -350,12 +350,15 @@ export class DeploymentService {
     try { installed = readDestination(destination); } catch { try { installed = readDestination(fs.realpathSync(destination)); } catch { installed = null; } }
     const decode = (base64: string) => { const text = Buffer.from(base64, 'base64').toString('utf8'); return !data.full && text.length > COMPARE_TEXT_LIMIT ? text.slice(0, COMPARE_TEXT_LIMIT) + '\n… truncated for display' : text; };
     const size = (base64: string) => Buffer.from(base64, 'base64').length;
+    // Text that reads back as the same bytes. Any other (a UTF-16 PowerShell script, say) also travels as bytes in a full comparison,
+    // so the agent's copy, and an edited version built from it, keeps it exactly.
+    const roundTrips = (base64: string | undefined) => { if (base64 === undefined) return true; const bytes = Buffer.from(base64, 'base64'); return Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes); };
     const files: ComparedFile[] = [...new Set([...Object.keys(library), ...Object.keys(installed ?? {})])].sort().map(file => {
       // A .diff or a .pth is text too: what a file of no known binary type holds decides, so neither side of a script or patch is
       // hidden as binary. An image stays binary even when empty.
       const a = library[file], b = installed?.[file], text = file === '.instruction' || isTextFile(file) || (!isBinaryFile(file) && [a, b].every(data => data === undefined || looksLikeText(Buffer.from(data, 'base64'))));
       const status: ComparedFile['status'] = a === undefined ? 'only_installed' : b === undefined ? 'only_library' : a === b ? 'same' : 'changed';
-      return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b), ...(data.full && !text ? { data: { library: a ?? null, installed: b ?? null } } : {}) };
+      return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b), ...(data.full && (!text || ![a, b].every(roundTrips)) ? { data: { library: a ?? null, installed: b ?? null } } : {}) };
     });
     const savedAt = (hash: string) => { try { return this.wb.getRevision(item.id, hash).createdAt; } catch { return null; } };
     const owner = this.latest(destination), wrote = this.owns(owner, item.id) ? { revision: owner.revision, savedAt: savedAt(owner.revision), at: owner.createdAt } : null;
