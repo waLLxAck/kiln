@@ -146,7 +146,11 @@ export class GuidedTransfer implements GuideTransfers {
           step.detail = token ? 'Use the verified account approval for this exact version.' : 'Already approved here.';
         }
       }
-      const before = await this.snapshot(request, name, head);
+      const before = await this.snapshot(request, name, head).catch((error: unknown): never => {
+        // A change to how agents may start it needs the same review as scripts and permissions.
+        if (action === 'publish' && !request.reviewed && (error as { code?: string })?.code === 'INVOCATION_CHANGED') publishReview(problem(error));
+        throw error;
+      });
       authorize();
       if (before.resolved && head) {
         // A reviewed merge can include a Cloud base never stored as a local revision. Compare
@@ -154,7 +158,10 @@ export class GuidedTransfer implements GuideTransfers {
         const base = await sync.incomingPreview(itemId, head.releaseId, authorize);
         authorize();
         check(base.release.current && base.revision === head.revision && !base.problems.length && !base.blocked.length);
-        if (!request.reviewed) check(!base.risk, base.risk);
+        if (!request.reviewed && base.risk) {
+          if (action === 'publish') publishReview(base.risk);
+          check(false, base.risk);
+        }
       }
       check(before.library === sync.view().library.identity && (before.revision ?? null) === (row.local?.revision ?? null));
       // Publishing can advance the approved revision without installing it. Follow signed links

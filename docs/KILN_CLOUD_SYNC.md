@@ -188,7 +188,8 @@ counter and verified details before writing. If anything changes, use **Check ag
   then uploads. A concurrent publication can leave a candidate beside the current version. A waiting upload
   retries on reconnection. Check the queue for **Try again** or **Drop**.
 - The legacy **Publish future approvals** option queues later approvals on refresh. Findings, withdrawal,
-  rollback or an unpublishable revision can hold a publication for individual review. Guided approval choices
+  rollback or an unpublishable revision can hold a publication for individual review. Scripts and permission
+  changes alone don't hold it, unlike guided sync's Publish review. Guided approval choices
   supersede this option for that skill. Received revisions cannot be published back to Cloud.
 - **Review what’s in Kiln Cloud…** verifies and decrypts the release in a private cache. Inspect metadata,
   invocation, file diffs, scripts, findings, validation issues, name collisions and library identity. **Keep as
