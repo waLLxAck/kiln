@@ -66,7 +66,7 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     // The comparison is in the prompt too, so an agent that cannot read files (Codex on Windows) still has it.
     assert.ok(calls[0].prompt.startsWith(comparePrompt));
     assert.ok(calls[0].prompt.endsWith(`<comparison>\n${material}\n</comparison>`));
-    assert.equal(calls[0].textOnly, undefined, 'elsewhere the agent may read the files');
+    assert.equal(calls[0].textOnly, process.platform === 'win32' ? true : undefined, 'Codex (the default) answers without tools on Windows and may read the files elsewhere');
     assert.ok(calls[0].schema, 'the first turn asks for the structured explanation');
     assert.equal(calls[0].persist, true); assert.equal(calls[0].writable, undefined);
     assert.deepEqual(service.compareThread({ itemId: item.id, targetId: item.id }).map(j => j.id), [first.id]);
