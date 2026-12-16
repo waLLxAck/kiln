@@ -13,7 +13,7 @@ const row = (page: Page, title: string) => page.locator('.item-card').filter({ h
 /** The text in a CodeMirror editor, line by line (it is a contenteditable, not a textarea). */
 const text = (editor: Locator) => editor.evaluate(node => Array.from(node.querySelectorAll('.cm-line'), line => line.textContent).join('\n'));
 
-test('item editor: CodeMirror with live checks, Ctrl+F/H/S, bundled text files, fields in the private draft, Discard asks', async () => {
+for (const n of [1, 2, 3, 4]) test(`item editor: CodeMirror with live checks, Ctrl+F/H/S, bundled text files, fields in the private draft, Discard asks [DEBUG-ce1 ${n}]`, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-code-editor-'));
   const home = path.join(root, 'home'); fs.mkdirSync(home);
   const app = await electron.launch({ args: ['.'], env: { ...desktopEnv(root), KILN_HOME: home, KILN_DESKTOP_DATA: path.join(root, 'profile') } });
@@ -119,7 +119,9 @@ test('item editor: CodeMirror with live checks, Ctrl+F/H/S, bundled text files, 
     await expect(row(page, 'Code editor skill').locator('.lib-draft')).toBeVisible();
     await expect(row(page, 'Other prompt').locator('.lib-draft')).toHaveCount(0);
     await row(page, 'Code editor skill').click();
-    await expect(form.getByLabel('Title', { exact: true })).toHaveValue('Renamed in the draft');
+    // [DEBUG-ce1] on failure, say what the private draft and the page hold
+    try { await expect(form.getByLabel('Title', { exact: true })).toHaveValue('Renamed in the draft'); }
+    catch (e) { console.log('[DEBUG-ce1] ' + await page.evaluate(id => JSON.stringify({ draft: localStorage.getItem(`kiln-draft:${id}`)?.replace(/"content":"(?:[^"\\]|\\.)*"/, '"content":"…"'), editor: Boolean(document.querySelector('.item-editor')), title: (document.querySelector('.item-editor input[name=title]') as HTMLInputElement | null)?.value, notice: document.querySelector('.item-editor .notice, .notice.warning')?.textContent?.slice(0, 200) }), skill.id)); throw e; }
     await expect(form.getByLabel('Tags', { exact: true })).toHaveValue('alpha, beta');
     await expect(form.getByLabel('Collection', { exact: true })).toHaveValue('Work');
     await expect(form.getByLabel('Licence', { exact: true })).toHaveValue('MIT');
