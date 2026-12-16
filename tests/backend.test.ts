@@ -174,3 +174,29 @@ test('real worker: identical reads asked together are read once, and reads do no
     await fs.promises.rm(root, { recursive: true, force: true });
   }
 });
+
+test('real worker: reads go between queued changes, and a change timed out before its turn is dropped, not made later', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-backend-abandon-'));
+  const created = initialiseRepository({ parent: root, name: 'library' }); assert.ok(created.committed, created.message);
+  const events: { event: string; fields?: Record<string, unknown> }[] = [];
+  // Searching and renaming get short deadlines here; a rename waits behind a run of other changes and times out.
+  const backend = new Backend(created.root, path.join(root, 'private'), (event, fields) => events.push({ event, fields }), { node: process.execPath, script: '' }, { workerFile: path.resolve('apps/desktop/backend-worker.ts'), tickMs: 20, deadline: method => ['items.search', 'items.update'].includes(method) ? 100 : deadline(method) });
+  try {
+    const item = await backend.call('rpc', 'items.create', { title: 'Original', kind: 'prompt', content: 'Text', files: {} });
+    const busy = Array.from({ length: 90 }, (_, n) => backend.call('rpc', 'items.create', { title: `Busy ${n}`, kind: 'prompt', content: 'Text', files: {} }));
+    let created = 0; for (const call of busy) void call.then(() => created++);
+    const rename = backend.call('rpc', 'items.update', { id: item.id, expectRevision: item.revision, title: 'Renamed', content: 'Text' });
+    // A read asked now is answered between those changes, not after all of them.
+    assert.ok((await backend.call('rpc', 'items.search', { query: 'Original' })).total >= 1);
+    assert.ok(created < busy.length, `the search waited for all ${created} changes`);
+    await assert.rejects(rename, code('TIMEOUT'));
+    await Promise.all(busy);
+    // The rename the caller was told failed never happens.
+    await until(() => events.some(e => e.event === 'backend.skipped' && e.fields?.method === 'items.update'), 30_000);
+    assert.equal((await backend.call('rpc', 'items.read', { id: item.id })).item.title, 'Original');
+    assert.equal(events.some(e => e.event === 'backend.late'), false);
+  } finally {
+    await backend.close();
+    await fs.promises.rm(root, { recursive: true, force: true });
+  }
+});

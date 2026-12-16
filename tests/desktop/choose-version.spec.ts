@@ -6,7 +6,9 @@ import { desktopEnv } from './fixture';
 
 /**
  * A stand-in `claude` on PATH. "What changed?" (its prompt names comparison.md and asks for a schema) gets a structured explanation
- * recommending the installed copy; a follow-up gets a short reply quoting the question. No real agent is contacted.
+ * recommending the installed copy; a follow-up gets a short reply quoting the question. Like Claude Code, a new session saves its
+ * transcript under CLAUDE_CONFIG_DIR and `--resume` continues one; each call is logged to claude-calls.jsonl beside bin/. No real
+ * agent is contacted.
  */
 function fakeClaude(root: string) {
   const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
@@ -15,8 +17,12 @@ function fakeClaude(root: string) {
 if (process.argv.includes('--version')) { console.log('9.9.9 (fake Claude Code)'); process.exit(0); }
 let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end', () => {
   const emit = event => process.stdout.write(JSON.stringify(event) + '\\n');
-  emit({ type: 'system', subtype: 'init', model: 'fake-model', session_id: require('node:crypto').randomUUID() });
-  const fs = require('node:fs');
+  const fs = require('node:fs'), path = require('node:path');
+  const resume = process.argv[process.argv.indexOf('--resume') + 1], session = process.argv.includes('--resume') ? resume : require('node:crypto').randomUUID();
+  const transcript = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'), session + '.jsonl');
+  fs.mkdirSync(path.dirname(transcript), { recursive: true }); fs.appendFileSync(transcript, JSON.stringify({ type: 'user', message: input.slice(0, 200) }) + '\\n');
+  fs.appendFileSync(path.join(__dirname, '..', 'claude-calls.jsonl'), JSON.stringify({ session, resume: process.argv.includes('--resume') ? resume : null }) + '\\n');
+  emit({ type: 'system', subtype: 'init', model: 'fake-model', session_id: session });
   const read = fs.existsSync('comparison.md') && fs.readFileSync('comparison.md', 'utf8');
   const structured = process.argv.includes('--json-schema') ? {
     summary: read && read.includes('preflight.sh') ? 'The installed copy adds a preflight script that checks ffmpeg and patches the speech model before each run. The library version starts straight away.' : 'Unexpected material.',
@@ -119,6 +125,10 @@ test('an edited copy and the approved version side by side, each with its own bu
     await panel.getByRole('button', { name: 'Ask', exact: true }).click();
     await expect(panel.locator('.explain-question')).toHaveText('Does the preflight matter on macOS?');
     await expect(panel.locator('.explain-turn strong')).toHaveText('preflight', { timeout: 30_000 });
+    // It continued the explanation's own CLI session.
+    const calls = fs.readFileSync(path.join(root, 'claude-calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(calls.length).toBe(2);
+    expect(calls[1].resume).toBe(calls[0].session);
     await page.screenshot({ path: 'test-results/choose-version-explained.png' });
     await dialog.evaluate(el => { el.scrollTop = 0; });
     await page.screenshot({ path: 'test-results/choose-version-top.png' });
@@ -126,14 +136,13 @@ test('an edited copy and the approved version side by side, each with its own bu
     for (const other of ['light', 'dark']) { await page.evaluate(t => document.documentElement.setAttribute('data-theme', t), other); await page.screenshot({ path: `test-results/choose-version-${other}.png` }); }
     await page.evaluate(t => t ? document.documentElement.setAttribute('data-theme', t) : document.documentElement.removeAttribute('data-theme'), theme);
 
-    // Opening the dialog again shows the same conversation; once the copy changes, it is marked out of date.
+    // Opening the dialog again shows the same conversation; once the copy changes (edited from Open folder, say), coming back to
+    // Kiln reads both versions again and marks it out of date.
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await claudeCopy.click();
     await expect(panel.locator('.explain-question')).toHaveText('Does the preflight matter on macOS?');
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     fs.appendFileSync(path.join(claude, 'patches', 'preflight.sh'), 'echo ok\n');
-    await page.getByRole('button', { name: 'Refresh library', exact: true }).click();
-    await claudeCopy.click();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(panel).toContainText('The last explanation was about files that have changed since.');
     await expect(panel.getByRole('button', { name: 'Explain again' })).toBeVisible();
     await expect(copyCard.locator('.pill.recommended')).toHaveCount(0);

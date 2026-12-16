@@ -37,11 +37,11 @@ function RunMeta({ job }: { job: JobLike }) {
     {job.session && <span title="The CLI's own transcript of this session, saved in the run folder and bundled on the item as session.jsonl">session saved · {kilobytes(job.session.bytes)}</span>}
   </div>;
 }
-/** Compact one-line strip shown on every tab while a run is active, so the tab content underneath stays visible. */
+/** Compact one-line strip shown on every tab while a run is active, so the tab content underneath stays visible. What changed? answers in its copy's dialog, so it has no View. */
 export function AgentStatus({ itemId, jobs, onOpen }: { itemId: string; jobs: AgentJobSummary[]; onOpen: (kind: AgentKind) => void }) {
   // A queued run shows here too, as Queued, so it can be cancelled before it starts.
   const running = jobs.filter(job => job.itemId === itemId && activeRun(job));
-  return <>{running.map(job => { const last = job.lastStep; return <div className="agent-status" key={job.id}>{job.status === 'queued' ? <Clock size={14} /> : <Loader2 size={14} className="spin"/>}<b>{providerName[job.provider]} {heading[job.kind]}</b><span>{job.status === 'queued' && 'Queued · '}{job.model && <>{job.model}{job.effort ? ` · ${job.effort}` : ''} · </>}{job.phase}{last ? ` · ${last.text.split('\n')[0].slice(0, 80)}` : ''}</span><button className="text-button" onClick={() => onOpen(job.kind)}>View</button><button className="text-button" onClick={() => void api('agent.cancel', { id: job.id })}>Cancel run</button></div>; })}</>;
+  return <>{running.map(job => { const last = job.lastStep; return <div className="agent-status" key={job.id}>{job.status === 'queued' ? <Clock size={14} /> : <Loader2 size={14} className="spin"/>}<b>{providerName[job.provider]} {heading[job.kind]}</b><span>{job.status === 'queued' && 'Queued · '}{job.model && <>{job.model}{job.effort ? ` · ${job.effort}` : ''} · </>}{job.phase}{last ? ` · ${last.text.split('\n')[0].slice(0, 80)}` : ''}</span>{job.kind !== 'compare' && <button className="text-button" onClick={() => onOpen(job.kind)}>View</button>}<button className="text-button" onClick={() => void api('agent.cancel', { id: job.id })}>Cancel run</button></div>; })}</>;
 }
 /** A run's phase line and its steps. `steps` are the ones the caller already reads; without them they are read here. */
 export function Steps({ job, steps: given }: { job: JobLike; steps?: AgentStep[] }) {

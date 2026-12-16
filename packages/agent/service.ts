@@ -27,7 +27,7 @@ import { detectLayout } from '../domain/repo-layout';
 import { bounded } from './process';
 import { jobSummary, type AgentJobSummary } from './job-summary';
 import { attachmentMaterial, MAX_ATTACHMENT_TEXT } from './attachments';
-import { comparePrompt, compareFollowUpPrompt, compareResult, comparisonFingerprint, comparisonMaterial, type CompareResult } from './compare';
+import { compareFollowUpPrompt, compareResult, compareTurnPrompt, comparisonFingerprint, comparisonMaterial, type CompareResult } from './compare';
 import type { Comparison } from '../deployment/service';
 export type { AgentJobSummary, AgentResultSummary } from './job-summary';
 const captureResult = z.object({ title: z.string().min(1).max(160), summary: z.string().min(1), extractedText: z.string(), tags: z.array(z.string().min(1).max(60)).max(10), collection: z.enum(['Ideas','Techniques']), nextTest: z.string().min(1), limitations: z.string() });
@@ -466,34 +466,47 @@ export class AgentService {
   }
   /**
    * "What changed?" about one installed copy, or a follow-up question about it (`question` with the `conversationId` of the first turn).
-   * `comparison` is `deploy.compare` for the same item and target, read by the caller just before. Both versions are written as files
-   * into the conversation's own folder, rewritten every turn in case either side changed; the run is read-only, and follow-ups resume
-   * the first turn's CLI session.
+   * `comparison` is `deploy.compare` for the same item and target, read by the caller just before; `read` reads it again for a turn
+   * that waited for a free slot. Both versions are written as files into the conversation's own folder, rewritten every turn in case
+   * either side changed; the run is read-only, and follow-ups resume the first turn's CLI session.
    */
-  compare(input: unknown, comparison: Comparison) {
-    const data = z.object({ itemId: idSchema, targetId: idSchema, label: z.string().trim().max(200).default(''), question: z.string().max(4000).default(''), conversationId: idSchema.optional(), provider: z.enum(['codex', 'claude']).optional() }).parse(input);
+  compare(input: unknown, comparison: Comparison, read?: () => Promise<Comparison>) {
+    const data = z.object({ itemId: idSchema, targetId: idSchema, label: z.string().trim().max(200).default(''), question: z.string().max(4000).default(''), conversationId: idSchema.optional() }).parse(input);
     const question = data.question.trim(), item = this.wb.getItem(data.itemId);
     if ([...this.jobs.values()].some(j => j.kind === 'compare' && j.itemId === item.id && j.compare?.targetId === data.targetId && activeRun(j))) throw new Error('Wait for the current answer before asking again.');
     if (question && !data.conversationId) throw new Error('Ask What changed? first, then ask about the answer.');
     const conversationId = question ? data.conversationId! : randomUUID();
     const turns = question ? this.compareTurns(item.id, data.targetId).filter(j => j.conversationId === conversationId) : [];
     if (question && !turns.length) throw new Error('This conversation is about another copy. Ask What changed? again.');
+    // Every turn is about the same files: after either side changed, the answer would be about files the explanation does not cover.
+    const fingerprint = comparisonFingerprint(comparison);
+    if (question && turns[0].compare?.fingerprint !== fingerprint) throw new Error('One of the versions has changed since this explanation. Ask What changed? again.');
     const previous = turns.filter(j => j.status === 'completed' && j.threadId).at(-1);
-    if (previous && data.provider && data.provider !== previous.provider) throw new Error(`This conversation runs on ${providerLabel[previous.provider]}. Ask What changed? again to switch to ${providerLabel[data.provider]}.`);
-    const provider = previous?.provider ?? turns[0]?.provider ?? data.provider ?? this.wb.settings().agentProvider, label = providerLabel[provider];
+    const provider = previous?.provider ?? turns[0]?.provider ?? this.wb.settings().agentProvider, label = providerLabel[provider];
     const workdir = path.join(this.folder, `compare-${conversationId}`); fs.mkdirSync(workdir, { recursive: true });
     const resume = previous && findSession(previous.provider, previous.threadId!, workdir) ? previous.threadId : undefined;
     const first = turns.find(j => !j.question && j.status === 'completed')?.result as CompareResult | undefined;
     const startNow = this.slotFree();
-    const job: AgentJob = { id: randomUUID(), conversationId, itemId: item.id, revision: comparison.revision, kind: 'compare', provider, status: startNow ? 'running' : 'queued', startedAt: now(), phase: startNow ? `Starting ${label}` : QUEUED_PHASE, model: resume ? previous!.model : '', effort: resume ? previous!.effort : '', steps: [], ...(resume ? { threadId: resume, parentJobId: previous!.id } : {}), ...(question ? { question } : {}), compare: { targetId: data.targetId, label: data.label, fingerprint: comparisonFingerprint(comparison) } };
+    const job: AgentJob = { id: randomUUID(), conversationId, itemId: item.id, revision: comparison.revision, kind: 'compare', provider, status: startNow ? 'running' : 'queued', startedAt: now(), phase: startNow ? `Starting ${label}` : QUEUED_PHASE, model: resume ? previous!.model : '', effort: resume ? previous!.effort : '', steps: [], ...(resume ? { threadId: resume, parentJobId: previous!.id } : {}), ...(question ? { question } : {}), compare: { targetId: data.targetId, label: data.label, fingerprint } };
     const folder = path.join(this.folder, job.id); fs.mkdirSync(folder);
     this.save(job);
     return this.launch(job, startNow, () => {
       const controller = new AbortController(); this.controllers.set(job.id, controller);
       this.execute(job, controller, async () => {
-        writeComparison(workdir, comparison, comparisonMaterial(comparison, { title: item.title, label: data.label }));
-        const prompt = question ? compareFollowUpPrompt(question, resume ? undefined : first) : comparePrompt;
-        return this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } });
+        // A turn that waited for a slot reads both versions again: either may have changed meanwhile, and a follow-up's answer has to
+        // be about the files the explanation covers.
+        let current = comparison;
+        if (!startNow && read) {
+          current = await read();
+          const fresh = comparisonFingerprint(current);
+          if (fresh !== fingerprint && question) throw new Error('One of the versions has changed since this explanation. Ask What changed? again.');
+          job.revision = current.revision; job.compare = { ...job.compare!, fingerprint: fresh };
+        }
+        const material = comparisonMaterial(current, { title: item.title, label: data.label });
+        writeComparison(workdir, current, material);
+        const prompt = question ? (resume ? compareFollowUpPrompt(question) : compareFollowUpPrompt(question, first, material)) : compareTurnPrompt(material);
+        // Codex has no read-only sandbox on Windows (its shell is refused there), so it answers from the comparison in the prompt, without tools.
+        return this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(provider === 'codex' && process.platform === 'win32' ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } });
       }, raw => { job.result = question ? { reply: String(raw ?? '').trim() || 'The agent finished without a reply.' } : compareResult.parse(raw); });
     });
   }

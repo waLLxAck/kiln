@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RotateCcw, Send, Sparkles } from 'lucide-react';
 import type { AgentJob, ChatResult } from '../../../packages/agent/service';
 import type { Comparison } from '../../../packages/deployment/service';
@@ -36,6 +36,9 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
   useEffect(() => { void load().catch(e => { setTurns([]); setError(errorText(e)); }); }, [load]);
   const active = Boolean(turns?.some(activeRun));
   useEffect(() => { if (!active) return; const timer = setInterval(() => void load().catch(() => {}), POLL_MS); return () => clearInterval(timer); }, [active, load]);
+  // A turn that just finished may have taken minutes: read both versions again, so an answer about files changed meanwhile shows as out of date.
+  const wasActive = useRef(false);
+  useEffect(() => { if (wasActive.current && !active) onRefresh(); wasActive.current = active; }, [active]);
   // Every turn must be about the files shown: one asked after a change describes other files.
   const first = turns?.[0], stale = Boolean(turns?.some(turn => turn.compare?.fingerprint !== fingerprint));
   const result = first?.status === 'completed' && first.result && 'differences' in first.result ? first.result as CompareResult : undefined;
@@ -43,7 +46,7 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
   const ask = async (text?: string) => {
     setSending(true); setError('');
     try { await api('agent.compare', { itemId, targetId, label: place, ...(text ? { question: text, conversationId: first!.conversationId } : {}) }); if (text) setQuestion(''); onRefresh(); await load(); }
-    catch (e) { setError(errorText(e)); }
+    catch (e) { setError(errorText(e)); onRefresh(); }
     finally { setSending(false); }
   };
   const action = result?.recommendation === 'installed' ? copyAction : result?.recommendation === 'library' ? libraryAction : undefined;
@@ -57,6 +60,8 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
       <button className="button primary" disabled={sending || active} onClick={() => void ask()}><Sparkles size={14} />{first ? 'Explain again' : 'What changed?'}</button>
     </>}
     {first && !stale && activeRun(first) && <Working job={first} />}
+    {/* Out of date while a turn runs: it can still be cancelled. */}
+    {stale && turns!.filter(activeRun).map(turn => <Working key={turn.id} job={turn} />)}
     {result && !stale && <>
       <p className="explain-summary">{result.summary}</p>
       <div className={`explain-verdict ${result.recommendation}`}>
@@ -70,8 +75,9 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
         <p className="explain-question">{turn.question}</p>
         {activeRun(turn) ? <Working job={turn} /> : turn.status === 'completed' ? <Markdown>{(turn.result as ChatResult).reply}</Markdown> : <p className="error-box">{turn.error || `No answer: the run ${turn.status}.`}</p>}
       </div>)}</div>
-      <form className="explain-ask" onSubmit={event => { event.preventDefault(); if (question.trim()) void ask(question.trim()); }}>
-        <textarea aria-label="Ask about these changes" rows={2} placeholder="Ask a follow-up, e.g. is the patch needed on my machine?" value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
+      <form className="explain-ask" onSubmit={event => { event.preventDefault(); if (question.trim() && !sending && !active) void ask(question.trim()); }}>
+        {/* Enter that confirms an input method's composition (Chinese, Japanese) is not a send. */}
+        <textarea aria-label="Ask about these changes" rows={2} placeholder="Ask a follow-up, e.g. is the patch needed on my machine?" value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
         <button className="icon-button" type="submit" aria-label="Ask" disabled={sending || active || !question.trim()}><Send size={15} /></button>
       </form>
       <p className="explain-meta muted small">{providerName[first!.provider]}{first!.model ? ` · ${first!.model}` : ''} · <button className="text-button" disabled={sending || active} onClick={() => void ask()}><RotateCcw size={12} />Explain again</button></p>

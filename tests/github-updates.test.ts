@@ -76,6 +76,33 @@ test('a check that gets no answer fails after its time limit instead of holding 
   await app.check('stalled'); assert.match(app.status().error, /no answer within/);
 });
 
+test('an automatic check that gets no answer is tried again quietly; the error shows only once the retries fail too, or when asked', async () => {
+  let offline = true, requests = 0;
+  const fetcher = async () => { requests++; if (offline) throw new Error('getaddrinfo ENOTFOUND github.com'); return redirect('v0.20.0')(); };
+  const updates = new GitHubUpdates('0.19.1', 'download', () => {}, fetcher, noUpdater, 50, undefined, [20, 100]);
+  const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  updates.start();
+  try {
+    // Just after sign-in or waking from sleep: the network is not back yet.
+    await updates.check('startup');
+    assert.equal(updates.status().error, '', 'a single automatic miss is not shown');
+    assert.equal(updates.status().checkedAt, '', 'nothing claims a check that got no answer');
+    await settle(50); assert.equal(requests, 2); assert.equal(updates.status().error, '');
+    await settle(150); assert.equal(requests, 3); assert.match(updates.status().error, /Could not reach GitHub: getaddrinfo ENOTFOUND/, 'still failing after the retries');
+    await settle(150); assert.equal(requests, 3, 'then it waits for the usual timer');
+    // Back online, the next check clears it; a later miss is again retried quietly, keeping what the last answer said.
+    offline = false; await updates.check('timer');
+    assert.equal(updates.status().error, ''); assert.ok(updates.status().checkedAt); assert.equal(updates.status().available?.version, '0.20.0');
+    const answered = updates.status().checkedAt;
+    offline = true; await updates.check('timer');
+    assert.equal(updates.status().error, ''); assert.equal(updates.status().checkedAt, answered); assert.equal(updates.status().available?.version, '0.20.0');
+    offline = false; await settle(50); assert.equal(requests, 6); assert.notEqual(updates.status().checkedAt, answered);
+    // Check now says why at once.
+    offline = true; await updates.check('manual');
+    assert.match(updates.status().error, /Could not reach GitHub/);
+  } finally { updates.stop(); }
+});
+
 test('the developer folder watcher accepts installer names from before and after 0.20.0', () => {
   assert.equal(installerPattern.exec('Kiln Setup 0.19.1.exe')?.[1], '0.19.1');
   assert.equal(installerPattern.exec('Kiln-Setup-0.20.0.exe')?.[1], '0.20.0');

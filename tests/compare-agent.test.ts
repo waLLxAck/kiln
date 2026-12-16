@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AgentService, type ChatResult } from '../packages/agent/service';
 import type { RunInput } from '../packages/agent/codex';
-import { comparePrompt, compareResult, comparisonFingerprint, type CompareResult } from '../packages/agent/compare';
+import { comparePrompt, compareResult, comparisonFingerprint, comparisonMaterial, type CompareResult } from '../packages/agent/compare';
 import { claudeArguments } from '../packages/agent/claude';
 import { z } from 'zod';
 import type { Comparison } from '../packages/deployment/service';
@@ -63,7 +63,10 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     assert.match(material, /Changed more recently: the installed copy\./);
     assert.match(material, /-Run `sh patches\/preflight\.sh`, then `video --help`\.\n\+Run `video --help` first\./);
     assert.match(material, /### patches\/preflight\.sh \(only in the installed copy\)/);
-    assert.equal(calls[0].prompt, comparePrompt);
+    // The comparison is in the prompt too, so an agent that cannot read files (Codex on Windows) still has it.
+    assert.ok(calls[0].prompt.startsWith(comparePrompt));
+    assert.ok(calls[0].prompt.endsWith(`<comparison>\n${material}\n</comparison>`));
+    assert.equal(calls[0].textOnly, undefined, 'elsewhere the agent may read the files');
     assert.ok(calls[0].schema, 'the first turn asks for the structured explanation');
     assert.equal(calls[0].persist, true); assert.equal(calls[0].writable, undefined);
     assert.deepEqual(service.compareThread({ itemId: item.id, targetId: item.id }).map(j => j.id), [first.id]);
@@ -82,6 +85,12 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     service.compare({ itemId: item.id, targetId: item.id, question: 'And on Linux?', conversationId: first.conversationId }, comparison(installed)); await wait(service);
     assert.equal(calls[2].resume, undefined);
     assert.match(calls[2].prompt, /Your earlier explanation \(the session could not be resumed\): The installed copy adds a preflight script\. You recommended keeping the installed copy: The preflight fixes real failures on this machine\./);
+    assert.ok(calls[2].prompt.includes(`<comparison>\n${fs.readFileSync(path.join(workdir, 'comparison.md'), 'utf8')}\n</comparison>`), 'a fresh session gets the comparison again');
+    assert.equal(calls[1].prompt.includes('<comparison>'), false, 'a resumed one already has it');
+
+    // A follow-up after either side changed is refused before the CLI starts: the explanation was about other files.
+    assert.throws(() => service.compare({ itemId: item.id, targetId: item.id, question: 'Still?', conversationId: first.conversationId }, comparison(installed + 'More.\n')), /has changed since this explanation/);
+    assert.equal(calls.length, 3);
 
     // A new What changed? starts a new conversation, which the dialog then shows.
     const again = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison(installed + 'More.\n')); await wait(service);
@@ -89,6 +98,61 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     assert.notEqual(service.job({ id: again.id }).compare!.fingerprint, done.compare!.fingerprint);
     assert.deepEqual(service.compareThread({ itemId: item.id, targetId: '00000000-0000-4000-8000-000000000999' }), []);
   } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a turn that waited for a free slot reads both versions again, and a follow-up about files that changed meanwhile is refused', async () => {
+  const { root, wb, item, rollout, comparison, close } = fixture();
+  try {
+    let release!: () => void, held!: Promise<void>;
+    const hold = () => { held = new Promise<void>(resolve => { release = resolve; }); };
+    const calls: RunInput[] = [];
+    const service = new AgentService(wb, () => {}, async input => {
+      // Runs about the copies labelled Busy hold both slots until released.
+      if (fs.readFileSync(path.join(input.workdir!, 'comparison.md'), 'utf8').includes(' in Busy at ')) { await held; return explained; }
+      calls.push(input);
+      if (!input.resume) { input.onEvent({ type: 'thread.started', thread_id: thread }); fs.mkdirSync(path.dirname(rollout), { recursive: true }); fs.writeFileSync(rollout, '{}\n'); return explained; }
+      return 'An answer.';
+    }, async () => []);
+    const installed = 'Edited.\n', now = comparison(installed), edited = comparison(installed + 'Edited again.\n');
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, now); await wait(service);
+    assert.equal(service.job({ id: first.id }).status, 'completed');
+
+    const busy = () => { for (const target of ['00000000-0000-4000-8000-00000000b001', '00000000-0000-4000-8000-00000000b002']) service.compare({ itemId: item.id, targetId: target, label: 'Busy' }, now); };
+    hold(); busy();
+    // Asked while the files were as explained; the installed copy changes before a slot frees.
+    const follow = service.compare({ itemId: item.id, targetId: item.id, question: 'Is it safe?', conversationId: first.conversationId }, now, async () => edited);
+    assert.equal(service.job({ id: follow.id }).status, 'queued');
+    release(); await wait(service);
+    assert.equal(service.job({ id: follow.id }).status, 'failed');
+    assert.match(service.job({ id: follow.id }).error!, /has changed since this explanation/);
+    assert.equal(calls.length, 1, 'the CLI never ran for the refused follow-up');
+
+    // A new explanation that waited is about the files as they are when it starts.
+    hold(); busy();
+    const fresh = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, now, async () => edited);
+    assert.equal(service.job({ id: fresh.id }).status, 'queued');
+    release(); await wait(service);
+    assert.equal(service.job({ id: fresh.id }).status, 'completed', service.job({ id: fresh.id }).error);
+    assert.equal(service.job({ id: fresh.id }).compare!.fingerprint, comparisonFingerprint(edited));
+    assert.equal(fs.readFileSync(path.join(calls[1].workdir!, 'installed', 'SKILL.md'), 'utf8'), installed + 'Edited again.\n');
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('on Windows, Codex explains from the comparison in its prompt, without tools; Claude Code keeps its read-only file tools', async () => {
+  const { root, wb, item, comparison, close } = fixture();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const calls: RunInput[] = [];
+    const service = new AgentService(wb, () => {}, async input => { calls.push(input); return explained; }, async () => []);
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Codex' }, comparison('Edited.\n')); await wait(service);
+    assert.equal(service.job({ id: first.id }).provider, 'codex');
+    assert.equal(calls[0].textOnly, true);
+    assert.match(calls[0].prompt, /<comparison>\n# Two versions of “Video review”/);
+    wb.saveSettings({ agentProvider: 'claude' });
+    service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
+    assert.equal(calls[1].textOnly, undefined);
+  } finally { Object.defineProperty(process, 'platform', platform); close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a conversation whose first turn was archived still opens, and its follow-ups still find it', async () => {
@@ -121,4 +185,24 @@ test('Claude Code gets every structured schema without the draft 2020-12 $schema
   const sent = args[args.indexOf('--json-schema') + 1];
   assert.doesNotMatch(sent, /\$schema/);
   assert.deepEqual(JSON.parse(sent).required, ['summary', 'differences', 'recommendation', 'why', 'lose']);
+});
+
+test('comparison.md stays bounded for whole large files: diffs share one time budget, line endings are noted, and only files that exist are named', () => {
+  const lines = Array.from({ length: 6000 }, (_, i) => `Line ${i} of a long guide.`);
+  const ticks = '`x'.repeat(200_000);
+  const big = (path: string, status: 'changed' | 'only_library' | 'only_installed', installed: string | null, library: string | null, text = true) => ({ path, status, text, installed, library, installedSize: installed?.length ?? null, librarySize: library?.length ?? null });
+  // Four large files whose every line differs: diffed together, they take about one budget, not one each.
+  const rewritten = (n: number) => big(`GUIDE-${n}.md`, 'changed', lines.map(l => `${l} Installed.`).join('\n'), lines.map(l => `${l} Library.`).join('\n'));
+  const started = Date.now();
+  const material = comparisonMaterial({ destination: '/skills/guide', revision: 'r'.repeat(64), exists: true, installedHash: 'h', linkedTo: null, changedAt: null, savedAt: null, approved: true, wrote: null, same: null,
+    files: [big('CRLF.md', 'changed', lines.join('\r\n'), lines.join('\n')), big('MIXED.md', 'changed', 'One.\r\nTwo.\r\n', 'One.\nTwo, edited.\n'), rewritten(1), rewritten(2), rewritten(3), rewritten(4),
+      big('ticks.md', 'only_library', null, ticks), big('notes.md', 'only_installed', 'x'.repeat(130_000), null), big('logo.png', 'changed', null, null, false)] }, { title: 'Guide', label: '' });
+  assert.ok(Date.now() - started < 2500, `diffs took ${Date.now() - started} ms`);
+  for (let n = 1; n <= 4; n++) assert.match(material, new RegExp(`### GUIDE-${n}\\.md \\(changed\\)\n\nToo long to quote here: read installed/GUIDE-${n}\\.md and library/GUIDE-${n}\\.md\\.`));
+  assert.match(material, /### CRLF\.md \(changed\)\n\nOnly the line endings differ/);
+  assert.match(material, /### MIXED\.md \(changed\)\n\nLine endings differ \(Windows CRLF on one side\); the diff below ignores them\.\n\n```diff\n[^]*-Two\.\n\+Two, edited\./);
+  assert.match(material, /Too long to quote here: read library\/ticks\.md\./);
+  assert.match(material, /Too long to quote here: read installed\/notes\.md\./);
+  assert.match(material, /### logo\.png \(changed\)\n\nBinary file:/);
+  assert.ok(material.length < 10_000);
 });

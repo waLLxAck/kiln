@@ -63,15 +63,18 @@ test('chat consent covers the rest of the app session only for chat messages mar
   try {
     const consent = new AgentConsent(file); let prompts = 0;
     const agree = async () => { prompts++; return { response: 1, checkboxChecked: false }; };
-    await assert.rejects(consent.require(async () => ({ response: 0 }), { chatSession: true }), /cancelled/);
-    await consent.require(agree, { chatSession: true }); assert.equal(prompts, 1);
-    await consent.require(agree, { chatSession: true }); await consent.require(agree, { chatSession: true }); assert.equal(prompts, 1, 'later chat messages are covered');
+    await assert.rejects(consent.require(async () => ({ response: 0 }), { session: 'chat' }), /cancelled/);
+    await consent.require(agree, { session: 'chat' }); assert.equal(prompts, 1);
+    await consent.require(agree, { session: 'chat' }); await consent.require(agree, { session: 'chat' }); assert.equal(prompts, 1, 'later chat messages are covered');
     await consent.require(agree); assert.equal(prompts, 2, 'other runs still ask every time');
     await consent.require(agree); assert.equal(prompts, 3);
     assert.equal(fs.existsSync(file), false, 'session acceptance is never written to disk');
-    await new AgentConsent(file).require(agree, { chatSession: true }); assert.equal(prompts, 4, 'a restarted app asks again');
-    consent.reset(); await consent.require(agree, { chatSession: true }); assert.equal(prompts, 5, 'restoring the warning in Settings asks again');
+    await new AgentConsent(file).require(agree, { session: 'chat' }); assert.equal(prompts, 4, 'a restarted app asks again');
+    consent.reset(); await consent.require(agree, { session: 'chat' }); assert.equal(prompts, 5, 'restoring the warning in Settings asks again');
     // Accepting another kind of run does not cover chat.
-    const fresh = new AgentConsent(file); await fresh.require(agree); await fresh.require(agree, { chatSession: true }); assert.equal(prompts, 7);
+    const fresh = new AgentConsent(file); await fresh.require(agree); await fresh.require(agree, { session: 'chat' }); assert.equal(prompts, 7);
+    // What changed? only reads: accepting it covers later What changed? turns, not chat.
+    const compare = new AgentConsent(file); await compare.require(agree, { session: 'compare' }); await compare.require(agree, { session: 'compare' }); assert.equal(prompts, 8);
+    await compare.require(agree, { session: 'chat' }); assert.equal(prompts, 9, 'What changed? does not cover chat');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

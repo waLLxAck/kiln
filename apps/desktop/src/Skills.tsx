@@ -76,6 +76,8 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const missing = state === 'off' && Boolean(rows.get(item.id)?.missing.some(m => m.targetId === target.id));
   // A link to a folder holding another version (another client's own skills folder, say): replacing it changes what the client runs.
   const linkDiffers = state === 'linked' && !installation?.matches;
+  // Another installer may also have put a link where Kiln installed a folder: choosing then replaces or removes only the link.
+  const link = Boolean(installation?.linked);
   // A "differs" or "drifted" verdict, or such a link, is a choice between two versions: the dialog shows both side by side, each
   // with the button that keeps it. Other states can show the comparison on request.
   const choosing = state === 'differs' || state === 'drifted' || linkDiffers;
@@ -99,27 +101,30 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   if (kept) return <KeptDialog item={item} targetId={target.id} result={kept} installations={installations} onDone={onDone} />;
   const titles: Record<SkillState, string> = { off: `Install for ${label}`, on: `Remove from ${label}`, outdated: `Update available in ${label}`, linked: `Linked copy in ${label}`, found: `Existing copy in ${label}`, differs: `Different version in ${label}`, drifted: `Edited copy in ${label}` };
   const keepAction: SideAction = { label: 'Keep this version', disabled: busy, onChoose: () => void keep(),
-    note: linkDiffers ? 'Saved as a new draft of this skill. Approving it next puts a real copy here in place of the link.' : 'Saved as a new draft of this skill; the folder stays as it is. You approve the draft next.' };
-  const useAction: SideAction = { label: 'Use this version', disabled: busy || !approval.ready, onChoose: () => void install(!linkDiffers),
-    note: `${linkDiffers ? 'Replaces the link with a real copy of this version; the folder it points to is left alone.' : `The ${state === 'drifted' ? 'edited' : 'installed'} copy is set aside (kept, not deleted) and this version is written in its place.`}${approved ? '' : ' Approves this draft first.'}` };
-  return <Modal title={missing ? `Missing copy in ${label}` : titles[state]} subtitle={item.title} onClose={onClose} wide={comparing} full={choosing || comparing}>
+    note: link ? 'Saved as a new draft of this skill. Approving it next puts a real copy here in place of the link.' : 'Saved as a new draft of this skill; the folder stays as it is. You approve the draft next.' };
+  const useAction: SideAction = { label: 'Use this version', disabled: busy || !approval.ready, onChoose: () => void install(!link),
+    note: `${link ? 'Replaces the link with a real copy of this version; the folder it points to is left alone.' : `The ${state === 'drifted' ? 'edited' : 'installed'} copy is set aside (kept, not deleted) and this version is written in its place.`}${approved ? '' : ' Approves this draft first.'}` };
+  const comparable = Boolean(installation) || compare;
+  return <Modal title={missing ? `Missing copy in ${label}` : titles[state === 'drifted' && link ? 'linked' : state]} subtitle={item.title} onClose={onClose} full={choosing || comparing}>
     <code className="path-text">{destination}</code>
     {state === 'off' && <>{missing ? <p>Kiln installed this skill here, then the folder was moved or deleted outside Kiln. Install it again to put the approved version back, or forget it if you removed it on purpose: Kiln stops expecting a copy here.</p>
       : <p>{item.kind === 'agent' ? 'Kiln copies the agent definition to this file.' : 'Kiln creates a folder here using the name in SKILL.md and copies the skill into it.'} Clients that read this location can use it in new sessions.</p>}{!approved && <p className="notice">{approvesOnInstall(github && !approval.received)}</p>}</>}
     {state === 'on' && <p>The installed copy is deleted. Your library keeps the item, its history and approvals, and you can install it again later.</p>}
     {state === 'linked' && !linkDiffers && <p>This entry is a link to a folder elsewhere on this machine, probably created by another installer. Removing deletes only the link; the folder it points to is untouched. Replacing it puts the approved version here as a real copy managed by Kiln.</p>}
-    {linkDiffers && <p>This entry is a link to another folder on this machine, probably made by another installer, and that folder holds a different version. Choose the version to keep. Remove link deletes only the link.</p>}
+    {(linkDiffers || (state === 'drifted' && link)) && <p>This entry is a link to another folder on this machine, probably made by another installer, and that folder holds a different version. Choose the version to keep. Remove link deletes only the link.</p>}
     {state === 'found' && <p>These files are byte-for-byte the same as the approved version, but Kiln did not put them there. Letting Kiln manage the folder records ownership without rewriting anything, so future updates and removal work from here.</p>}
     {state === 'outdated' && <p>Kiln installed this copy and it has not been changed since, but a newer version is approved. Updating writes the approved version over it; the install receipt keeps the previous files, so it can be rolled back.</p>}
     {state === 'differs' && <p>This folder holds a different version from your library. Choose the version to keep.</p>}
-    {state === 'drifted' && <p>Kiln installed this skill here, and the copy was edited afterwards. Choose the version to keep.</p>}
-    {installation && !choosing && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
-    {installation && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} />}
+    {state === 'drifted' && !link && <p>Kiln installed this skill here, and the copy was edited afterwards. Choose the version to keep.</p>}
+    {/* Above the comparison: the side buttons approve and publish with these choices. */}
     {approval.fields}
+    {comparable && !choosing && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
+    {/* Opened by Compare without a copy (deleted outside Kiln): every file shows as only in the library. */}
+    {comparable && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} />}
     <InlineError error={error} />
     <div className="modal-actions">
       {state !== 'off' && <button className="button" onClick={reveal}><FolderOpen size={14} />Open folder</button>}
-      {choosing && <button className="button danger-text" disabled={busy} onClick={() => void remove(state !== 'linked')}>{state === 'linked' ? 'Remove link' : 'Remove anyway'}</button>}
+      {choosing && <button className="button danger-text" disabled={busy} onClick={() => void remove(!link)}>{link ? 'Remove link' : 'Remove anyway'}</button>}
       <button className={`button${choosing ? ' push-right' : ''}`} onClick={onClose}>Cancel</button>
       {missing && <button className="button" disabled={busy} onClick={() => void forget()}>Forget it</button>}
       {state === 'off' && <button className="button primary" disabled={busy || !approval.ready} onClick={() => void install()}>{missing ? 'Install again' : 'Install'}</button>}

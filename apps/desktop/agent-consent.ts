@@ -28,17 +28,17 @@ export function agentConsentDetail(platform: NodeJS.Platform = process.platform)
 export const CONSENT_VERSION = 2;
 /** Consent is machine-private and versioned so materially changed conditions can be shown again. */
 export class AgentConsent {
-  /** A chat message was accepted since Kiln started, which covers later chat messages until it quits. Never written to disk. */
-  private chatAccepted = false;
+  /** Chat or What changed? accepted since Kiln started, which covers later messages of the same kind until it quits. Never written to disk. */
+  private accepted = new Set<'chat' | 'compare'>();
   constructor(private file: string) {}
-  reset() { fs.rmSync(this.file, { force: true }); this.chatAccepted = false; }
-  /** `chatSession` marks a chat message: one acceptance then covers chat for the rest of this app session. */
-  async require(ask: () => Promise<{ response: number; checkboxChecked?: boolean }>, { chatSession = false }: { chatSession?: boolean } = {}) {
+  reset() { fs.rmSync(this.file, { force: true }); this.accepted.clear(); }
+  /** `session` marks a chat message or a What changed? turn: one acceptance then covers that kind, not the other, for the rest of this app session. */
+  async require(ask: () => Promise<{ response: number; checkboxChecked?: boolean }>, { session }: { session?: 'chat' | 'compare' } = {}) {
     try { if ((readJson(this.file) as { version?: number }).version === CONSENT_VERSION) return; } catch { /* Not accepted yet. */ }
-    if (chatSession && this.chatAccepted) return;
+    if (session && this.accepted.has(session)) return;
     const answer = await ask();
     if (answer.response !== 1) throw new WorkbenchError('AGENT_CANCELLED', 'Agent interaction cancelled. Nothing was sent to the agent.');
     if (answer.checkboxChecked) writeJson(this.file, { version: CONSENT_VERSION, acceptedAt: new Date().toISOString() });
-    if (chatSession) this.chatAccepted = true;
+    if (session) this.accepted.add(session);
   }
 }
