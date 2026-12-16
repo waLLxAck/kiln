@@ -96,6 +96,10 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
   const reveal = () => void api('desktop.revealPath', { path: destination }).catch(e => setError(String(e)));
   const update = () => run(async () => ({ destination, method: updateMessage(item.title, await api<UpdateResult>('skills.update', { itemId: item.id, targetId: target.id })) }), '{method}');
   const [kept, setKept] = useState<KeepResult | null>(null);
+  // What changed? saved an edited version: the library is read again so the install buttons send the new revision. A failed read stays
+  // said here, outside the comparison, which may no longer show the panel (the draft can match the copy), with a way to try again.
+  const [unread, setUnread] = useState('');
+  const reread = () => (reload?.() ?? Promise.resolve()).then(() => setUnread(''), e => setUnread(plain(e)));
   const keep = async () => { setBusy(true); setError(''); try { setKept(await keepCopy(item, target.id, reload)); } catch (e) { setError(plain(e)); setBusy(false); } };
   const approval = useSkillApproval(!kept && !approved && state !== 'on' && state !== 'outdated' ? item : undefined, busy);
   if (kept) return <KeptDialog item={item} targetId={target.id} result={kept} installations={installations} onDone={onDone} />;
@@ -118,9 +122,10 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     {state === 'drifted' && !link && <p>Kiln installed this skill here, and the copy was edited afterwards. Choose the version to keep.</p>}
     {/* Above the comparison: the side buttons approve and publish with these choices. */}
     {approval.fields}
+    {unread && <div className="notice warning small" role="alert">Saved as a draft, but the library could not be read again: {unread} <button className="text-button" onClick={() => void reread()}>Try again</button></div>}
     {comparable && !choosing && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
     {/* Opened by Compare without a copy (deleted outside Kiln): every file shows as only in the library. */}
-    {comparable && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} canEdit={item.kind === 'skill' ? Boolean(settings?.compareEdits) : undefined} onSaved={reload} />}
+    {comparable && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} canEdit={item.kind === 'skill' ? Boolean(settings?.compareEdits) : undefined} onSaved={reread} />}
     <InlineError error={error} />
     <div className="modal-actions">
       {state !== 'off' && <button className="button" onClick={reveal}><FolderOpen size={14} />Open folder</button>}
