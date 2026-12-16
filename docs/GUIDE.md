@@ -70,7 +70,7 @@ Downloads are listed in the README's [Download](../README.md#download) section a
 
 "Untested" means the macOS builds are built, inspected and started once on GitHub's CI runners, but nobody has used them on a real Mac yet. The Linux build has been tried on one Arch Linux desktop (Hyprland on Wayland) as well. Please [report what breaks](https://github.com/waLLxAck/kiln/issues). If you would rather not run an unsigned build, [build Kiln from source](DEVELOPMENT.md).
 
-Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the [0.29.1 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.29.1). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
+Before running a manual download, compare its SHA-256 checksum with the matching line in `SHA256SUMS.txt` on the release page of the version you downloaded, such as the [0.29.1 release page](https://github.com/waLLxAck/kiln/releases/tag/v0.29.1). Use `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux followed by the file name. Stop if the values differ or you’re unsure of the source.
 
 **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher. Kiln installs per user and lets you choose the installation folder.
 
@@ -698,7 +698,7 @@ Setup opens automatically once a trusted machine is online with write access, in
 5. **Review permissions.** Clear any preselected options you don’t want for updates, assigned installs, removals or notifications. **Review changes** saves new folder choices locally and may scan them, even if you finish later. Kiln creates missing preset folders on first install.
 6. **Check the actions and folders.** **Publish** encrypts and uploads the approved revision and bundled files. **Receive** uses the trusted account approval for that exact revision. Both can install in the listed folders. Matching copies stay in place. **Confirm and sync** applies eligible changes, sends encrypted assignments and enables automatic [encrypted status reports](#reports-each-machine-shares) for managed skills.
 
-Check **Cloud sync results** for skips and errors. A skill with scripts, permission changes or likely private text is never published automatically: **Needs attention** offers **Review and publish…**, which shows every file and finding before you publish it. On a machine receiving such a skill, **Review…** shows the same before you approve it there, and sync then installs it.
+Check **Cloud sync results** for skips and errors. Sync never publishes a skill with scripts, permission or invocation changes or likely private text on its own: **Needs attention** offers **Review and publish…**, which shows every file and finding before you publish it. On a machine receiving such a skill, **Review…** shows the same before you approve it there, and sync then installs it.
 
 ### Check status and manage assignments
 

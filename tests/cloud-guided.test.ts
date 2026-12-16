@@ -735,6 +735,32 @@ test('a shared skill with scripts: an approval asks for its own Publish review, 
   assert.equal(a.row(id).cloud.current?.revision, third);
 });
 
+test('an approved edit that only changes how agents may start a shared skill asks for its Publish review too', async t => {
+  const { a, cloud } = await pair(t);
+  const id = a.create('quiet-start');
+  await a.publish(id);
+  await a.choose([], true);
+  let state = await a.refresh();
+  state = await a.apply(await a.call<GuideBulkPreview>('bulkPreview', { action: 'selected', itemIds: [id], deviceIds: [a.id()], version: state.version }));
+  await until(cloud, () => fs.existsSync(a.copy('quiet-start')), 'the approved skill to install here', 8000);
+
+  edit(a.wb, id, v => { v.content = v.content.replace('---\n', '---\ndisable-model-invocation: true\n'); });
+  approve(a.wb, id);
+  const update = a.wb.getItem(id).revision;
+  state = await a.call('state');
+  const input = { itemId: id, revision: update, version: state.version, action: 'publish' as const, confirm: true as const };
+  const refused = await a.call('afterApproval', input);
+  assert.deepEqual(refused.outcomes.map(o => [o.ok, o.review, o.detail]),
+    [[false, 'publish', 'Review changes to model invocation, permissions or scripts before publishing it.']]);
+  assert.notEqual(a.row(id).cloud.current?.revision, update);
+
+  state = await a.call('state');
+  const review = await a.sync.call('cloudSync.publishPreview', { itemId: id }) as { token: string };
+  const published = await a.call('afterApproval', { ...input, version: state.version, reviewed: { token: review.token, acknowledgeFindings: false } });
+  assert.deepEqual(published.outcomes.filter(o => !o.ok), []);
+  assert.equal(a.row(id).cloud.current?.revision, update);
+});
+
 test('a machine receiving a shared skill with scripts is sent to its review, and approving it there installs it', async t => {
   const { a, b, cloud } = await pair(t);
   const id = a.wb.create({ title: 'with-script', kind: 'skill', content: skill('with-script', 'Run it.'),

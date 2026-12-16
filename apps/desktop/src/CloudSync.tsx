@@ -345,12 +345,17 @@ export function PublishDialog({ itemId, guided, onClose, onDone }: {
   const cloud = useContext(SkillCloud), managed = cloud.guide?.setup === 'complete';
   // A guided publish uses up the review's token even when it fails. Read the review again for another try.
   const [reads, setReads] = useState(0);
-  const { value: p, error, setError } = useLoad(() => api<PublishPreview>('cloudSync.publishPreview', { itemId }), reads);
-  const [acknowledged, setAcknowledged] = useState(false), [replace, setReplace] = useState(false), [follow, setFollow] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
+  const { value: p, error } = useLoad(() => api<PublishPreview>('cloudSync.publishPreview', { itemId }), reads);
+  // Kept apart from the preview's own error, which reading the preview again clears.
+  const [failed, setFailed] = useState('');
+  // Consent belongs to the exact preview it was given for: a preview read again after a failure asks again.
+  const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null), [replaceFor, setReplaceFor] = useState<string | null>(null);
+  const acknowledged = Boolean(p?.token && acknowledgedFor === p.token), replace = Boolean(p?.token && replaceFor === p.token);
+  const [follow, setFollow] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
   const rule = cloud.guide?.rules[itemId], shared = Boolean(rule && rule.scope !== 'removed');
   const [scope, setScope] = useState<{ action: 'core' | 'selected'; ids: string[] }>({ action: 'core', ids: cloud.guide ? [cloud.guide.thisDeviceId] : [] });
   const choice = guided?.choice ?? (shared ? { action: 'publish' as const } : { action: scope.action, ...(scope.action === 'selected' ? { deviceIds: scope.ids } : {}) });
-  const run = async (action: () => Promise<string>) => { setBusy(true); setError(''); try { await onDone(await action()); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
+  const run = async (action: () => Promise<string>) => { setBusy(true); setFailed(''); try { await onDone(await action()); } catch (e) { setFailed(errorText(e)); } finally { setBusy(false); } };
   const publish = () => run(async () => {
     if (guided) {
       try { return await publishGuided(p!, choice, acknowledged); } catch (e) { setReads(n => n + 1); throw e; }
@@ -373,8 +378,10 @@ export function PublishDialog({ itemId, guided, onClose, onDone }: {
         <ul className="share-files">{p.files.map(f => <li key={f.path}><FileCode2 size={14} aria-hidden="true" /><code>{f.path}</code><span className="muted small">{size(f.size)}</span>{f.script && <span className="share-flag warn">script</span>}{f.native && <span className="share-flag warn">program</span>}</li>)}</ul></div>
       <p className="muted">{invocationLine(p.invocation)}</p>
       <Findings findings={p.findings} />
-      {p.findings.length > 0 && <label className="share-check"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />I reviewed these and want to publish them to my machines anyway</label>}
-      {p.head.withdrawn && <label className="share-check warn"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />This skill is withdrawn in Kiln Cloud. Publish this to replace the withdrawal.</label>}
+      {p.findings.length > 0 && <label className="share-check"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledgedFor(e.target.checked ? p.token : null)} />I reviewed these and want to publish them to my machines anyway</label>}
+      {p.head.withdrawn && (guided
+        ? <p className="share-info warn"><AlertTriangle size={15} aria-hidden="true" />This skill is withdrawn in Kiln Cloud, so sync can’t publish it. To bring it back, publish it from Machines, under Skills in Kiln Cloud.</p>
+        : <label className="share-check warn"><input type="checkbox" checked={replace} onChange={e => setReplaceFor(e.target.checked ? p.token : null)} />This skill is withdrawn in Kiln Cloud. Publish this to replace the withdrawal.</label>)}
       {p.head.state === 'conflict' && <p className="share-info"><GitCompareArrows size={15} aria-hidden="true" />Versions already wait for a choice: this one will wait beside them.</p>}
       {guided && !guided.choice && !shared && cloud.guide && <fieldset className="skill-choices" disabled={busy}>
         <legend>Where should this skill be available?</legend>
@@ -388,7 +395,7 @@ export function PublishDialog({ itemId, guided, onClose, onDone }: {
       {guided && <p className="muted">{where}</p>}
       {!managed && !guided && <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>}
       <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Trusted machines can sync approved revisions according to their settings. Changes that need review wait for confirmation.</p></div>
-      <InlineError error={error} />
+      <InlineError error={failed || error} />
       <div className="modal-actions"><button className="button" onClick={onClose}>{guided ? 'Not now' : 'Cancel'}</button><button className="button primary" disabled={busy || !p.ready || !p.token || (p.findings.length > 0 && !acknowledged) || (p.head.withdrawn && !replace) || (choice.action === 'selected' && !choice.deviceIds?.length)} onClick={publish}>{busy ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}Publish</button></div>
     </div>}
   </Modal>;

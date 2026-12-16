@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { SyncView } from '../../packages/cloud/sync';
-import type { GuideStep } from '../../packages/cloud/guided-contract';
+import type { GuideApprovalInput, GuideStep } from '../../packages/cloud/guided-contract';
 import type { Item } from '../../packages/protocol/schema';
 import { guideState, rule, self, skill } from '../guide-ui-fixture';
 import { offlineEnv } from './offline';
@@ -53,10 +53,12 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
     state.rules[item.id] = rule({ scope: 'selected', included: [self] });
     const newer: GuideStep = { itemId: item.id, title: item.title, action: 'receive', revision: shared, targetIds: [], detail: 'Install the assigned skill here.',
       problem: 'Newer here than in Kiln Cloud. Publish it to update the shared version.', review: 'publish' };
-    const preview = () => ({ itemId: item.id, token: 'f'.repeat(32), ready: true, blocked: [], title: item.title, name: 'video-breakdown',
-      revision: item.revision, current: true, invocation: { claude: true, codex: true }, findings: [], scrub: [], follow: false, risk: 'Review scripts and executable files individually.',
+    // What the next Publish review reads. A guided publish that fails reads it again.
+    const next = { token: 'f'.repeat(32), findings: [] as unknown[], withdrawn: false, fail: false };
+    const preview = () => ({ itemId: item.id, token: next.token, ready: true, blocked: [], title: item.title, name: 'video-breakdown',
+      revision: item.revision, current: true, invocation: { claude: true, codex: true }, findings: next.findings, scrub: [], follow: false, risk: 'Review scripts and executable files individually.',
       files: [{ path: 'SKILL.md', size: 128, script: false }, { path: 'scripts/probe.py', size: 15, script: true }], fileCount: 2, totalBytes: 143,
-      head: { state: 'current', withdrawn: false, candidates: 0, current: { revision: shared, byThisMachine: true } } });
+      head: { state: 'current', withdrawn: next.withdrawn, candidates: 0, current: { revision: shared, byThisMachine: true } } });
     Reflect.deleteProperty(env, 'ELECTRON_RUN_AS_NODE');
     app = await electron.launch({ args: [path.resolve('tests/desktop/renderer-host.cjs')], env });
     const page = await app.firstWindow();
@@ -77,6 +79,7 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
             row.local!.approved = item.revision; row.relation = 'local-newer'; state.needsReview = [newer];
             return ok({ ...state, outcomes: [{ itemId: item.id, title: item.title, ok: false, review: 'publish', detail: reason }] });
           }
+          if (next.fail) { next.fail = false; return ok({ ...state, outcomes: [{ itemId: item.id, title: item.title, ok: false, detail: 'Kiln Cloud couldn’t be reached. Try again.' }] }); }
           row.cloud.current!.revision = item.revision; row.relation = 'same'; state.needsReview = [];
           return ok({ ...state, outcomes: [{ itemId: item.id, title: item.title, ok: true, detail: 'Publish the approved version (2 files).' }] });
         }
@@ -119,10 +122,16 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
     await changed();
     const panel = page.locator('.skill-machines');
     await expect(panel).toContainText('Newer here than in Kiln Cloud. Publish it to update the shared version.');
+    // Withdrawn meanwhile: sync can't replace a withdrawal, so the review says where that's done instead of offering it.
+    next.withdrawn = true;
     await panel.getByRole('button', { name: 'Review and publish…' }).click();
     await expect(review).toContainText('scripts/probe.py');
     await expect(review.locator('.publish-why')).toHaveCount(0);
+    await expect(review).toContainText('This skill is withdrawn in Kiln Cloud, so sync can’t publish it.');
+    await expect(review.getByRole('checkbox', { name: /replace the withdrawal/ })).toHaveCount(0);
+    await expect(review.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
     await review.getByRole('button', { name: 'Not now', exact: true }).click();
+    next.withdrawn = false;
     await expect(review).toHaveCount(0);
     await page.locator('#cloud').screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }).catch(() => panel.screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }));
 
@@ -134,13 +143,27 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
     await expect(attention.getByRole('button', { name: 'Open in Library' })).toHaveCount(0);
     await manage.screenshot({ path: info.outputPath('sync-settings.png'), animations: 'disabled' });
     const reads = calls.filter(c => c.method === 'cloudSync.publishPreview').length;
+    // Likely private details need acknowledging, and only for the preview they were shown in.
+    Object.assign(next, { token: 'a'.repeat(32), findings: [{ id: 'f1', kind: 'personal-path', path: 'SKILL.md', line: 6, label: 'Personal path', excerpt: '/home/ada' }], fail: true });
     await attention.getByRole('button', { name: 'Review and publish…' }).click();
     await expect(review).toContainText('scripts/probe.py');
     expect(calls.filter(c => c.method === 'cloudSync.publishPreview')).toHaveLength(reads + 1);
-    await review.getByRole('button', { name: 'Publish', exact: true }).click();
+    const publish = review.getByRole('button', { name: 'Publish', exact: true }), acknowledge = review.getByRole('checkbox', { name: /I reviewed these/ });
+    await expect(publish).toBeDisabled();
+    await acknowledge.check();
+    next.token = 'b'.repeat(32);
+    await publish.click();
+    await expect(review).toContainText('Kiln Cloud couldn’t be reached. Try again.');
+    await expect.poll(() => calls.filter(c => c.method === 'cloudSync.publishPreview').length).toBe(reads + 2);
+    await expect(acknowledge).not.toBeChecked();
+    await expect(publish).toBeDisabled();
+    await acknowledge.check();
+    await publish.click();
     await expect(review).toHaveCount(0);
     await expect(attention).toHaveCount(0);
-    expect(calls.filter(c => c.method === 'cloudGuide.afterApproval').at(-1)!.args).toMatchObject({ action: 'publish', reviewed: { token: 'f'.repeat(32) } });
+    expect(calls.filter(c => c.method === 'cloudGuide.afterApproval').slice(-2).map(c => (c.args as GuideApprovalInput).reviewed)).toEqual([
+      { token: 'a'.repeat(32), acknowledgeFindings: true }, { token: 'b'.repeat(32), acknowledgeFindings: true },
+    ]);
     expect(errors).toEqual([]);
   } finally {
     await app?.close();
