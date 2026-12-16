@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronsRight, Cloud, Loader2, ShieldCheck } from 'lucide-react';
 import type { GuidePreview, GuidePreviewInput, GuideSettings, GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncTarget, SyncView } from '../../../packages/cloud/sync';
@@ -6,6 +6,7 @@ import type { Installation, Snapshot } from '../../../packages/protocol/schema';
 import type { Connected, useCloud } from './Cloud';
 import { api } from './api';
 import { InlineError, Modal } from './components';
+import { SkillCloud } from './CloudSkillApproval';
 import { GuidedLocations, hasDestinations, initialDestinations, prepareDestinations, type DestinationSelection } from './GuidedLocations';
 import { GuidedSkills } from './GuidedSkills';
 import { guideChanged, guideError, GuideOutcomes } from './GuidedStatus';
@@ -122,6 +123,17 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     setDraft(undefined);
     void run('Checking Kiln Cloud…', load);
   };
+  const cloudReviews = useContext(SkillCloud);
+  /** Like `resolve`: the review opens over setup, which checks again in place when it closes. */
+  const reviewed = (label: string, open: () => Promise<void>) => {
+    if (busy) return;
+    return run(label, async () => {
+      await open();
+      if (!active.current) return;
+      setBusy('Checking skills and folders…');
+      await load(draft);
+    });
+  };
   useEffect(() => {
     active.current = true;
     const timer = setTimeout(retry, 0);
@@ -203,7 +215,9 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
         {draft && stage === 'join' && <JoinLibrary library={draft.view.library} selected={join} onSelect={setJoin} />}
         {draft && stage === 'skills' && <>
           <GuidedSkills guide={draft.guide} items={draft.items} picks={draft.picks} onChange={picks => setDraft({ ...draft, picks })}
-            onInspect={onOpenItem ? leave : undefined} onResolve={onResolve ? (itemId, targetId) => void resolve(itemId, targetId) : undefined} onFresh={() => { setDraft({ ...draft, picks: initialPicks(draft.items, draft.guide, true) }); setStage('settings'); }} />
+            onInspect={onOpenItem ? leave : undefined} onResolve={onResolve ? (itemId, targetId) => void resolve(itemId, targetId) : undefined}
+            onPublish={itemId => void reviewed('Waiting for the Publish review…', () => cloudReviews.publish({ itemId }))}
+            onReview={itemId => void reviewed('Waiting for the review…', () => cloudReviews.review(itemId))} onFresh={() => { setDraft({ ...draft, picks: initialPicks(draft.items, draft.guide, true) }); setStage('settings'); }} />
           <InstalledOnly snapshot={snapshot} installations={installations} view={draft.view} />
         </>}
         {draft && stage === 'settings' && <>

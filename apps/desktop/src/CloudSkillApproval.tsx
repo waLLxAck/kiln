@@ -6,8 +6,19 @@ import { api, shortHash } from './api';
 import { Modal, PublishesToGitHub } from './components';
 import { errorText } from './load-state';
 
-type SkillConnection = { guide: GuideState | null; session: string; online: boolean; report: (problem: string) => void };
-export const SkillCloud = createContext<SkillConnection>({ guide: null, session: '', online: false, report: () => {} });
+/**
+ * A skill's own Publish review, opened over whatever is on screen. `choice`: where the person already chose to share it (an
+ * approval). Without it, a shared skill updates its shared version and a new one asks. `reason`: why an approval didn't publish it.
+ * Settles when the review closes.
+ */
+export type PublishRequest = { itemId: string; choice?: { action: 'publish' | 'core' | 'selected'; deviceIds?: string[] }; reason?: string };
+type SkillConnection = {
+  guide: GuideState | null; session: string; online: boolean; report: (problem: string) => void;
+  publish: (request: PublishRequest) => Promise<void>;
+  /** The Kiln Cloud version's own review (every file and change), to approve it here. Settles when it closes. */
+  review: (itemId: string) => Promise<void>;
+};
+export const SkillCloud = createContext<SkillConnection>({ guide: null, session: '', online: false, report: () => {}, publish: async () => {}, review: async () => {} });
 type Revision = Pick<Item, 'id' | 'revision' | 'kind'>;
 type Action = GuideApprovalInput['action'];
 export type Approval = <T>(local: () => Promise<T>) => Promise<{ value: T; note: string }>;
@@ -109,8 +120,12 @@ export function offlineApproval(itemId: string): Approval {
   };
 }
 
-/** Local approval and Cloud publication have different failure boundaries. Never retry the former when the latter fails. */
-export async function approveRevision<T>(item: Revision, displayed: ApprovalView | null, choice: Selection, local: () => Promise<T>, report: SkillConnection['report']) {
+/**
+ * Local approval and Cloud publication have different failure boundaries. Never retry the former when the latter fails.
+ * A version with scripts, tool permissions or likely private details publishes only from its own review: `publish` opens it.
+ */
+export async function approveRevision<T>(item: Revision, displayed: ApprovalView | null, choice: Selection, local: () => Promise<T>,
+  report: SkillConnection['report'], publish?: SkillConnection['publish']) {
   const check = async () => {
     const view = await api<SyncView>('cloudSync.state');
     const row = view.rows.find(r => r.itemId === item.id);
@@ -137,6 +152,12 @@ export async function approveRevision<T>(item: Revision, displayed: ApprovalView
       ...(choice.action === 'selected' ? { deviceIds: choice.ids } : {}),
     };
     const result = await api<GuideState>('cloudGuide.afterApproval', input);
+    const held = result.outcomes.find(o => o.itemId === item.id && !o.ok && o.review === 'publish');
+    if (held && publish && !result.problem && choice.action !== 'local' && choice.action !== 'customize') {
+      void publish({ itemId: item.id, reason: held.detail,
+        choice: { action: choice.action, ...(choice.action === 'selected' ? { deviceIds: choice.ids } : {}) } });
+      return { value, note: ' To share it, check its files and publish it.' };
+    }
     const problem = outcomeProblem(result, item.id);
     if (problem) throw new Error(problem);
     const review = result.needsReview.find(step => step.itemId === item.id);
@@ -154,7 +175,7 @@ export async function approveRevision<T>(item: Revision, displayed: ApprovalView
 
 /** Also used inline where installing a draft records the approval as part of that same action. */
 export function useSkillApproval(item?: Revision, busy = false) {
-  const { session, online, report } = useContext(SkillCloud);
+  const { session, online, report, publish } = useContext(SkillCloud);
   const key = session && online && item?.kind === 'skill' ? JSON.stringify([session, item.id, item.revision]) : '';
   const [loaded, setLoaded] = useState<{ key: string; displayed: ApprovalView | null; problem: string; choice: Selection }>();
   useEffect(() => {
@@ -189,7 +210,7 @@ export function useSkillApproval(item?: Revision, busy = false) {
     : <p className="notice warning">{current.problem} You can still approve here without syncing.</p>;
   const ready = !key || Boolean(current && (current.choice.action !== 'selected' || current.choice.ids.length));
   const approve: Approval = current && item
-    ? local => approveRevision(item, current.displayed, current.choice, local, report)
+    ? local => approveRevision(item, current.displayed, current.choice, local, report, publish)
     : !online && session && item?.kind === 'skill' ? offlineApproval(item.id) : localApproval;
   return { fields, ready, approve, shared, received };
 }

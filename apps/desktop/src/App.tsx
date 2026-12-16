@@ -25,8 +25,8 @@ import { useCloud } from './Cloud';
 import { CloudOverview, useOverview } from './cloud-overview';
 import { CloudQuick } from './CloudQuick';
 import { GuidedSetup } from './GuidedSetup';
-import { CloudApprovalDialog, guideProblem, localApproval, offlineApproval, SkillCloud, type Approval } from './CloudSkillApproval';
-import { CloudOnlySkills } from './CloudSync';
+import { CloudApprovalDialog, guideProblem, localApproval, offlineApproval, SkillCloud, type Approval, type PublishRequest } from './CloudSkillApproval';
+import { CloudOnlySkills, PublishDialog, ReviewDialog } from './CloudSync';
 import { CloudBulk } from './CloudBulk';
 import { cloudOnlyRows, DistributionFilters, filterCloudRows, libraryGuide, matchesDistribution, type Distribution, type DistributionFilter } from './LibraryCloud';
 import './cloud-skill.css';
@@ -140,6 +140,9 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog>(null); const [providers, setProviders] = useState<Provider[]>([]);
   // The Resolve… waiting for its copy's dialog to close; `opened` once that dialog is shown, so only its closing settles it.
   const resolving = useRef<{ done: () => void; opened: boolean } | null>(null);
+  /** A skill's own Publish review, over whatever is open. Its promise settles when the review closes. */
+  const [publishReview, setPublishReview] = useState<{ request: PublishRequest; session: string; done: () => void }>();
+  const [incomingReview, setIncomingReview] = useState<{ itemId: string; session: string; done: () => void }>();
   const [providerError, setProviderError] = useState('');
   const [models, setModels] = useState<CodexModel[] | null>(null);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
@@ -364,6 +367,8 @@ export default function App() {
   }, [librarySession]);
   const [approval, setApproval] = useState<{ target: ItemDetail; name: ApprovalAction; session: string }>();
   useEffect(() => { if (!online || approval?.session !== session) setApproval(undefined); }, [session, online, approval]);
+  useEffect(() => { if (publishReview && (!online || publishReview.session !== session)) { publishReview.done(); setPublishReview(undefined); } }, [publishReview, online, session]);
+  useEffect(() => { if (incomingReview && (!online || incomingReview.session !== session)) { incomingReview.done(); setIncomingReview(undefined); } }, [incomingReview, online, session]);
   const cloudConnect = !multiMachine && cloud.canSignIn ? {
     hosted: cloud.hosted, open: () => { navigate('machines'); cloud.connect(); },
   } : undefined;
@@ -770,7 +775,9 @@ export default function App() {
   const running = jobs.some(j => j.kind === 'chat' && activeRun(j));
   // Install dialogs and approve buttons say whether an approval also goes to GitHub (components.tsx).
   return <PublishesToGitHub.Provider value={snapshot.repository.ready}>
-    <CloudOverview.Provider value={overview}><SkillCloud.Provider value={{ session, online, guide: cloud.guide, report: problem => setError(previous => [previous, problem].filter(Boolean).join(' ')) }}><div className="app-shell">
+    <CloudOverview.Provider value={overview}><SkillCloud.Provider value={{ session, online, guide: cloud.guide, report: problem => setError(previous => [previous, problem].filter(Boolean).join(' ')),
+      publish: request => new Promise<void>(done => setPublishReview(previous => { previous?.done(); return { request, session, done }; })),
+      review: itemId => new Promise<void>(done => setIncomingReview(previous => { previous?.done(); return { itemId, session, done }; })) }}><div className="app-shell">
     <div className="app-body">
       <Rail cloudConnect={cloudConnect} cloudStatus={!multiMachine && <CloudQuick key={session || cloud.state?.status}
         state={cloud.state} error={cloud.guideError} machines={() => navigate('machines')} onSaved={refresh} onResolve={resolveCopy} />} style={sidebar.style} theme={theme} onTheme={toggleTheme} section={section} collection={collection} stage={stage} collections={snapshot.collections} counts={counts} collapsed={collapsed} onToggle={toggleCollapsed} drag={collectionDrag} itemDrag={itemDrag} renaming={renamingCollection} onRename={renameCollection} onRenaming={setRenamingCollection} onError={setError}
@@ -843,6 +850,12 @@ export default function App() {
     <GuidedSetup cloud={cloud} snapshot={snapshot} installations={installations} refresh={refresh} onOpenItem={id => revealItem(id)} onResolve={resolveCopy} />
     {approval && online && approval.session === session && <CloudApprovalDialog item={approval.target.item} label={approvalLabels[approval.name]}
       onClose={() => setApproval(undefined)} onConfirm={approve => { setApproval(undefined); approveAndInstall(approval.name, approval.target, approve); }} />}
+    {publishReview && online && publishReview.session === session && <PublishDialog key={publishReview.request.itemId} itemId={publishReview.request.itemId} guided={publishReview.request}
+      onClose={() => { publishReview.done(); setPublishReview(undefined); }}
+      onDone={async text => { publishReview.done(); setPublishReview(undefined); setMessage(text); await refresh(); }} />}
+    {incomingReview && online && incomingReview.session === session && <ReviewDialog key={incomingReview.itemId} itemId={incomingReview.itemId} synced
+      onClose={() => { incomingReview.done(); setIncomingReview(undefined); }} onInstall={() => {}}
+      onDone={async text => { incomingReview.done(); setIncomingReview(undefined); setMessage(text); await refresh(); }} />}
     <CaptureDialog request={capture} provider={snapshot.settings.agentProvider} entryTypes={selectedEntryTypes(snapshot.settings)} providers={providers} jobs={jobs} items={snapshot.items} onSaved={(id, analyzing) => void perform(() => captured(id, analyzing))} onOpenItem={id => openTrialItem(id)} onOpenCollection={openCollection} onRepository={url => setDialog({ name: 'repo-scan', url })} onShareLink={openSharedLink} />
     {sharedLink && <SharedLinkDialog key={sharedStartKey(sharedLink)} start={sharedLink} onClose={() => setSharedLink(null)} onSaved={id => { setSharedLink(null); void refresh().then(() => select(id)); }} />}
     {shareLinks && <ShareLinksDialog onClose={() => setShareLinks(false)} onMachines={() => { setShareLinks(false); navigate('machines'); }} />}

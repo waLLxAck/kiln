@@ -39,7 +39,7 @@ type Live = Binding & {
   /** Announced assignment changes this session has not read yet. Publications alone don't count. */
   assignments: number;
   approvals: Map<string, ReturnType<CloudLocal['catalog']>['skills'][number]['approved']>;
-  problem: string; outcomes: GuideOutcome[]; review: GuideStep[]; failed: Map<string, { key: string; problem: string }>;
+  problem: string; outcomes: GuideOutcome[]; review: GuideStep[]; failed: Map<string, { key: string; problem: string; review?: GuideStep['review'] }>;
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
    * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
   refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
@@ -65,7 +65,7 @@ function publicError(error: unknown) {
   }
 }
 const result = (step: GuideStep, ok: boolean, detail = step.problem || step.detail): GuideOutcome =>
-  ({ itemId: step.itemId, title: step.title, ok, detail });
+  ({ itemId: step.itemId, title: step.title, ok, detail, ...(!ok && step.review ? { review: step.review } : {}) });
 const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {} });
 const released = (rules: DistributionMap): DistributionMap =>
   Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule]));
@@ -520,7 +520,8 @@ export class GuidedSync {
     return { choice, rule, step };
   }
 
-  private async planItem(live: Live, row: SyncRow, choice: GuideChoice, targets: string[], publishing = false): Promise<PlanItem> {
+  private async planItem(live: Live, row: SyncRow, choice: GuideChoice, targets: string[], publishing = false,
+    confirmed?: TransferRequest['reviewed']): Promise<PlanItem> {
     const { itemId, action } = choice;
     const old = live.distribution.rules[itemId], variant = old?.variants[live.device];
     const local = live.local.managed[itemId];
@@ -577,6 +578,7 @@ export class GuidedSync {
       revision: outgoing ? row.local!.approved! : remove ? local.revision : row.cloud.current!.revision!,
       targetIds: remove ? local.targetIds : !publishing && assigned(rule, live.device) ? places.targetIds : [],
       ...(action === 'returnCore' ? { returnCore: true } : {}),
+      ...(confirmed && outgoing ? { reviewed: confirmed } : {}),
     };
     try {
       const ticket = await this.transfers.preview(request, () => this.guard(live, true));
@@ -803,7 +805,7 @@ export class GuidedSync {
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
     // Approval confirms publishing. Local installs still require this machine's signed-build policy or a separate preview.
-    const item = await this.planItem(live, row, choice, [], true);
+    const item = await this.planItem(live, row, choice, [], true, input.reviewed);
     this.guard(live, true);
     if (action === 'publish') {
       item.rule = structuredClone(old);
@@ -840,7 +842,7 @@ export class GuidedSync {
       const { step, request } = task;
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
       const failure = live.failed.get(itemId);
-      if (failure?.key === key) step.problem ||= failure.problem;
+      if (failure?.key === key && !step.problem) Object.assign(step, { problem: failure.problem }, failure.review ? { review: failure.review } : {});
       if (view.readOnly) step.problem ||= 'Check your Kiln Cloud access before syncing.';
       if (step.problem) review.push(step);
       else ready.push({ ...task, key });
@@ -891,8 +893,8 @@ export class GuidedSync {
         this.save(live, local);
         live.failed.delete(itemId);
       } else {
-        live.failed.set(itemId, { key, problem: outcome.detail });
-        review.push({ ...step, problem: outcome.detail });
+        live.failed.set(itemId, { key, problem: outcome.detail, review: outcome.review });
+        review.push({ ...step, problem: outcome.detail, ...(outcome.review ? { review: outcome.review } : {}) });
       }
     }
     this.guard(live);

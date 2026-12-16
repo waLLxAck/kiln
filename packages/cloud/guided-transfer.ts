@@ -14,10 +14,17 @@ type Current = Awaited<ReturnType<CloudSync['guidedCurrent']>>;
 type Plan = {
   scope: ReturnType<CloudSync['guidedScope']>;
   request: TransferRequest; name: string; rendered: string; before: Snapshot;
-  head: Current | null; token: string | null; writes: Copy[];
+  head: Current | null; token: string | null; writes: Copy[]; acknowledged: boolean;
 };
 
 function requireReview(reason: string): never { throw new SyncError('REVIEW_REQUIRED', reason); }
+/** Shared only from the skill's own Publish review, which shows every file and finding. The step says so with `review`. */
+function publishReview(reason: string): never {
+  throw new SyncError('PUBLISH_REVIEW', reason.endsWith(' individually.') ? reason.slice(0, -' individually.'.length) + ' before publishing it.' : reason);
+}
+/** Taken in only once approved here from its own review of every file and change. Approving that exact version settles it. */
+function incomingReview(reason: string): never { throw new SyncError('INCOMING_REVIEW', reason); }
+const reviews = { PUBLISH_REVIEW: 'publish', INCOMING_REVIEW: 'incoming' } as const;
 function check(condition: unknown, reason = 'This skill or its installation changed. Review it again.'): asserts condition {
   if (!condition) requireReview(reason);
 }
@@ -38,7 +45,7 @@ function predecessors(history: Awaited<ReturnType<CloudSync['history']>>, head: 
 }
 /** Worker errors can contain private paths and file contents. Only show fixed local categories. */
 function problem(error: unknown) {
-  if (error instanceof SyncError && error.code === 'REVIEW_REQUIRED') return error.message;
+  if (error instanceof SyncError && (error.code === 'REVIEW_REQUIRED' || error.code in reviews)) return error.message;
   switch ((error as { code?: string })?.code) {
     case 'INVOCATION_CHANGED': return 'Review changes to model invocation, permissions or scripts individually.';
     case 'NAME_CONFLICT': case 'ITEM_CONFLICT': return 'Another item uses this ID or folder name. Compare the skills individually.';
@@ -59,10 +66,11 @@ export class GuidedTransfer implements GuideTransfers {
   constructor(private readonly deps: SyncDeps & { sync: CloudSync }) {}
 
   private async snapshot(request: TransferRequest, name: string, head: Current | null) {
-    const { itemId, revision, targetIds, action } = request;
+    const { itemId, revision, targetIds, action, reviewed } = request;
     return await this.deps.rpc('cloudLocal.guidedDestinations', {
       itemId, revision, targetIds, name,
       ...(action === 'publish' && head ? { base: { revision: head.revision, libraryId: this.deps.sync.libraryId() } } : {}),
+      ...(action === 'publish' && reviewed ? { reviewed: true } : {}),
     }) as Snapshot;
   }
 
@@ -78,24 +86,31 @@ export class GuidedTransfer implements GuideTransfers {
       check(row && !row.local?.deleted && !row.queued && new Set(targetIds).size === targetIds.length);
       check(!automatic || (!returnCore && row.included && action !== 'publish'), 'Review this change here first.');
       check(!row.local || row.local.revision === row.local.approved, 'A local draft needs individual review.');
-      let head: Current | null = null, token: string | null = null, name: string, rendered: string;
+      let head: Current | null = null, token: string | null = null, name: string, rendered: string, acknowledged = false;
       if (action === 'publish') {
         check(row.local?.approved === revision && !row.local.approvedReceived, 'Only the current locally approved version can be published.');
         // Every caller refreshed the catalog and heads just before planning this batch.
         const preview = await sync.publishPreview(itemId, { cached: true });
         authorize();
         check(preview.ready && preview.current && preview.token && preview.revision === revision, 'Review this version in Publish before sharing it.');
-        // The individual path: Publish shows every file and finding, then the published skill can be added to Core.
-        const alone = ' To share it, publish it on its own in Machines, under Skills in Kiln Cloud. Then add it to Core in Sync settings.';
-        check(!preview.findings.length, 'Review likely secrets or personal paths individually.' + alone);
-        check(!preview.risk, preview.risk + alone);
         check(preview.head.state === 'none' || preview.head.state === 'current', 'Resolve the Cloud versions before publishing.');
+        token = preview.token;
+        if (request.reviewed) {
+          // The person checked every file and finding of this exact version in its own Publish review.
+          acknowledged = request.reviewed.acknowledgeFindings && preview.findings.length > 0;
+          try { token = sync.reviewedPublish(request.reviewed.token, preview.token, acknowledged); }
+          catch (error) { requireReview(error instanceof SyncError ? error.message : 'Open its review again.'); }
+        } else {
+          // An approval or a batch never stands in for that review.
+          if (preview.findings.length) publishReview('Review likely secrets or personal paths individually.');
+          if (preview.risk) publishReview(preview.risk);
+        }
         if (preview.head.current) {
           head = await sync.guidedCurrent(itemId, preview.head.current.releaseId);
           authorize();
           check(head.releaseId === row.cloud.current?.releaseId && head.name === preview.name);
         } else check(row.cloud.state === 'none');
-        token = preview.token; name = preview.name; rendered = preview.rendered;
+        name = preview.name; rendered = preview.rendered;
         step.detail = `Publish the approved version (${preview.fileCount} ${preview.fileCount === 1 ? 'file' : 'files'}).`;
       } else {
         head = await sync.guidedCurrent(itemId, row.cloud.current?.releaseId);
@@ -112,8 +127,11 @@ export class GuidedTransfer implements GuideTransfers {
           check(preview.release.current && preview.revision === revision && preview.name === name && preview.library.match === 'same');
           check(!preview.nameConflicts.length, 'Another skill uses this folder name. Compare them individually.');
           check(!preview.blocked.length && !preview.problems.length, 'Review this incoming version individually.');
-          check(!preview.findings.length, 'Review likely secrets or personal paths individually.');
-          check(!preview.risk, preview.risk);
+          // Approving this exact version here was its review, scripts and all: installing it needs no second look.
+          if (!(preview.state === 'current' && row.local?.approved === revision)) {
+            if (preview.findings.length) incomingReview('Review likely secrets or personal paths individually.');
+            if (preview.risk) incomingReview(preview.risk);
+          }
           check((preview.local?.revision ?? null) === (row.local?.revision ?? null));
           if (preview.state !== 'current') {
             check(preview.ready);
@@ -136,7 +154,7 @@ export class GuidedTransfer implements GuideTransfers {
         const base = await sync.incomingPreview(itemId, head.releaseId, authorize);
         authorize();
         check(base.release.current && base.revision === head.revision && !base.problems.length && !base.blocked.length);
-        check(!base.risk, base.risk);
+        if (!request.reviewed) check(!base.risk, base.risk);
       }
       check(before.library === sync.view().library.identity && (before.revision ?? null) === (row.local?.revision ?? null));
       // Publishing can advance the approved revision without installing it. Follow signed links
@@ -177,10 +195,12 @@ export class GuidedTransfer implements GuideTransfers {
       if (unchanged) step.detail += action === 'remove'
         ? ` Leave ${unchanged} unmanaged or absent ${unchanged === 1 ? 'copy' : 'copies'} alone.`
         : ` ${unchanged} ${unchanged === 1 ? 'copy already matches' : 'copies already match'}. No rewrite.`;
-      this.plans.set(ticket, { scope, request, name, rendered, before, head, token, writes });
+      this.plans.set(ticket, { scope, request, name, rendered, before, head, token, writes, acknowledged });
     } catch (error) {
       guard();
       step.problem = problem(error);
+      const code = (error as { code?: string })?.code;
+      if (code && code in reviews) step.review = reviews[code as keyof typeof reviews];
     }
     return ticket;
   }
@@ -192,7 +212,7 @@ export class GuidedTransfer implements GuideTransfers {
     const result = (ok: boolean, detail: string) => ({ itemId, title, ok, detail });
     guard();
     if (!plan) return result(false, ticket.step.problem || 'This review expired. Preview the skill again.');
-    const { scope, request, head, before, token, name, rendered, writes } = plan;
+    const { scope, request, head, before, token, name, rendered, writes, acknowledged } = plan;
     const { action, revision } = request, { sync } = this.deps;
     const authorize = () => { guard(); scope.check(); };
     let completed = 0;
@@ -208,7 +228,7 @@ export class GuidedTransfer implements GuideTransfers {
         authorize();
       }
       let releaseId = head?.releaseId, approvalId = before.approvalId;
-      if (action === 'publish') releaseId = await sync.publishGuided(token!, authorize);
+      if (action === 'publish') releaseId = await sync.publishGuided(token!, authorize, { reviewed: Boolean(request.reviewed), acknowledgeFindings: acknowledged });
       if (action === 'receive' && token) approvalId = await sync.approveGuided(token, authorize);
       authorize();
       check(releaseId && approvalId);

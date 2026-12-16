@@ -186,3 +186,31 @@ test('scope remains inspectable with read-only access, while changed versions an
   assert.match(html, /bbbbbbbb/);
   assert.equal(guideProblem(guide, { ...view, error: 'Offline' }), 'Offline');
 });
+
+test('an approval the guide can only publish from its own review opens that review with the chosen machines, not an error', async () => {
+  const { guide, view, item, displayed } = fixture();
+  delete guide.rules.review;
+  const reviews: unknown[] = [], problems: string[] = [];
+  Object.assign(window, { kiln: { async call(name: string) {
+    if (name === 'cloudSync.state') return view;
+    if (name === 'cloudGuide.state') return guide;
+    assert.equal(name, 'cloudGuide.afterApproval');
+    return { ...guide, outcomes: [{ itemId: item.id, title: 'Review', ok: false, review: 'publish',
+      detail: 'Review scripts and executable files before publishing it.' }] };
+  } } });
+  const publish = async (request: unknown) => { reviews.push(request); };
+  const { note } = await approveRevision(item, displayed, { action: 'selected', ids: [self, desk] }, async () => {}, p => problems.push(p), publish);
+  assert.deepEqual(reviews, [{ itemId: item.id, reason: 'Review scripts and executable files before publishing it.',
+    choice: { action: 'selected', deviceIds: [self, desk] } }]);
+  assert.match(note, /check its files and publish it/);
+  assert.equal(problems.length, 0);
+  // Any other refusal is still reported.
+  Object.assign(window, { kiln: { async call(name: string) {
+    if (name === 'cloudSync.state') return view;
+    if (name === 'cloudGuide.state') return guide;
+    return { ...guide, outcomes: [{ itemId: item.id, title: 'Review', ok: false, detail: 'Resolve the Cloud versions before publishing.' }] };
+  } } });
+  await approveRevision(item, displayed, { action: 'core', ids: [self] }, async () => {}, p => problems.push(p), publish);
+  assert.equal(reviews.length, 1);
+  assert.match(problems[0], /Resolve the Cloud versions before publishing/);
+});

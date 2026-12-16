@@ -916,13 +916,26 @@ export class CloudSync {
     return result;
   }
 
+  /**
+   * A guided publication from the person's own Publish review: `reviewed` is the token that review showed, `fresh` the one the
+   * guide's preview just made. Both must stand for the same approved revision, files and prior head. The fresh one is used up.
+   */
+  reviewedPublish(reviewed: string, fresh: string, acknowledgeFindings: boolean) {
+    const held = this.take(reviewed, 'publish', true), now = this.take(fresh, 'publish');
+    if (held.itemId !== now.itemId || held.revision !== now.revision || held.digest !== now.digest || held.withdrawn !== now.withdrawn ||
+      held.prior.seq !== now.prior.seq || held.prior.releaseId !== now.prior.releaseId) refuse('PREVIEW_STALE', 'This skill changed after you reviewed it. Open its review again.');
+    if (held.findings && !acknowledgeFindings) refuse('FINDINGS_NOT_ACKNOWLEDGED', 'Review the likely secrets and personal paths, and confirm publishing them.');
+    return reviewed;
+  }
+
   /** A batch never leaves an upload behind for an unguarded retry. The normal Publish preview and
-   * freeze still bind approval, disclosure, version and prior head. A race at the server creates a candidate. */
-  async publishGuided(id: string, guard: () => void) {
+   * freeze still bind approval, disclosure, version and prior head. A race at the server creates a candidate.
+   * `reviewed` only for a token from the person's own Publish review (`reviewedPublish`), which showed every file and finding. */
+  async publishGuided(id: string, guard: () => void, { reviewed = false, acknowledgeFindings = false } = {}) {
     const held = this.take(id, 'publish'), work = this.begin(this.require()), { live } = work;
     const check = () => {
       guard(); this.check(work); this.writable();
-      if (held.uploadsSince !== this.uploadsSince() || held.findings || held.withdrawn || held.expiresAt <= this.now()) throw new Stopped();
+      if (held.uploadsSince !== this.uploadsSince() || (held.findings && !(reviewed && acknowledgeFindings)) || held.withdrawn || held.expiresAt <= this.now()) throw new Stopped();
     };
     check();
     const libraryId = await this.ensureLibrary(check);
@@ -935,6 +948,7 @@ export class CloudSync {
       (head && (!head.current || head.conflict || head.problems.length))) throw new Stopped();
     const { bundle } = await this.deps.rpc('cloudLocal.freeze', {
       itemId: held.itemId, revision: held.revision, expect: held.digest, confirm: true, expectedLibrary: library,
+      ...(reviewed ? { reviewed, acknowledgeFindings } : {}),
     }) as { bundle: PortableBundle };
     check();
     expectBundle(bundle, { item: held.itemId, library, revision: held.revision });

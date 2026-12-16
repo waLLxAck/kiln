@@ -118,3 +118,5 @@ td.csync-where { display: table-cell; }
 .csync-export-state.bad { color: var(--bad); }
 .csync-export-state.warn { display: grid; color: var(--warn); }
 .csync-export-state.warn ul { margin: 0; padding-left: 18px; }
+/* Why an approval opened the Publish review: kept apart from the file list it introduces. */
+.publish-why { margin-bottom: 12px; }

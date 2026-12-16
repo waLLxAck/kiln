@@ -6,6 +6,8 @@ import { initialPicks, usesSkill, type GuideItem, type Picked, type Picks } from
 type Props = {
   items: GuideItem[]; guide: GuideState; picks: Picks; onChange: (picks: Picks) => void;
   onFresh: () => void; onInspect?: (itemId: string) => void;
+  /** Opens the skill's own Publish review, or the Kiln Cloud version's review, over setup; setup checks again when it closes. */
+  onPublish?: (itemId: string) => void; onReview?: (itemId: string) => void;
   /** Opens the blocking copy's dialog over setup; setup checks again when it closes. */
   onResolve?: (itemId: string, targetId: string) => void;
 };
@@ -17,7 +19,7 @@ const groups = {
 };
 const selectable = (group: GuideItem['group']) => group === 'core' || group === 'selected' || group === 'held';
 
-export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect, onResolve }: Props) {
+export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect, onResolve, onPublish, onReview }: Props) {
   const [query, setQuery] = useState('');
   const shown = items.filter(({ row }) => (row.title + ' ' + row.name).toLowerCase().includes(query.trim().toLowerCase()));
   const matching = items.filter(item => item.matching).length;
@@ -42,7 +44,7 @@ export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect
       const count = list.filter(({ row }) => picks[row.itemId].checked).length;
       const rows = list.map(item => {
         const { row } = item;
-        return <Skill key={row.itemId} guide={guide} item={item} pick={picks[row.itemId]} onInspect={onInspect} onResolve={onResolve}
+        return <Skill key={row.itemId} guide={guide} item={item} pick={picks[row.itemId]} onInspect={onInspect} onResolve={onResolve} onPublish={onPublish} onReview={onReview}
           onChange={next => onChange({ ...picks, [row.itemId]: next })} />;
       });
       if (group === 'private') return <details className="guide-section" key={group}>
@@ -62,10 +64,11 @@ export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect
   </>;
 }
 
-function Skill({ item, guide, pick, onChange, onInspect, onResolve }: {
-  item: GuideItem; guide: GuideState; pick: Picked; onChange: (pick: Picked) => void; onInspect?: Props['onInspect']; onResolve?: Props['onResolve'];
+function Skill({ item, guide, pick, onChange, onInspect, onResolve, onPublish, onReview }: {
+  item: GuideItem; guide: GuideState; pick: Picked; onChange: (pick: Picked) => void;
+  onInspect?: Props['onInspect']; onResolve?: Props['onResolve']; onPublish?: Props['onPublish']; onReview?: Props['onReview'];
 }) {
-  const { row, group, matching, detail, remove, resolve } = item;
+  const { row, group, matching, detail, remove, resolve, review } = item;
   const rule = guide.rules[row.itemId];
   const peers = guide.devices.filter(d => d.id !== guide.thisDeviceId);
   const assigned = peers.filter(d => rule && usesSkill(rule, d.id));
@@ -78,8 +81,11 @@ function Skill({ item, guide, pick, onChange, onInspect, onResolve }: {
   </span>;
   if (!selectable(group)) return <div className="guide-row">
     {group !== 'private' && <AlertTriangle className="guide-warning" size={15} />}{here}
-    {row.local && !row.local.deleted && (resolve && onResolve
+    {review === 'incoming' && onReview && !resolve
+      ? <button className="text-button" title="Check every file and change of the Kiln Cloud version, then approve it here" onClick={() => onReview(row.itemId)}>Review…</button>
+      : row.local && !row.local.deleted && (resolve && onResolve
       ? <button className="text-button" title="Compare this copy with the approved version, then keep, replace or remove it" onClick={() => onResolve(row.itemId, resolve.targetId)}>Resolve…</button>
+      : review === 'publish' && onPublish ? <button className="text-button" title="Check every file of the version approved here, then publish it" onClick={() => onPublish(row.itemId)}>Review and publish…</button>
       : onInspect && <button className="text-button" onClick={() => onInspect(row.itemId)}>Open in Library</button>)}
   </div>;
   return <div className="guide-row">

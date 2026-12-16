@@ -13,7 +13,8 @@ import {
 import type { CloudSync, ExportBatchResult, ExportBatchView, SyncLocation, SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 import { api } from './api';
-import { SkillCloud } from './CloudSkillApproval';
+import { Choice, MachineChoices, outcomeProblem, SkillCloud, type PublishRequest } from './CloudSkillApproval';
+import type { GuideApprovalInput, GuideState } from '../../../packages/cloud/guided-contract';
 import { useCloudOverview } from './cloud-overview';
 import { canManageSkill, canCompareSkill } from './machine-skills';
 import { libraryGuide, SkillBadges, SkillMachines } from './LibraryCloud';
@@ -330,21 +331,40 @@ function useLoad<T>(load: () => Promise<T>, again: unknown = 0) {
 const Loading = ({ children }: { children: ReactNode }) => <p className="share-loading" role="status"><Loader2 size={16} className="spin" aria-hidden="true" />{children}</p>;
 
 type PublishPreview = {
-  token: string | null; ready: boolean; blocked: string[]; title: string; name: string; revision: string; current: boolean;
+  itemId: string; token: string | null; ready: boolean; blocked: string[]; title: string; name: string; revision: string; current: boolean;
   files: FileRow[]; fileCount: number; totalBytes: number; invocation: Invocation; findings: Finding[]; scrub: { kind: string; path?: string }[];
   head: { state: string; withdrawn: boolean; candidates: number; current: { revision: string | null; byThisMachine: boolean } | null }; follow: boolean;
 };
-function PublishDialog({ itemId, onClose, onDone }: { itemId: string; onClose: () => void; onDone: (message: string) => Promise<void> }) {
-  const managed = useContext(SkillCloud).guide?.setup === 'complete';
-  const { value: p, error, setError } = useLoad(() => api<PublishPreview>('cloudSync.publishPreview', { itemId }));
+/**
+ * Every file and finding of the approved revision, then Publish. `guided`: a skill Cloud sync manages here. It publishes
+ * through the guide, which updates the shared version (or adds the skill to Core or selected machines) and this machine's sync state.
+ */
+export function PublishDialog({ itemId, guided, onClose, onDone }: {
+  itemId: string; guided?: Omit<PublishRequest, 'itemId'>; onClose: () => void; onDone: (message: string) => Promise<void>;
+}) {
+  const cloud = useContext(SkillCloud), managed = cloud.guide?.setup === 'complete';
+  // A guided publish uses up the review's token even when it fails. Read the review again for another try.
+  const [reads, setReads] = useState(0);
+  const { value: p, error, setError } = useLoad(() => api<PublishPreview>('cloudSync.publishPreview', { itemId }), reads);
   const [acknowledged, setAcknowledged] = useState(false), [replace, setReplace] = useState(false), [follow, setFollow] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
+  const rule = cloud.guide?.rules[itemId], shared = Boolean(rule && rule.scope !== 'removed');
+  const [scope, setScope] = useState<{ action: 'core' | 'selected'; ids: string[] }>({ action: 'core', ids: cloud.guide ? [cloud.guide.thisDeviceId] : [] });
+  const choice = guided?.choice ?? (shared ? { action: 'publish' as const } : { action: scope.action, ...(scope.action === 'selected' ? { deviceIds: scope.ids } : {}) });
   const run = async (action: () => Promise<string>) => { setBusy(true); setError(''); try { await onDone(await action()); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const publish = () => run(async () => {
+    if (guided) {
+      try { return await publishGuided(p!, choice, acknowledged); } catch (e) { setReads(n => n + 1); throw e; }
+    }
     const result = await api<{ state: string; reason: string }>('cloudSync.publish', { token: p!.token, acknowledgeFindings: acknowledged, replaceWithdrawn: replace, ...(managed ? { follow: false } : follow === null ? {} : { follow }), confirm: true });
     return result.state === 'current' ? `Published “${p!.title}” to Kiln Cloud` : result.state === 'candidate' ? `Published as a version to choose: ${result.reason}` : result.state === 'waiting' ? 'Kiln Cloud couldn’t be reached: it publishes as soon as it can' : `Not published: ${result.reason}`;
   });
   const clean = () => run(async () => { await api('cloudSync.cleanDraft', { token: p!.token, confirm: true }); return 'Saved a cleaned draft: review and approve it, then publish that'; });
+  const where = choice.action === 'publish' ? `Publishing updates the shared version${rule?.scope === 'core' ? ' in Core' : ''}. Machines that use this skill get it according to their own sync settings.`
+    : choice.action === 'core' ? 'Saved to Core. Choose Sync all machines when you’re ready to install it elsewhere.' : 'Shared with the machines you chose.';
   return <Modal title="Publish to Kiln Cloud" subtitle={p ? `${p.title} · approved revision ${short(p.revision)}` : undefined} onClose={onClose} wide>
+    {guided?.reason && <div className="share-info publish-why" role="note"><ShieldAlert size={15} aria-hidden="true" /><span>
+      <b>Approved here. Check its files before it’s shared.</b> {guided.reason} Kiln publishes skills with scripts, tool permissions
+      or likely private details only from this review.</span></div>}
     {!p ? error ? <InlineError error={error} /> : <Loading>Checking what would be published…</Loading> : <div className="share-form">
       {!p.current && <p className="share-info"><FileCode2 size={15} aria-hidden="true" />This publishes the approved revision, not your newer draft.</p>}
       <Blocked title="This revision can’t be published as it is" reasons={p.blocked} />
@@ -356,12 +376,36 @@ function PublishDialog({ itemId, onClose, onDone }: { itemId: string; onClose: (
       {p.findings.length > 0 && <label className="share-check"><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)} />I reviewed these and want to publish them to my machines anyway</label>}
       {p.head.withdrawn && <label className="share-check warn"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />This skill is withdrawn in Kiln Cloud. Publish this to replace the withdrawal.</label>}
       {p.head.state === 'conflict' && <p className="share-info"><GitCompareArrows size={15} aria-hidden="true" />Versions already wait for a choice: this one will wait beside them.</p>}
-      {!managed && <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>}
+      {guided && !guided.choice && !shared && cloud.guide && <fieldset className="skill-choices" disabled={busy}>
+        <legend>Where should this skill be available?</legend>
+        <Choice name="publish-scope" label="Core" checked={scope.action === 'core'} description="Publish now. Choose Sync all machines when you’re ready to install it elsewhere."
+          onChange={() => setScope({ ...scope, action: 'core' })} />
+        <Choice name="publish-scope" label="Selected machines" checked={scope.action === 'selected'} description="Publish now and share updates with the machines you choose."
+          onChange={() => setScope({ ...scope, action: 'selected' })}>
+          <MachineChoices guide={cloud.guide} itemId={itemId} ids={scope.ids} onChange={ids => setScope({ ...scope, ids })} />
+        </Choice>
+      </fieldset>}
+      {guided && <p className="muted">{where}</p>}
+      {!managed && !guided && <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>}
       <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Trusted machines can sync approved revisions according to their settings. Changes that need review wait for confirmation.</p></div>
       <InlineError error={error} />
-      <div className="modal-actions"><button className="button" onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || !p.ready || !p.token || (p.findings.length > 0 && !acknowledged) || (p.head.withdrawn && !replace)} onClick={publish}>{busy ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}Publish</button></div>
+      <div className="modal-actions"><button className="button" onClick={onClose}>{guided ? 'Not now' : 'Cancel'}</button><button className="button primary" disabled={busy || !p.ready || !p.token || (p.findings.length > 0 && !acknowledged) || (p.head.withdrawn && !replace) || (choice.action === 'selected' && !choice.deviceIds?.length)} onClick={publish}>{busy ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}Publish</button></div>
     </div>}
   </Modal>;
+}
+
+/** Publish through Cloud sync with the review's token: the guide accepts it in place of its automatic checks. */
+async function publishGuided(p: PublishPreview, choice: NonNullable<PublishRequest['choice']>, acknowledgeFindings: boolean) {
+  const { version } = await api<GuideState>('cloudGuide.state');
+  const input: GuideApprovalInput = {
+    itemId: p.itemId, revision: p.revision, action: choice.action, version, confirm: true,
+    ...(choice.action === 'selected' ? { deviceIds: choice.deviceIds ?? [] } : {}), reviewed: { token: p.token!, acknowledgeFindings },
+  };
+  const result = await api<GuideState>('cloudGuide.afterApproval', input);
+  guideChanged();
+  const problem = outcomeProblem(result, p.itemId);
+  if (problem) throw new Error(problem);
+  return result.pending.includes(p.itemId) ? `Published “${p.title}”. Saved to Core: choose Sync all machines in Machines when you’re ready.` : `Published “${p.title}” to Kiln Cloud.`;
 }
 
 type DiffFile = { path: string; status: 'added' | 'removed' | 'changed' | 'same'; text: boolean; script: boolean; before: string | null; after: string | null; beforeSize: number | null; afterSize: number | null };
@@ -374,7 +418,10 @@ type Incoming = {
   title: string; name: string; revision: string;
 };
 const stateText = { new: 'New to this library', current: 'Already this library’s current revision', update: 'An update of the approved revision here', 'draft-conflict': 'You have an unapproved draft here', blocked: 'Can’t be taken in' } as const;
-export function ReviewDialog({ itemId, releaseId, onClose, onDone, onInstall }: { itemId: string; releaseId?: string; onClose: () => void; onDone: (message: string) => Promise<void>; onInstall: () => void }) {
+/** `synced`: opened by Cloud sync, which installs the version once it is approved here, so approving finishes the review. */
+export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onInstall }: {
+  itemId: string; releaseId?: string; synced?: boolean; onClose: () => void; onDone: (message: string) => Promise<void>; onInstall: () => void;
+}) {
   const { value: v, error, setError } = useLoad(() => api<Incoming>('cloudSync.incomingPreview', { itemId, ...(releaseId ? { releaseId } : {}) }));
   const [open, setOpen] = useState<string | null>(null), [note, setNote] = useState('Reviewed the changes from Kiln Cloud on this machine.'), [waiver, setWaiver] = useState('Approved on review, without new tests on this machine.'), [evidence, setEvidence] = useState<string[]>([]), [busy, setBusy] = useState(false), [approved, setApproved] = useState(false);
   const changed = v?.files.filter(f => f.status !== 'same') ?? [];
@@ -405,12 +452,18 @@ export function ReviewDialog({ itemId, releaseId, onClose, onDone, onInstall }: 
         <label>Why you approve it<textarea value={note} maxLength={4000} rows={2} onChange={e => setNote(e.target.value)} /></label>
         {v.evidence.length > 0 && <div className="csync-evidence">{v.evidence.map(e => <label key={e.id} className="share-check"><input type="checkbox" checked={evidence.includes(e.id)} onChange={x => setEvidence(x.target.checked ? [...evidence, e.id] : evidence.filter(id => id !== e.id))} />{e.case} test · {e.judgement}</label>)}</div>}
         {!(passing('typical') && passing('boundary')) && <label>Why passing typical and boundary tests aren’t needed<textarea value={waiver} maxLength={2000} rows={2} onChange={e => setWaiver(e.target.value)} /></label>}
-        <p className="muted small">Approving records this exact revision as approved on this machine. It is not pushed to GitHub and not published back to Kiln Cloud.</p>
+        <p className="muted small">Approving records this exact revision as approved on this machine{synced ? ', and Kiln Cloud sync then installs it in your sync folders' : ''}. It is not pushed to GitHub and not published back to Kiln Cloud.</p>
       </fieldset>}
       <InlineError error={error} />
       <div className="modal-actions"><button className="button" onClick={onClose}>Close</button>
         {v.state !== 'current' && <button className="button" disabled={busy || !v.ready} title="Takes it into the library as an unapproved draft: nothing is approved or installed" onClick={() => void run(async () => { await api('cloudSync.keepDraft', { token: v.token, confirm: true }); return `Kept “${v.title}” as a draft`; })}>Keep as draft</button>}
-        {v.state !== 'current' && <button className="button primary" disabled={busy || !v.ready || (!note.trim() && !evidence.length) || (!(passing('typical') && passing('boundary')) && !waiver.trim())} onClick={() => void run(async () => { await api('cloudSync.approve', { token: v.token, note, evidence, waivedChecks: passing('typical') && passing('boundary') ? '' : waiver, confirm: true }); return 'Approved here'; }, () => setApproved(true))}>{busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}Approve here</button>}
+        {v.state !== 'current' && <button className="button primary" disabled={busy || !v.ready || (!note.trim() && !evidence.length) || (!(passing('typical') && passing('boundary')) && !waiver.trim())} onClick={() => void run(async () => {
+          await api('cloudSync.approve', { token: v.token, note, evidence, waivedChecks: passing('typical') && passing('boundary') ? '' : waiver, confirm: true });
+          if (!synced) return 'Approved here';
+          await api('cloudGuide.refresh', {}, { timeoutMs: 60_000 }).catch(() => {});
+          guideChanged();
+          return `Approved “${v.title}” here. Kiln Cloud sync can now install it.`;
+        }, synced ? undefined : () => setApproved(true))}>{busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}Approve here</button>}
       </div>
     </div>}
   </Modal>;

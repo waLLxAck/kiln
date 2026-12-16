@@ -112,3 +112,20 @@ test('Manage sync preserves previous exclusions and only sends requested local c
     { itemId: 'review', action: 'receive' }, { itemId: 'release', action: 'removeHere' }, { itemId: 'docker', action: 'receive' },
   ]);
 });
+
+test('a version approved here and newer than the shared one offers its Publish review, never "Open in Library" alone', () => {
+  const state = guideState();
+  const newer = skill('newer', 'Newer here', 'both'), unshared = skill('scripts', 'Has scripts', 'local');
+  newer.relation = 'local-newer';
+  state.rules.newer = rule({ scope: 'selected', included: [self] });
+  state.needsReview = [{ itemId: 'scripts', title: 'Has scripts', action: 'publish', revision: null, targetIds: [],
+    problem: 'Review scripts and executable files before publishing it.', detail: '', review: 'publish' }];
+  const items = guideItems([newer, unshared], state);
+  assert.deepEqual(items.map(i => [i.row.itemId, i.group, i.review, i.detail]), [
+    ['newer', 'blocked', 'publish', 'Newer here than in Kiln Cloud. Publish it to update the shared version.'],
+    ['scripts', 'blocked', 'publish', 'Review scripts and executable files before publishing it.'],
+  ]);
+  // Removed from Core: publishing would not bring it back.
+  state.rules.newer.scope = 'removed';
+  assert.equal(guideItems([newer], state)[0].review, undefined);
+});

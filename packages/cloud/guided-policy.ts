@@ -33,7 +33,9 @@ export const requests = {
   scope: z.strictObject({ version, itemId, scope: z.enum(['core', 'selected']), deviceIds, confirm }),
   approval: z.strictObject({
     version, itemId, revision, action: z.enum(['publish', 'customize', 'core', 'selected', 'local']),
-    deviceIds: deviceIds.optional(), confirm,
+    deviceIds: deviceIds.optional(),
+    reviewed: z.strictObject({ token: z.string().regex(/^[a-f\d]{32}$/), acknowledgeFindings: z.boolean() }).optional(),
+    confirm,
   }),
 };
 
@@ -154,10 +156,16 @@ export function proposedTask(row: SyncRow, rule: DistributionRule, device: strin
   if (!remove && !newInstall && !update && !localProblem(row) && !places.problem && previous?.revision === revision) return null;
   const detail = remove ? 'Remove managed copies here.' : newInstall ? 'Install the assigned skill here.' : 'Update to the approved Cloud version.';
   const action = remove ? 'remove' : 'receive';
-  const step = { ...stepFor(row, action, detail), targetIds, revision: revision ?? null };
+  const step: GuideStep = { ...stepFor(row, action, detail), targetIds, revision: revision ?? null };
+  // Changed since this machine last synced it. When the approved version here is the shared one, installing it replaces nothing.
+  const changedHere = Boolean(row.local && row.local.approved !== previous?.revision && (remove || row.local.approved !== revision));
+  if (changedHere && !remove && row.relation === 'local-newer' && !cloudProblem(row) && !localProblem(row)) step.review = 'publish';
   const problem = cloudProblem(row) || localProblem(row) || places.problem
     || (!row.included && 'This skill was excluded from Sync here.')
-    || (row.local && row.local.approved !== previous?.revision && 'Review local changes before syncing this skill.')
+    || (changedHere && (remove ? 'Review local changes before syncing this skill.'
+      : step.review ? 'Newer here than in Kiln Cloud. Publish it to update the shared version.'
+      : row.relation === 'cloud-newer' ? 'Kiln Cloud has a newer version. Review it before it replaces the version here.'
+      : 'Changed here and in Kiln Cloud. Compare the versions before syncing.'))
     || (!row.local && previous && 'This skill was removed from your library. Review before restoring it.')
     || (row.missing.some(c => targetIds.includes(c.targetId)) && 'A previously installed copy is missing. Review it here.')
     || (previous?.active && previous.targetIds.some(id => targetIds.includes(id) && !copies.some(c => c.targetId === id))

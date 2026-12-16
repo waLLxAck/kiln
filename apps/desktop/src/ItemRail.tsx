@@ -1,5 +1,5 @@
 import { experimentsOf, reviews, verdictOf } from './trial-verdicts';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useContext, useState, type ReactNode } from 'react';
 import { ArrowUp, Check, ChevronDown, ChevronRight, Circle, CircleArrowUp, ExternalLink, FileDiff, FlaskConical, FolderCog, FolderPlus, History as HistoryIcon, Plus, Rocket, Save, Server, ShieldCheck, ShieldOff, Trash2, X } from 'lucide-react';
 import type { Installation, ItemDetail, Provider, ProviderId, Snapshot, Trial } from '../../../packages/protocol/schema';
 import { api, date, shortHash } from './api';
@@ -18,6 +18,7 @@ import { canKeep, keepExplanation } from './KeepChanges';
 import { InvocationToggle } from './Invocation';
 import { McpInstalls } from './Mcp';
 import { SkillMachines, useLibraryOverview } from './LibraryCloud';
+import { SkillCloud } from './CloudSkillApproval';
 
 const closedKey = 'kiln-rail-closed';
 const closedSections = (): string[] => { try { const value = JSON.parse(localStorage.getItem(closedKey) ?? '[]'); return Array.isArray(value) ? value : []; } catch { return []; } };
@@ -63,7 +64,7 @@ export type RailProps = {
  */
 export function ItemRail({ detail, snapshot, providers, installations, events, sameTitle, editing, perform, refresh, onAction, onToggleInstall, onResolveCopy, onSetup, onMachines, onInvocation, onOpenTests, onOpenHistory, approveInHeader = false, sourceInHeader = false, places = new Map() }: RailProps) {
   const { item, revision } = detail;
-  const overview = useLibraryOverview(), guide = overview.guide;
+  const overview = useLibraryOverview(), guide = overview.guide, cloud = useContext(SkillCloud);
   const [tag, setTag] = useState('');
   const isSource = item.kind === 'source';
   const shelved = ['archived', 'rejected'].includes(item.status);
@@ -160,7 +161,8 @@ export function ItemRail({ detail, snapshot, providers, installations, events, s
     </Section>}
 
     {item.kind === 'skill' && !item.deletedAt && guide && <Section id="cloud" title="Machines and versions" count={guide.devices.length}>
-      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} onResolve={onResolveCopy} />
+      <SkillMachines guide={guide} row={overview.rows.get(item.id)} revision={item.revision} onResolve={onResolveCopy}
+        onPublish={() => void cloud.publish({ itemId: item.id })} onReview={() => void cloud.review(item.id)} />
     </Section>}
 
     {item.kind === 'mcp' && <McpInstalls item={item} valid={!detail.validation.length} approved={currentApproved} perform={perform} refresh={refresh}>{(count, tone, body) => <Section id="installs" title="Installs" count={count} tone={tone}>{body}</Section>}</McpInstalls>}
