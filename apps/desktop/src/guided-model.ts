@@ -1,4 +1,4 @@
-import type { DistributionRule, GuideChoice, GuideState } from '../../../packages/cloud/guided-contract';
+import type { DistributionRule, GuideChoice, GuideState, GuideStep } from '../../../packages/cloud/guided-contract';
 import type { SyncLocation, SyncRow } from '../../../packages/cloud/sync';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 
@@ -7,6 +7,8 @@ export type GuideItem = {
   detail: string; checked: boolean; matching?: boolean; remove?: boolean;
   /** Set when a copy here is what blocks it: resolving that copy (and any others) makes it selectable. */
   resolve?: CopyIssue;
+  /** Set when a review settles it: publishing this machine's approved version, or approving the Kiln Cloud version here. */
+  review?: GuideStep['review'];
 };
 export type Picked = {
   checked: boolean;
@@ -43,6 +45,7 @@ export function copyIssues(row: SyncRow): CopyIssue[] {
 }
 
 const issuesText = (issues: CopyIssue[]) => issues[0].text + (issues.length > 1 ? ` (and ${issues.length - 1} more)` : '');
+const newerHere = 'Newer here than in Kiln Cloud. Publish it to update the shared version.';
 
 function blocked(row: SyncRow, state: GuideState) {
   if (row.local?.deleted) return 'In the trash here';
@@ -56,7 +59,7 @@ function blocked(row: SyncRow, state: GuideState) {
   const issues = copyIssues(row);
   if (issues.length) return issuesText(issues);
   if (row.queued) return row.queued.reason || 'Waiting to publish';
-  if (row.relation === 'local-newer') return 'Newer here. Review the local changes first.';
+  if (row.relation === 'local-newer') return newerHere;
   if (row.cloud.state === 'none' && row.can.publish) return row.can.publish;
   return '';
 }
@@ -75,8 +78,11 @@ export function guideItems(rows: SyncRow[], state: GuideState): GuideItem[] {
     const issue = blocked(row, state);
     if (issue) {
       const copies = copyIssues(row);
-      return { ...unselected('blocked', issue), ...(copies.length && issue === issuesText(copies) ? { resolve: copies[0] } : {}) };
+      return { ...unselected('blocked', issue), ...(copies.length && issue === issuesText(copies) ? { resolve: copies[0] } : {}),
+        ...(issue === newerHere && rule && rule.scope !== 'removed' ? { review: 'publish' as const } : {}) };
     }
+    // Ticking it would only be refused again: these settle in their own review.
+    if (waiting?.review) return { ...unselected('blocked', waiting.problem || waiting.detail), review: waiting.review };
     if (waiting && (waiting.action === 'receive' || waiting.action === 'remove')) {
       return { ...unselected('held', [waiting.detail, waiting.problem].filter(Boolean).join(' ')), remove: waiting.action === 'remove' };
     }

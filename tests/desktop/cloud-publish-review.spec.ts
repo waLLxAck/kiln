@@ -1,0 +1,251 @@
+import { test, expect, _electron as electron, type ElectronApplication } from '@playwright/test';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { SyncView } from '../../packages/cloud/sync';
+import type { GuideStep } from '../../packages/cloud/guided-contract';
+import type { Item } from '../../packages/protocol/schema';
+import { guideState, rule, self, skill } from '../guide-ui-fixture';
+import { offlineEnv } from './offline';
+
+type Reply = { id: number; ok: boolean; data?: unknown; error?: { message: string } };
+
+// The desktop's actual approval and library routes. Only the account, its guide and its Cloud versions are simulated.
+test('a shared skill with scripts: approving opens its Publish review, and the Library and Sync settings offer it while it waits', async ({}, info) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-publish-review-')), home = path.join(root, 'home');
+  const env = offlineEnv(root, path.join(root, 'library'), {
+    HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
+  });
+  const backend = fork(path.resolve('tests/desktop/renderer-backend.ts'), { env, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const waiting = new Map<number, (reply: Reply) => void>();
+  let next = 0, app: ElectronApplication | undefined;
+  const local = (method: string, args: unknown) => new Promise<Reply>(resolve => {
+    const id = ++next; waiting.set(id, resolve); backend.send({ id, method, args });
+  });
+  const state = guideState();
+  state.setup = 'complete';
+  state.devices = state.devices.slice(0, 1);
+  const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
+    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
+  const view: SyncView = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows: [], queue: [],
+    library: { identity: 'library', adoptable: [], unavailable: 0 }, usage: null, github: false, holdWarnings: 0, targets: [], refreshedAt: 1 };
+  const calls: { method: string; args: unknown }[] = [], errors: string[] = [];
+  const reason = 'Review scripts and executable files before publishing it.';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      backend.on('message', (reply: Reply & { ready?: boolean }) => {
+        if (reply.ready) return resolve();
+        waiting.get(reply.id)?.(reply); waiting.delete(reply.id);
+      });
+      backend.once('exit', code => reject(new Error(`Library worker exited (${code})`)));
+    });
+    const item = (await local('items.create', { title: 'Video breakdown', kind: 'skill',
+      content: '---\nname: video-breakdown\ndescription: Break a reference video down shot by shot.\n---\n\n# Shots\nRun the probe first.\n',
+      files: { 'scripts/probe.py': Buffer.from('print("probe")\n').toString('base64') } })).data as Item;
+    // Shared with this machine. The version approved earlier is the one in Kiln Cloud; the library now holds a newer draft.
+    const row = skill(item.id, item.title, 'both');
+    const shared = row.cloud.current!.revision;
+    row.local!.revision = item.revision; row.local!.approved = shared;
+    view.rows.push(row);
+    state.rules[item.id] = rule({ scope: 'selected', included: [self] });
+    const newer: GuideStep = { itemId: item.id, title: item.title, action: 'receive', revision: shared, targetIds: [], detail: 'Install the assigned skill here.',
+      problem: 'Newer here than in Kiln Cloud. Publish it to update the shared version.', review: 'publish' };
+    const preview = () => ({ itemId: item.id, token: 'f'.repeat(32), ready: true, blocked: [], title: item.title, name: 'video-breakdown',
+      revision: item.revision, current: true, invocation: { claude: true, codex: true }, findings: [], scrub: [], follow: false, risk: 'Review scripts and executable files individually.',
+      files: [{ path: 'SKILL.md', size: 128, script: false }, { path: 'scripts/probe.py', size: 15, script: true }], fileCount: 2, totalBytes: 143,
+      head: { state: 'current', withdrawn: false, candidates: 0, current: { revision: shared, byThisMachine: true } } });
+    Reflect.deleteProperty(env, 'ELECTRON_RUN_AS_NODE');
+    app = await electron.launch({ args: [path.resolve('tests/desktop/renderer-host.cjs')], env });
+    const page = await app.firstWindow();
+    page.on('pageerror', error => errors.push(error.message));
+    const changed = () => page.evaluate(() => window.dispatchEvent(new Event('kiln:cloud-changed')));
+    const ok = (data: unknown) => ({ ok: true, data });
+    await page.exposeFunction('__kilnCall', async (method: string, args: unknown) => {
+      if (method.startsWith('cloudGuide.afterApproval') || method === 'cloudSync.publishPreview' || method === 'approvals.approve') calls.push({ method, args });
+      switch (method) {
+        case 'cloud.state': return ok(cloud);
+        case 'cloud.access': case 'cloudRemote.view': return ok(null);
+        case 'cloudSync.state': case 'cloudSync.refresh': return ok(view);
+        case 'cloudSync.publishPreview': return ok(preview());
+        case 'cloudGuide.state': case 'cloudGuide.refresh': return ok(state);
+        case 'cloudGuide.afterApproval': {
+          const reviewed = (args as { reviewed?: unknown }).reviewed;
+          if (!reviewed) {
+            row.local!.approved = item.revision; row.relation = 'local-newer'; state.needsReview = [newer];
+            return ok({ ...state, outcomes: [{ itemId: item.id, title: item.title, ok: false, review: 'publish', detail: reason }] });
+          }
+          row.cloud.current!.revision = item.revision; row.relation = 'same'; state.needsReview = [];
+          return ok({ ...state, outcomes: [{ itemId: item.id, title: item.title, ok: true, detail: 'Publish the approved version (2 files).' }] });
+        }
+      }
+      return local(method, args);
+    });
+    await page.addInitScript(`window.kiln = { platform: 'linux', call: async (method, args = {}) => {
+      const reply = await window.__kilnCall(method, args);
+      if (!reply.ok) throw new Error(reply.error.message);
+      return reply.data;
+    } };`);
+    await page.goto('kiln://app/index.html');
+    const dialog = page.getByRole('dialog');
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+
+    // Approving updates the shared version. Its scripts send it to its own review instead of an error.
+    await page.locator('.item-card .item-title', { hasText: item.title }).click();
+    await expect(page.getByRole('heading', { name: item.title, level: 1 })).toBeVisible();
+    await page.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(dialog.getByRole('radio', { name: 'Update shared version' })).toBeChecked();
+    await button('Approve').click();
+    const review = page.getByRole('dialog', { name: /Publish to Kiln Cloud/ });
+    await expect(review).toContainText('Approved here. Check its files before it’s shared.');
+    await expect(review).toContainText(reason);
+    await expect(review.locator('.share-files li', { hasText: 'scripts/probe.py' })).toContainText('script');
+    await expect(review).toContainText('Publishing updates the shared version.');
+    await expect(page.locator('.notice.error, [role="alert"]', { hasText: 'couldn’t finish syncing' })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('approval-review.png'), animations: 'disabled' });
+    await review.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(review).toHaveCount(0);
+    await expect(page.getByText(`Published “${item.title}” to Kiln Cloud.`)).toBeVisible();
+    const guided = calls.filter(c => c.method === 'cloudGuide.afterApproval').map(c => c.args);
+    expect(guided).toEqual([
+      { itemId: item.id, revision: item.revision, action: 'publish', version: 4, confirm: true },
+      { itemId: item.id, revision: item.revision, action: 'publish', version: 4, confirm: true, reviewed: { token: 'f'.repeat(32), acknowledgeFindings: false } },
+    ]);
+
+    // Closed without publishing, the Library's machine panel offers the same review.
+    row.cloud.current!.revision = shared; row.relation = 'local-newer'; state.needsReview = [newer];
+    await changed();
+    const panel = page.locator('.skill-machines');
+    await expect(panel).toContainText('Newer here than in Kiln Cloud. Publish it to update the shared version.');
+    await panel.getByRole('button', { name: 'Review and publish…' }).click();
+    await expect(review).toContainText('scripts/probe.py');
+    await expect(review.locator('.publish-why')).toHaveCount(0);
+    await review.getByRole('button', { name: 'Not now', exact: true }).click();
+    await expect(review).toHaveCount(0);
+    await page.locator('#cloud').screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }).catch(() => panel.screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }));
+
+    // And so does Sync settings, instead of only "Open in Library". It checks again after the review closes.
+    await page.evaluate(() => window.dispatchEvent(new Event('kiln:guided-setup')));
+    const manage = page.getByRole('dialog', { name: /Manage sync/ });
+    const attention = manage.getByRole('region', { name: 'Needs attention' });
+    await expect(attention).toContainText('Newer here than in Kiln Cloud. Publish it to update the shared version.');
+    await expect(attention.getByRole('button', { name: 'Open in Library' })).toHaveCount(0);
+    await manage.screenshot({ path: info.outputPath('sync-settings.png'), animations: 'disabled' });
+    const reads = calls.filter(c => c.method === 'cloudSync.publishPreview').length;
+    await attention.getByRole('button', { name: 'Review and publish…' }).click();
+    await expect(review).toContainText('scripts/probe.py');
+    expect(calls.filter(c => c.method === 'cloudSync.publishPreview')).toHaveLength(reads + 1);
+    await review.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(review).toHaveCount(0);
+    await expect(attention).toHaveCount(0);
+    expect(calls.filter(c => c.method === 'cloudGuide.afterApproval').at(-1)!.args).toMatchObject({ action: 'publish', reviewed: { token: 'f'.repeat(32) } });
+    expect(errors).toEqual([]);
+  } finally {
+    await app?.close();
+    if (backend.connected) {
+      const ended = once(backend, 'exit');
+      backend.disconnect();
+      await ended;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The receiving side: a shared skill with scripts isn't installed on a machine that never approved it. Sync settings sends it to its review there.
+test('a machine receiving a shared skill with scripts: Sync settings opens its review, and approving there settles sync', async ({}, info) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-incoming-review-')), home = path.join(root, 'home');
+  const env = offlineEnv(root, path.join(root, 'library'), {
+    HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
+  });
+  const backend = fork(path.resolve('tests/desktop/renderer-backend.ts'), { env, execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const waiting = new Map<number, (reply: Reply) => void>();
+  let next = 0, app: ElectronApplication | undefined;
+  const local = (method: string, args: unknown) => new Promise<Reply>(resolve => {
+    const id = ++next; waiting.set(id, resolve); backend.send({ id, method, args });
+  });
+  const state = guideState();
+  state.setup = 'complete';
+  state.devices = state.devices.slice(0, 1);
+  const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
+    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
+  const row = skill('videobreakdown', 'Video breakdown', 'cloud'), revision = row.cloud.current!.revision;
+  const view: SyncView = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows: [row], queue: [],
+    library: { identity: 'library', adoptable: [], unavailable: 0 }, usage: null, github: false, holdWarnings: 0, targets: [], refreshedAt: 1 };
+  state.rules = { [row.itemId]: rule() };
+  const reason = 'Review scripts and executable files individually.';
+  state.needsReview = [{ itemId: row.itemId, title: row.title, action: 'receive', revision, targetIds: [], detail: 'Install the assigned skill here.', problem: reason, review: 'incoming' }];
+  const file = (p: string, after: string, script: boolean) => ({ path: p, status: 'added', text: true, script, before: null, after, beforeSize: null, afterSize: after.length });
+  const incoming = { token: 'e'.repeat(32), state: 'new', ready: true, blocked: [], title: row.title, name: row.name, revision,
+    release: { releaseId: 'current', revision, publishedAt: 1, byThisMachine: false, current: true, candidate: false },
+    local: null, library: { match: 'same' }, metadata: [], invocation: { before: null, after: { claude: true, codex: true } },
+    files: [file('SKILL.md', '---\nname: videobreakdown\n---\n\nRun the probe first.\n', false), file('scripts/probe.py', 'print("probe")\n', true)],
+    findings: [], problems: [], nameConflicts: [], evidence: [] };
+  const calls: { method: string; args: unknown }[] = [], errors: string[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => {
+      backend.on('message', (reply: Reply & { ready?: boolean }) => {
+        if (reply.ready) return resolve();
+        waiting.get(reply.id)?.(reply); waiting.delete(reply.id);
+      });
+      backend.once('exit', code => reject(new Error(`Library worker exited (${code})`)));
+    });
+    Reflect.deleteProperty(env, 'ELECTRON_RUN_AS_NODE');
+    app = await electron.launch({ args: [path.resolve('tests/desktop/renderer-host.cjs')], env });
+    const page = await app.firstWindow();
+    page.on('pageerror', error => errors.push(error.message));
+    const ok = (data: unknown) => ({ ok: true, data });
+    await page.exposeFunction('__kilnCall', async (method: string, args: unknown) => {
+      if (method.startsWith('cloudSync.') || method === 'cloudGuide.refresh') calls.push({ method, args });
+      switch (method) {
+        case 'cloud.state': return ok(cloud);
+        case 'cloud.access': case 'cloudRemote.view': return ok(null);
+        case 'cloudSync.state': case 'cloudSync.refresh': return ok(view);
+        case 'cloudSync.incomingPreview': return ok(incoming);
+        case 'cloudSync.approve': return ok({ itemId: row.itemId });
+        case 'cloudGuide.refresh':
+          // Sync installs the version approved here on its next pass.
+          if (calls.some(c => c.method === 'cloudSync.approve')) { state.needsReview = []; row.relation = 'same'; }
+          return ok(state);
+        case 'cloudGuide.state': return ok(state);
+      }
+      return local(method, args);
+    });
+    await page.addInitScript(`window.kiln = { platform: 'linux', call: async (method, args = {}) => {
+      const reply = await window.__kilnCall(method, args);
+      if (!reply.ok) throw new Error(reply.error.message);
+      return reply.data;
+    } };`);
+    await page.goto('kiln://app/index.html');
+    await expect(page.getByRole('region', { name: 'Skills only in Kiln Cloud' })).toContainText(row.title);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('kiln:guided-setup')));
+    const manage = page.getByRole('dialog', { name: /Manage sync/ });
+    const attention = manage.getByRole('region', { name: 'Needs attention' });
+    await expect(attention).toContainText(reason);
+    await expect(attention.getByRole('button', { name: 'Open in Library' })).toHaveCount(0);
+    await manage.screenshot({ path: info.outputPath('incoming-sync-settings.png'), animations: 'disabled' });
+    await attention.getByRole('button', { name: 'Review…' }).click();
+    const review = page.getByRole('dialog', { name: /Review “Video breakdown”/ });
+    await expect(review).toContainText('New to this library');
+    await expect(review.getByRole('button', { name: /scripts\/probe\.py/ })).toContainText('script');
+    await expect(review).toContainText('Kiln Cloud sync then installs it in your sync folders');
+    await page.screenshot({ path: info.outputPath('incoming-review.png'), animations: 'disabled' });
+    await review.getByRole('button', { name: 'Approve here' }).click();
+    await expect(review).toHaveCount(0);
+    await expect(page.getByText('Approved “Video breakdown” here. Kiln Cloud sync can now install it.')).toBeVisible();
+    await expect(attention).toHaveCount(0);
+    expect(calls.find(c => c.method === 'cloudSync.approve')?.args).toMatchObject({ token: 'e'.repeat(32), confirm: true });
+    expect(errors).toEqual([]);
+  } finally {
+    await app?.close();
+    if (backend.connected) {
+      const ended = once(backend, 'exit');
+      backend.disconnect();
+      await ended;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -298,9 +298,14 @@ export class CloudLocal {
    * but only returns authoring data. Its temporary validation ID can never become a release or enter the library.
    */
   freeze(input: unknown) {
-    const data = z.strictObject({ itemId: idSchema, revision: hashSchema, expect: hashSchema, acknowledgeFindings: z.boolean().default(false), confirm: z.literal(true), guest: z.literal(true).optional(), expectedLibrary: libraryRefSchema.optional() }).parse(input);
+    const data = z.strictObject({
+      itemId: idSchema, revision: hashSchema, expect: hashSchema, acknowledgeFindings: z.boolean().default(false), confirm: z.literal(true),
+      guest: z.literal(true).optional(), expectedLibrary: libraryRefSchema.optional(),
+      /** A guided publication from the skill's own Publish review, which showed its scripts and permissions. */
+      reviewed: z.literal(true).optional(),
+    }).parse(input);
     const check = (view: FreezePreview) => {
-      if (data.expectedLibrary) invariant(view.library === data.expectedLibrary && view.current && !view.received && !view.risk &&
+      if (data.expectedLibrary) invariant(view.library === data.expectedLibrary && view.current && !view.received && (data.reviewed || !view.risk) &&
         !this.merging() && !this.wb.getItem(data.itemId).conflictHeads?.length && !this.nameTaken(data.itemId, view.name),
         'PREVIEW_STALE', 'The library or approval changed since the review.');
       invariant(view.digest === data.expect, 'PREVIEW_STALE', 'This skill or its approval changed since the preview. Preview it again.');
@@ -891,6 +896,8 @@ export class CloudLocal {
     const data = z.strictObject({
       itemId: idSchema, name: z.string().regex(NAME).max(64), revision: hashSchema,
       targetIds: z.array(idSchema).max(64), base: z.strictObject({ revision: hashSchema, libraryId: hashSchema }).optional(),
+      /** Published from its own Publish review, which showed every file, script and the model invocation. */
+      reviewed: z.literal(true).optional(),
     }).parse(input);
     const item = this.tryItem(data.itemId);
     invariant(!this.merging() && !item?.conflictHeads?.length, 'GIT_CONFLICT', 'Resolve the library conflict first.');
@@ -917,7 +924,7 @@ export class CloudLocal {
       invariant(current && ancestor?.hash === data.base.revision && skillName(ancestor) === data.name &&
         this.approvalOf(data.itemId, data.base.revision), 'REVISION_CONFLICT', 'Compare the Cloud and local versions first.');
       const prior = invocationOf(ancestor), next = invocationOf(current);
-      invariant(!guidedRisk(ancestor) && prior.claude === next.claude && prior.codex === next.codex,
+      invariant(data.reviewed || (!guidedRisk(ancestor) && prior.claude === next.claude && prior.codex === next.codex),
         'INVOCATION_CHANGED', 'Review changes to scripts, permissions or model invocation individually.');
     }
     const latest = new Map(this.deployments.receipts().map(r => [r.destination, r]));

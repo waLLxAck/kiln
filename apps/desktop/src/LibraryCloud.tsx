@@ -71,9 +71,14 @@ function Revision({ hash }: { hash: string }) {
 
 /** The shared revision and a saved customization are intent. Only deviceStatus can identify an observed version.
  * `onResolve` opens a copy on this machine that needs a decision (the item page's install dialog). */
-export function SkillMachines({ guide, row, revision, onResolve }: SkillProps & { onResolve?: (targetId: string) => void }) {
+export function SkillMachines({ guide, row, revision, onResolve, onPublish, onReview }: SkillProps & {
+  onResolve?: (targetId: string) => void;
+  /** Opens the review this machine waits for: publishing the version approved here, or approving the Kiln Cloud version. */
+  onPublish?: () => void; onReview?: () => void;
+}) {
   const current = row?.cloud.current;
   const report = row && guide.reports?.[row.itemId];
+  const settle = row && guide.needsReview.find(s => s.itemId === row.itemId && s.review)?.review;
   return <div className="skill-machines">
     <SkillBadges guide={guide} row={row} revision={revision} />
     {current?.readable && current.revision && <span>Cloud revision <Revision hash={current.revision} /></span>}
@@ -92,6 +97,10 @@ export function SkillMachines({ guide, row, revision, onResolve }: SkillProps & 
         {status?.detail && status.kind !== 'customized' && <small>{status.detail}</small>}
         {here && row && status?.kind === 'attention' && onResolve && copyIssues(row).map(issue =>
           <button key={issue.targetId + issue.kind} type="button" className="rail-mini" title={issue.text} onClick={() => onResolve(issue.targetId)}>Resolve…</button>)}
+        {here && row && settle === 'publish' && status?.kind === 'attention' && !copyIssues(row).length && onPublish &&
+          <button type="button" className="rail-mini accent" title="Check every file of the version approved here, then publish it" onClick={onPublish}>Review and publish…</button>}
+        {here && row && settle === 'incoming' && status?.kind === 'attention' && !copyIssues(row).length && onReview &&
+          <button type="button" className="rail-mini accent" title="Check every file and change of the Kiln Cloud version, then approve it here" onClick={onReview}>Review…</button>}
         {variant && <span>Saved customization <Revision hash={variant.revision} /> based on <Revision hash={variant.base} /></span>}
       </li>;
     })}</ul> : <p className="muted">Machine reports unavailable.</p>}

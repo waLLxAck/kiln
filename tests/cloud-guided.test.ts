@@ -648,19 +648,20 @@ test('a link to the Agents copy is not a second copy to resolve, and sync never 
   assert.deepEqual(destinations(row, [claude]).targetIds, [claude]);
 });
 
-test('a refused setup choice stays listed after other approvals, and names where to share it', async t => {
+test('a refused setup choice stays listed after other approvals, and offers its own Publish review', async t => {
   const { a } = await pair(t);
   const script = a.wb.create({ title: 'with-script', kind: 'skill', content: skill('with-script', 'Run it.'),
     files: { 'scripts/run.sh': Buffer.from('#!/bin/sh\necho hi\n').toString('base64') } } as Parameters<typeof a.wb.create>[0]);
   approve(a.wb, script.id);
   const plain = a.create('plain-skill');
   const plan = await a.preview([{ itemId: script.id, action: 'core' }, { itemId: plain, action: 'core' }], true);
-  assert.match(plan.steps.find(s => s.itemId === script.id)!.problem, /scripts.*Machines/s);
+  const refused = plan.steps.find(s => s.itemId === script.id)!;
+  assert.deepEqual([refused.problem, refused.review], ['Review scripts and executable files before publishing it.', 'publish']);
   await a.apply(plan);
   const later = a.create('approved-later');
   await a.approved(later, 'core');
   const state = await a.refresh();
-  assert.deepEqual(state.needsReview.map(s => s.itemId), [script.id]);
+  assert.deepEqual(state.needsReview.map(s => [s.itemId, s.review]), [[script.id, 'publish']]);
   // Once kept local, it leaves the list.
   await a.call('afterApproval', { itemId: script.id, revision: a.wb.getItem(script.id).revision, version: state.version, action: 'local', confirm: true });
   assert.deepEqual((await a.refresh()).needsReview, []);
@@ -679,4 +680,81 @@ test('setup reads the library a fixed number of times, however many skills it sh
   assert.deepEqual(state.outcomes.filter(o => !o.ok), []);
   assert.ok(reads <= 4, `apply read the library ${reads} times`);
   a.router.call = route;
+});
+
+test('a shared skill with scripts: an approval asks for its own Publish review, which updates the shared version and settles sync', async t => {
+  const { a, cloud } = await pair(t);
+  const id = a.wb.create({ title: 'with-script', kind: 'skill', content: skill('with-script', 'Run it.'),
+    files: { 'scripts/run.sh': Buffer.from('#!/bin/sh\necho hi\n').toString('base64') } } as Parameters<typeof a.wb.create>[0]).id;
+  approve(a.wb, id);
+  await a.publish(id);
+  await a.choose([], true);
+  let state = await a.refresh();
+  state = await a.apply(await a.call<GuideBulkPreview>('bulkPreview', { action: 'selected', itemIds: [id], deviceIds: [a.id()], version: state.version }));
+  // Approved here and shared: nothing changed locally, so it installs without a second review of its scripts.
+  await until(cloud, () => fs.existsSync(a.copy('with-script')), 'the approved skill to install here', 8000);
+  assert.deepEqual((await a.refresh()).needsReview, []);
+  assert.match(fs.readFileSync(a.copy('with-script'), 'utf8'), /Run it/);
+
+  const update = a.change(id, 'Second edition.');
+  state = await a.call('state');
+  const input = { itemId: id, revision: update, version: state.version, action: 'publish' as const, confirm: true as const };
+  const refused = await a.call('afterApproval', input);
+  assert.deepEqual(refused.outcomes.map(o => [o.ok, o.review]), [[false, 'publish']]);
+  assert.equal(refused.outcomes[0].detail, 'Review scripts and executable files before publishing it.');
+  state = await a.refresh();
+  assert.deepEqual(state.needsReview.map(s => [s.itemId, s.review, s.problem]),
+    [[id, 'publish', 'Newer here than in Kiln Cloud. Publish it to update the shared version.']]);
+
+  // The Publish review's token publishes through the guide. It is used up, and only stands for what it showed.
+  const review = await a.sync.call('cloudSync.publishPreview', { itemId: id }) as { token: string };
+  const published = await a.call('afterApproval', { ...input, version: state.version, reviewed: { token: review.token, acknowledgeFindings: false } });
+  assert.deepEqual(published.outcomes.filter(o => !o.ok), []);
+  assert.deepEqual(published.rules[id], state.rules[id]);
+  assert.equal(a.row(id).cloud.current?.revision, update);
+  state = await a.refresh();
+  assert.deepEqual(state.needsReview, []);
+  assert.equal(a.row(id).relation, 'same');
+  assert.match(fs.readFileSync(a.copy('with-script'), 'utf8'), /Second edition/);
+
+  // A review is used up. Findings it showed must be acknowledged there.
+  const third = a.change(id, 'See /home/ada/notes for more.');
+  state = await a.call('state');
+  const replayed = await a.call('afterApproval', { ...input, revision: third, version: state.version, reviewed: { token: review.token, acknowledgeFindings: true } });
+  assert.deepEqual(replayed.outcomes.map(o => [o.ok, o.detail]), [[false, 'This preview expired. Open it again.']]);
+  assert.equal(a.row(id).cloud.current?.revision, update);
+  state = await a.call('state');
+  const withFindings = await a.sync.call('cloudSync.publishPreview', { itemId: id }) as { token: string; findings: unknown[] };
+  assert.equal(withFindings.findings.length, 1);
+  const unacknowledged = await a.call('afterApproval', { ...input, revision: third, version: state.version, reviewed: { token: withFindings.token, acknowledgeFindings: false } });
+  assert.match(unacknowledged.outcomes[0].detail, /secrets and personal paths/);
+  state = await a.call('state');
+  const confirm = await a.sync.call('cloudSync.publishPreview', { itemId: id }) as { token: string };
+  const acknowledged = await a.call('afterApproval', { ...input, revision: third, version: state.version, reviewed: { token: confirm.token, acknowledgeFindings: true } });
+  assert.deepEqual(acknowledged.outcomes.filter(o => !o.ok), []);
+  assert.equal(a.row(id).cloud.current?.revision, third);
+});
+
+test('a machine receiving a shared skill with scripts is sent to its review, and approving it there installs it', async t => {
+  const { a, b, cloud } = await pair(t);
+  const id = a.wb.create({ title: 'with-script', kind: 'skill', content: skill('with-script', 'Run it.'),
+    files: { 'scripts/run.sh': Buffer.from('#!/bin/sh\necho hi\n').toString('base64') } } as Parameters<typeof a.wb.create>[0]).id;
+  approve(a.wb, id);
+  await a.publish(id);
+  await a.choose([], true);
+  await b.join();
+  await b.choose([], true);
+  let state = await a.refresh();
+  await a.apply(await a.call<GuideBulkPreview>('bulkPreview', { action: 'selected', itemIds: [id], deviceIds: [a.id(), b.id()], version: state.version }));
+  await until(cloud, async () => (state = await b.refresh()).needsReview.length > 0, 'the assignment to reach the second machine', 8000,
+    () => JSON.stringify([state.rules[id], b.row(id)?.cloud.state, state.outcomes]));
+  assert.deepEqual(state.needsReview.map(s => [s.itemId, s.review, s.problem]), [[id, 'incoming', 'Review scripts and executable files individually.']]);
+  assert.ok(!fs.existsSync(b.copy('with-script')));
+  // Its review shows every file. Approving the exact version there is what the guide waited for.
+  const review = await b.sync.call('cloudSync.incomingPreview', { itemId: id }) as { token: string; ready: boolean };
+  assert.equal(review.ready, true);
+  await b.sync.call('cloudSync.approve', { token: review.token, note: 'Read every file.', waivedChecks: 'Reviewed only.', confirm: true });
+  b.guide.cloudChanged();
+  await until(cloud, () => fs.existsSync(b.copy('with-script')), 'the reviewed skill to install', 8000);
+  assert.deepEqual((await b.refresh()).needsReview, []);
 });

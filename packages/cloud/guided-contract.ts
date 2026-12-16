@@ -15,17 +15,27 @@ export type GuideBulkInput =
   | { action: 'core' | 'local'; itemIds: string[] }
   | { action: 'selected'; itemIds: string[]; deviceIds: string[]; version: number };
 export type GuideScopeInput = { version: number; itemId: string; scope: 'core' | 'selected'; deviceIds: string[]; confirm: true };
+/** What the person confirmed in a skill's own Publish review (`cloudSync.publishPreview`), which shows every file and finding. */
+export type ReviewedPublish = { token: string; acknowledgeFindings: boolean };
 export type GuideApprovalInput = {
   version: number; itemId: string; revision: string; action: 'publish' | 'customize' | 'core' | 'selected' | 'local';
-  deviceIds?: string[]; confirm: true;
+  deviceIds?: string[];
+  /** Publish from that review. Without it, scripts, tool permissions and likely private details stop publication with `review: 'publish'`. */
+  reviewed?: ReviewedPublish;
+  confirm: true;
 };
 export type GuideAction = 'publish' | 'receive' | 'remove' | 'assign' | 'skip';
 export type GuideStep = {
   itemId: string; title: string; action: GuideAction; revision: string | null; targetIds: string[];
   /** Non-empty when this step cannot be applied. */
   problem: string; detail: string;
+  /**
+   * Where a person settles it. 'publish': this machine's approved version is newer, or needs its own Publish review (every file
+   * shown) to be shared. 'incoming': approve the Kiln Cloud version here from its own review (every file and change); sync then installs it.
+   */
+  review?: 'publish' | 'incoming';
 };
-export type GuideOutcome = { itemId: string; title: string; ok: boolean; detail: string };
+export type GuideOutcome = { itemId: string; title: string; ok: boolean; detail: string; review?: GuideStep['review'] };
 export type GuidePreview = {
   token: string; steps: GuideStep[]; rules: DistributionMap; settings: GuideSettings; expiresAt: number;
 };
@@ -62,7 +72,7 @@ export type GuideCalls = {
  */
 export type TransferRequest = {
   itemId: string; action: 'publish' | 'receive' | 'remove'; revision: string; targetIds: string[];
-  automatic: boolean; returnCore?: boolean;
+  automatic: boolean; returnCore?: boolean; reviewed?: ReviewedPublish;
 };
 export type TransferTicket = { step: GuideStep; opaque: unknown };
 export interface GuideTransfers {

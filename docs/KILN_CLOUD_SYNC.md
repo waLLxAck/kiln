@@ -1,6 +1,6 @@
 # Kiln Cloud skill sync
 
-The [regular 0.29.0 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
+The [regular 0.29.1 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
 and [manual sync](#manual-sync). The hosted development pilot is invitation-only. Use synthetic,
 non-sensitive data there. Self-managed servers need a [matching deployment](KILN_CLOUD_SETUP.md#2-convex)
 with [`convex/distribution`](../convex/distribution.ts) and its schema. See the [decision log](KILN_CLOUD_SYNC_UX.md)
@@ -114,10 +114,15 @@ local permissions. Kiln checks the assignment, exact revision, folder mapping, a
 files before writing. An empty destination can receive a new installation. Updates require unchanged managed
 copies. Edited, deleted, moved or linked copies, local drafts and conflicting versions need review. Kiln never
 writes through a linked folder, but one that already holds the version counts as synced. Scripts,
-native programs, sensitive permissions or commands, invocation changes, likely secrets and personal paths can
-block guided publication or receipt. Inspect the full file list and warnings in the [manual flow](#manual-sync):
-publish such a skill there on its own, then add it to Core in Sync settings. While Kiln is open, it lists a refused choice until
-the skill changes, is shared or is kept local.
+native programs, sensitive permissions or commands, invocation changes, likely secrets and personal paths keep
+a skill out of automatic publication and receipt. Approving such a skill opens its **Publish to Kiln Cloud**
+review, with every file, script and finding. **Publish** there updates the shared version, or adds the skill to
+Core or the machines you chose, exactly as the approval would have. Close it with **Not now** and the skill waits
+under **Needs attention** in Sync settings and in the item's **Machines and versions**, each with **Review and
+publish…**. A version this machine approved itself installs here without a second review. On a machine that
+hasn't approved it yet, such a skill waits under **Needs attention** with **Review…**: approving it there lets
+sync install it. While Kiln is open,
+it lists a refused choice until the skill changes, is shared or is kept local.
 
 ## Edits, conflicts and removal
 
@@ -156,7 +161,7 @@ menu lists individual actions, with reasons for unavailable ones.
 | Up to date | The approved revision here is current in Kiln Cloud |
 | Title or description differs | Metadata differs while installed files match |
 | Newer in Kiln Cloud | The current version has yet to be approved here |
-| Newer here | A newer local approval followed this machine’s publication |
+| Newer here | A newer local approval followed this machine’s publication. **Review and publish…** shares it |
 | Changed here and in Kiln Cloud | Both changed since they last agreed |
 | Only in Kiln Cloud / Only in this library | One side only |
 | Withdrawn | Unavailable for new installs. Installed copies stay |
