@@ -462,6 +462,39 @@ test('a reviewed merge can publish over its exact signed base, an unrelated appr
   assert.match(published.authoring.content, /Local addition\.\nShared addition\./);
 });
 
+test('a reviewed merge that changes invocation asks for its Publish review, which can publish it over the signed base', async t => {
+  const { a, b, receive, request, join, id } = await pair(t);
+  await publish(a, id);
+  await join();
+  await apply(receive, await receive.preview(request(b, 'receive'), allow));
+  edit(b.wb, id, v => { v.content += 'Local addition.\n'; });
+  approve(b.wb, id);
+  edit(a.wb, id, v => { v.content += 'Shared addition.\n'; });
+  approve(a.wb, id);
+  await publish(a, id);
+  await b.sync.refresh();
+  const releaseId = b.row(id).cloud.current!.releaseId;
+  const bundle = await b.sync.verifiedBundle(id, releaseId);
+  const local = b.wb.getRevision(id);
+  // The Cloud head isn't in this library's history: only the merge record links them, and it isn't safe for automatic transfer.
+  b.router.call('cloudLocal.conflictDraft', {
+    expectedLibrary: b.wb.canonical, libraryId: b.sync.libraryId(), expect: local.hash, bundle, releaseId, current: true, mode: 'merge', metadata: 'local',
+    title: local.title, content: local.content.replace('name:', 'disable-model-invocation: true\nname:') + 'Shared addition.\n', confirm: true,
+  });
+  approve(b.wb, id);
+  await b.sync.refreshLocal();
+  const held = await receive.preview(request(b, 'publish'), allow);
+  assert.deepEqual([held.step.problem, held.step.review], ['Review changes to model invocation, permissions or scripts before publishing it.', 'publish']);
+
+  const review = await b.sync.publishPreview(id);
+  const reviewed = await receive.preview({ ...request(b, 'publish'), reviewed: { token: review.token!, acknowledgeFindings: false } }, allow);
+  await apply(receive, reviewed);
+  await a.sync.refresh();
+  const published = await a.sync.verifiedBundle(id, a.row(id).cloud.current!.releaseId);
+  assert.match(published.authoring.content, /disable-model-invocation: true/);
+  assert.match(published.authoring.content, /Local addition\.\nShared addition\./);
+});
+
 test('an evicted review is restored only from the exact signed version, and a local revocation stays revoked', async t => {
   const { a, b, id, receive, request, join } = await pair(t);
   await publish(a, id);

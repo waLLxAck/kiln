@@ -911,9 +911,11 @@ export class CloudLocal {
       invariant(skillName(current) === data.name, 'NAME_CONFLICT', 'Review the changed skill name first.');
     }
     // Publication over an existing head must be an edit of that exact base. A shared ID alone is insufficient.
-    const resolved = Boolean(data.base && this.conflictBase({
-      itemId: data.itemId, revision: data.revision, libraryId: data.base.libraryId,
-    }, true) === data.base.revision);
+    const resolution = data.base && { itemId: data.itemId, revision: data.revision, libraryId: data.base.libraryId };
+    const resolved = Boolean(resolution && this.conflictBase(resolution) === data.base!.revision);
+    // A reviewed merge that changed scripts, permissions or invocation against its signed base needs the same review as an edit.
+    if (resolved) invariant(data.reviewed || this.conflictBase(resolution, true) === data.base!.revision,
+      'INVOCATION_CHANGED', 'Review changes to scripts, permissions or model invocation individually.');
     if (data.base && !resolved) {
       let ancestor = current;
       const seen = new Set<string>();

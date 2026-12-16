@@ -157,9 +157,10 @@ test('reviewed ancestry of a customization does not bypass review of changed inv
   approve(f.wb, f.itemId);
   const key = { libraryId, itemId: f.itemId, revision };
   assert.equal(f.router.cloudLocal.conflictBase(key), f.cloud.revision);
-  assert.throws(() => f.router.cloudLocal.guidedDestinations({
-    itemId: f.itemId, revision, name: 'example', targetIds: [], base: { revision: f.cloud.revision, libraryId },
-  }), { code: 'REVISION_CONFLICT' });
+  const destinations = { itemId: f.itemId, revision, name: 'example', targetIds: [], base: { revision: f.cloud.revision, libraryId } };
+  // Refused as a change to review, which guided sync answers with the skill's own Publish review.
+  assert.throws(() => f.router.cloudLocal.guidedDestinations(destinations), { code: 'INVOCATION_CHANGED' });
+  assert.equal(f.router.cloudLocal.guidedDestinations({ ...destinations, reviewed: true }).resolved, true);
 });
 
 test('take Cloud records the exact received revision and hold, keep both forks a unique draft, and local pauses incoming sync only outside variants', async t => {
