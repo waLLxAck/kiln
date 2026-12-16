@@ -84,9 +84,10 @@ function VersionCards({ data, place, copyAction, libraryAction, recommended }: {
 }
 /**
  * The whole comparison for one copy: both cards, the files side by side, and (when the files differ and `explain` is on) the
- * "What changed?" panel. `place` names the copy's location, as in "Claude". Without actions the cards only describe.
+ * "What changed?" panel. `place` names the copy's location, as in "Claude". Without actions the cards only describe. `canEdit` and
+ * `onSaved` are for skills, whose What changed? can build an edited version to save as a draft.
  */
-export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean }) {
+export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true, canEdit, onSaved }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean; /** Skills: whether What changed? may edit (ExplainChanges). */ canEdit?: boolean; onSaved?: () => void }) {
   const reading = useLoad(() => api<Comparison>('deploy.compare', { itemId, targetId }), [itemId, targetId]), data = reading.data;
   const [recommended, setRecommended] = useState<Recommendation | null>(null);
   // Back from editing either side (Open folder, say): read both again, so an explanation of the old files shows as out of date.
@@ -100,6 +101,6 @@ export function ChooseVersion({ itemId, targetId, place, copyAction, libraryActi
       <VersionCards data={data} place={place} copyAction={differs ? copyAction : undefined} libraryAction={libraryAction} recommended={explain && differs ? recommended : null} />
       <ComparedFiles data={data} />
     </div>
-    {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRefresh={reading.retry} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} />}
+    {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRefresh={reading.retry} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} canEdit={canEdit} onSaved={onSaved} />}
   </div>;
 }

@@ -15,6 +15,7 @@ import { z } from 'zod';
 import type { Workbench } from '../domain/workbench';
 import { invariant } from '../domain/errors';
 import { isTextFile, skillName, validateContent } from '../domain/content';
+import { isBinaryFile, looksLikeText } from '../domain/text';
 import type { LocalInventory } from '../cloud/schemas';
 import { hashSchema, idSchema, type Approval, type Installation, type Item, type Plan, type ProviderId, type Receipt, type Revision, type Snapshot, type Target } from '../protocol/schema';
 import { contained, digest, noLinks, now, readJson, readRecords, safeRelative, underLock, withLock, writeJson } from '../storage/files';
@@ -44,7 +45,7 @@ export function readDestination(destination: string): Record<string, string> | n
 const stateHash = (files: Record<string, string> | null) => files === null ? null : digest(files);
 const COMPARE_TEXT_LIMIT = 200_000;
 /** One path present in the library revision, the installed folder, or both. `library`/`installed` hold decoded text for text files, null otherwise. */
-export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null };
+export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null; /** `full` only: a binary file's bytes (base64) on each side, so the agent's copies of both sides are complete. */ data?: { library: string | null; installed: string | null } };
 /**
  * `changedAt`: when anything in the copy last changed. `savedAt`: when the compared revision (the item's current one, possibly an
  * unapproved draft) was saved, and `approved` whether it is approved here. `wrote`: the revision
@@ -337,7 +338,8 @@ export class DeploymentService {
    * (capped) for a line diff; binary files carry sizes only. Nothing is written.
    */
   compare(input: unknown): Comparison {
-    // `full`: every text file whole, for the agent's copy of both sides; the dialog gets them cut at COMPARE_TEXT_LIMIT.
+    // `full`: every text file whole and every binary file's bytes, for the agent's copy of both sides; the dialog gets text cut at
+    // COMPARE_TEXT_LIMIT and binary files by size.
     const data = z.object({ itemId: idSchema, targetId: idSchema, full: z.boolean().default(false) }).parse(input);
     const item = this.wb.getItem(data.itemId), revision = this.wb.getRevision(item.id), target = this.target(data.targetId);
     invariant(['skill', 'agent'].includes(revision.kind), 'NOT_DEPLOYABLE', 'Only installed skills and agents can be compared.');
@@ -349,9 +351,11 @@ export class DeploymentService {
     const decode = (base64: string) => { const text = Buffer.from(base64, 'base64').toString('utf8'); return !data.full && text.length > COMPARE_TEXT_LIMIT ? text.slice(0, COMPARE_TEXT_LIMIT) + '\n… truncated for display' : text; };
     const size = (base64: string) => Buffer.from(base64, 'base64').length;
     const files: ComparedFile[] = [...new Set([...Object.keys(library), ...Object.keys(installed ?? {})])].sort().map(file => {
-      const a = library[file], b = installed?.[file], text = file === '.instruction' || isTextFile(file);
+      // A .diff or a .pth is text too: what a file of no known binary type holds decides, so neither side of a script or patch is
+      // hidden as binary. An image stays binary even when empty.
+      const a = library[file], b = installed?.[file], text = file === '.instruction' || isTextFile(file) || (!isBinaryFile(file) && [a, b].every(data => data === undefined || looksLikeText(Buffer.from(data, 'base64'))));
       const status: ComparedFile['status'] = a === undefined ? 'only_installed' : b === undefined ? 'only_library' : a === b ? 'same' : 'changed';
-      return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b) };
+      return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b), ...(data.full && !text ? { data: { library: a ?? null, installed: b ?? null } } : {}) };
     });
     const savedAt = (hash: string) => { try { return this.wb.getRevision(item.id, hash).createdAt; } catch { return null; } };
     const owner = this.latest(destination), wrote = this.owns(owner, item.id) ? { revision: owner.revision, savedAt: savedAt(owner.revision), at: owner.createdAt } : null;

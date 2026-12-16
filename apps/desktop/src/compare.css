@@ -115,5 +115,16 @@
 .explain-ask textarea { flex: 1; resize: vertical; min-height: 38px; font: inherit; font-size: 12.5px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); }
 .explain-meta { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 !important; }
 .explain-meta .text-button { font-size: 12px; }
+.explain-edited { display: grid; grid-template-columns: auto 1fr; gap: 4px 9px; padding: 11px 13px; border: 1px solid var(--lib-line); border-left: 4px solid var(--lib-solid); border-radius: var(--r-md); background: var(--panel); font-size: 12.5px; }
+.explain-edited > svg { margin-top: 2px; color: var(--lib); }
+.explain-edited div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.explain-edited b { color: var(--lib); font-size: 13.5px; }
+.explain-edited small { color: var(--text-2); line-height: 1.45; }
+.explain-edited .button { grid-column: 2; justify-self: start; margin-top: 6px; }
+.explain-saved { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.explain-edits { display: flex; flex-direction: column; gap: 3px; padding-top: 10px; border-top: 1px solid var(--line); }
+.explain-edits .check-row { margin: 0; font-size: 12.5px; }
+.explain-edits small { font-size: 11.5px; line-height: 1.45; }
+.settings-card .explain-edits { margin-top: 14px; }
 .modal-actions .push-right { margin-left: auto; }
 @media (max-width: 760px) { .version-cards { grid-template-columns: 1fr; } }

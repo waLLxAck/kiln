@@ -465,6 +465,13 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     case 'cloud.allowRecovery': return cloud!.allowRecovery(z.object({ purpose: z.enum(['recover', 'reset']) }).parse(args));
     case 'cloud.recover': return cloud!.recover();
     case 'cloud.startFresh': return cloud!.startFresh();
+    // What changed? may edit: the switch under its panel and in Settings. A choice about agent access is the main window's alone.
+    case 'desktop.compareEdits': {
+      invariant(sender === main, 'INVALID_SENDER', 'Change this in the main window.');
+      const saved = await backend.call('saveSettings', { compareEdits: z.object({ on: z.boolean() }).parse(args).on }, canonical);
+      preferencesChanged();
+      return saved;
+    }
     case 'desktop.settings': {
       const library = canonical;
       const value = z.object({ shortcut: z.string().min(1).max(100), launchAtLogin: z.boolean(), theme: z.enum(['light', 'dark', 'system']).optional(), agentProvider: z.enum(['codex', 'claude']).optional() }).parse(args);

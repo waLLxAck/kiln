@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, RotateCcw, Send, Sparkles } from 'lucide-react';
+import { FilePen, Loader2, RotateCcw, Send, Sparkles } from 'lucide-react';
 import type { AgentJob, ChatResult } from '../../../packages/agent/service';
 import type { Comparison } from '../../../packages/deployment/service';
 import { comparisonFingerprint, type CompareResult } from '../../../packages/agent/compare';
@@ -9,11 +9,21 @@ import { InlineError, providerName } from './components';
 import { errorText } from './load-state';
 import { Markdown } from './Markdown';
 import type { Recommendation, SideAction } from './Compare';
+import { TuneReview } from './Score';
 
 /** How often the conversation is read again while a turn runs. */
 const POLL_MS = 1000;
 const sideName: Record<CompareResult['differences'][number]['side'], string> = { installed: 'Installed copy', library: 'Library', both: 'Both' };
 const verdict: Record<Recommendation, string> = { installed: 'Keep the installed copy', library: 'Use the library version', either: 'Either version works' };
+
+/** What the agent's edits came to: an edited version to review, or why there is none. */
+function EditedVersion({ proposal, onReview }: { proposal: NonNullable<AgentJob['proposal']>; onReview: () => void }) {
+  if (proposal.state === 'ready') return <div className="explain-edited"><FilePen size={15} /><div><b>Edited version ready</b><small>{proposal.changes.length} file{proposal.changes.length === 1 ? '' : 's'} differ from the library version. Nothing is saved until you accept it.</small></div><button className="button primary" onClick={onReview}>Review and save as draft</button></div>;
+  if (proposal.state === 'invalid') return <p className="notice warning small">The edited version is not a skill Kiln can save: {proposal.problem}</p>;
+  if (proposal.state === 'unchanged') return <p className="muted small">The edited version is the same as the library version.</p>;
+  if (proposal.state === 'discarded') return <p className="muted small">Edited version discarded.</p>;
+  return null;
+}
 
 /** A turn that has not answered yet: its phase, and the last thing the agent did. */
 function Working({ job }: { job: AgentJob }) {
@@ -22,16 +32,37 @@ function Working({ job }: { job: AgentJob }) {
 }
 
 /**
+ * The switch that lets What changed? edit skills, under its panel and in Settings. It is this machine's choice: the run then writes files
+ * and runs commands in its own folder, as Tune does (Codex on Windows has no sandbox there).
+ */
+export function CompareEditsSwitch({ on, hint = true }: { on: boolean; hint?: boolean }) {
+  const [value, setValue] = useState(on), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  useEffect(() => setValue(on), [on]);
+  const change = async (next: boolean) => {
+    setBusy(true); setError(''); setValue(next);
+    try { await api('desktop.compareEdits', { on: next }); }
+    catch (e) { setValue(!next); setError(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return <div className="explain-edits">
+    <label className="check-row"><input type="checkbox" checked={value} disabled={busy} onChange={e => void change(e.target.checked)} /><span>What changed? can edit</span></label>
+    {hint && <small className="muted">Ask it to change a skill and it builds an edited version, which you review and save as a draft. It can then write files and run commands in its own folder, as Tune does{navigator.platform.startsWith('Win') ? '; Codex on Windows runs without a sandbox' : ''}.</small>}
+    <InlineError error={error} />
+  </div>;
+}
+
+/**
  * "What changed?" beside a comparison: asks the user's agent CLI to read both versions and explain the difference in plain words,
  * with a recommended side and the button that takes it, then answers follow-up questions in the same session. The latest conversation
  * about this copy is shown when the dialog opens again; if either side changed since any of its turns, it is marked out of date. Each
  * turn reads the files as they are, so asking reads the comparison shown again too (`onRefresh`). The recommendation is reported up
- * so the matching card says Recommended.
+ * so the matching card says Recommended. For a skill (`canEdit` given) the agent can also edit, when the switch under the panel is on:
+ * the latest turn's edited version is reviewed in Tune's review and saved as a draft (`onSaved` re-reads the library).
  */
-export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh, onRecommendation, copyAction, libraryAction }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRefresh: () => void; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction }) {
+export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh, onRecommendation, copyAction, libraryAction, canEdit, onSaved }: { itemId: string; targetId: string; place: string; comparison: Comparison; onRefresh: () => void; onRecommendation: (choice: Recommendation | null) => void; copyAction?: SideAction; libraryAction?: SideAction; /** Skills: whether What changed? may edit; absent for other kinds. */ canEdit?: boolean; onSaved?: () => void }) {
   const fingerprint = useMemo(() => comparisonFingerprint(comparison), [comparison]);
   const [turns, setTurns] = useState<AgentJob[] | null>(null);
-  const [error, setError] = useState(''), [question, setQuestion] = useState(''), [sending, setSending] = useState(false);
+  const [error, setError] = useState(''), [question, setQuestion] = useState(''), [sending, setSending] = useState(false), [reviewing, setReviewing] = useState<string | null>(null);
   const load = useCallback(() => api<AgentJob[]>('agent.compareThread', { itemId, targetId }).then(setTurns), [itemId, targetId]);
   useEffect(() => { void load().catch(e => { setTurns([]); setError(errorText(e)); }); }, [load]);
   const active = Boolean(turns?.some(activeRun));
@@ -50,13 +81,19 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
     finally { setSending(false); }
   };
   const action = result?.recommendation === 'installed' ? copyAction : result?.recommendation === 'library' ? libraryAction : undefined;
+  // The conversation's latest edited version. Saved, it is the library side now: the comparison then shows it against the copy, and
+  // the explanation is about the files before it, so the panel says so instead of calling it out of date.
+  const edited = turns?.filter(turn => turn.proposal).at(-1), proposal = edited?.proposal;
+  const saved = proposal?.state === 'accepted' && proposal.revision === comparison.revision;
   const fresh = !first || stale || (!result && !activeRun(first));
+  const editing = canEdit === true;
   return <aside className="explain-panel" aria-label="What changed?">
     <h3><Sparkles size={15} />What changed?</h3>
     {fresh && <>
-      {stale && <p className="notice warning small">The last explanation was about files that have changed since.</p>}
+      {saved ? <div className="notice small explain-saved"><b>Your edited version is now the library draft.</b><span>{libraryAction ? `${libraryAction.label} puts it in ${place || 'this folder'}.` : 'Approve it to install it.'}</span>{libraryAction && <button className="button side-button" disabled={libraryAction.disabled} onClick={libraryAction.onChoose}>{libraryAction.label}</button>}</div>
+        : stale && <p className="notice warning small">The last explanation was about files that have changed since.</p>}
       {first && !stale && first.status !== 'completed' && <p className="error-box">{first.error || `The explanation ${first.status === 'cancelled' ? 'was cancelled' : 'did not finish'}.`}</p>}
-      <p className="muted">Not sure which version to keep? Your agent reads both and explains the differences in plain words, then recommends one. Nothing is changed.</p>
+      <p className="muted">Not sure which version to keep? Your agent reads both and explains the differences in plain words, then recommends one. {editing ? 'Ask it to change something and it builds an edited version for you to review.' : 'Nothing is changed.'}</p>
       <button className="button primary" disabled={sending || active} onClick={() => void ask()}><Sparkles size={14} />{first ? 'Explain again' : 'What changed?'}</button>
     </>}
     {first && !stale && activeRun(first) && <Working job={first} />}
@@ -75,6 +112,8 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
         <p className="explain-question">{turn.question}</p>
         {activeRun(turn) ? <Working job={turn} /> : turn.status === 'completed' ? <Markdown>{(turn.result as ChatResult).reply}</Markdown> : <p className="error-box">{turn.error || `No answer: the run ${turn.status}.`}</p>}
       </div>)}</div>
+      {/* Hidden while a turn runs: it may be changing the edited version. */}
+      {edited && proposal && !active && <EditedVersion proposal={proposal} onReview={() => setReviewing(edited.id)} />}
       <form className="explain-ask" onSubmit={event => { event.preventDefault(); if (question.trim() && !sending && !active) void ask(question.trim()); }}>
         {/* Enter that confirms an input method's composition (Chinese, Japanese) is not a send. */}
         <textarea aria-label="Ask about these changes" rows={2} placeholder="Ask a follow-up, e.g. is the patch needed on my machine?" value={question} onChange={e => setQuestion(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
@@ -83,5 +122,7 @@ export function ExplainChanges({ itemId, targetId, place, comparison, onRefresh,
       <p className="explain-meta muted small">{providerName[first!.provider]}{first!.model ? ` · ${first!.model}` : ''} · <button className="text-button" disabled={sending || active} onClick={() => void ask()}><RotateCcw size={12} />Explain again</button></p>
     </>}
     <InlineError error={error} />
+    {canEdit !== undefined && <CompareEditsSwitch on={canEdit} />}
+    {reviewing && <TuneReview jobId={reviewing} source="compare" onClose={() => { setReviewing(null); void load().catch(() => {}); }} onAccepted={() => { onSaved?.(); onRefresh(); }} />}
   </aside>;
 }
