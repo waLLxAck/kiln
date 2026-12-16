@@ -98,6 +98,8 @@ export class Backend {
     if (reply.agentFinished) { this.onAgentFinished?.(reply.agentFinished); return; }
     if (reply.libraryChanged) { this.onLibraryChanged?.(); return; }
     if (reply.telemetry) { if (reply.telemetry.event === 'agent.process') { const { pid, running } = reply.telemetry.fields; if (running) this.agentProcesses.add(pid); else this.agentProcesses.delete(pid); } this.log(reply.telemetry.event, reply.telemetry.fields); return; }
+    // A call timed out before it began and the worker then dropped it: no answer will come.
+    if (reply.skipped !== undefined) { this.abandoned.delete(reply.skipped); return; }
     const id = reply.id ?? reply.started, entry = this.pending.get(id);
     if (!entry) { if (reply.id && this.abandoned.delete(reply.id)) this.log('backend.late', { id: reply.id }); return; }
     if (reply.started) { entry.startedAt = at; this.log('backend.started', { id, method: entry.method, queueMs: at - entry.since }); return; }

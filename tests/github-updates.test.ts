@@ -97,6 +97,9 @@ test('an automatic check that gets no answer is tried again quietly; the error s
     offline = true; await updates.check('timer');
     assert.equal(updates.status().error, ''); assert.equal(updates.status().checkedAt, answered); assert.equal(updates.status().available?.version, '0.20.0');
     offline = false; await settle(50); assert.equal(requests, 6); assert.notEqual(updates.status().checkedAt, answered);
+    // Check now joining an automatic check already under way still hears why it failed.
+    offline = true; const automatic = updates.check('timer'); await updates.check('manual'); await automatic;
+    assert.match(updates.status().error, /Could not reach GitHub/);
     // Check now says why at once.
     offline = true; await updates.check('manual');
     assert.match(updates.status().error, /Could not reach GitHub/);
