@@ -95,6 +95,9 @@ parentPort!.on('message', request => {
       else if (request.method === 'rpc' && request.args[0] === 'agent.tuneProposal') data = agent.tuneProposal(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.tuneAccept') data = agent.tuneAccept(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.tuneDiscard') data = agent.tuneDiscard(request.args[1]);
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compareProposal') data = agent.compareProposal(request.args[1]);
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compareAccept') data = agent.compareAccept(request.args[1]);
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compareDiscard') data = agent.compareDiscard(request.args[1]);
       else if (request.method === 'rpc') data = await router.call(...request.args as [string, unknown]);
       else {
         const allowed = ['settings', 'saveSettings', 'snapshot', 'getRevision', 'observe', 'referencePath', 'importFile', 'importResource', 'addAttachment', 'removeAttachment', 'importLibrary', 'exportLibrary'];

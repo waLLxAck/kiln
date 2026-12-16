@@ -7,8 +7,9 @@ import { desktopEnv } from './fixture';
 /**
  * A stand-in `claude` on PATH. "What changed?" (its prompt names comparison.md and asks for a schema) gets a structured explanation
  * recommending the installed copy; a follow-up gets a short reply quoting the question. Like Claude Code, a new session saves its
- * transcript under CLAUDE_CONFIG_DIR and `--resume` continues one; each call is logged to claude-calls.jsonl beside bin/. No real
- * agent is contacted.
+ * transcript under CLAUDE_CONFIG_DIR and `--resume` continues one; each call is logged to claude-calls.jsonl beside bin/. Asked to
+ * translate when the prompt lets it edit, it builds proposal/ from the installed copy with its first line in English. No real agent is
+ * contacted.
  */
 function fakeClaude(root: string) {
   const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
@@ -21,7 +22,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const resume = process.argv[process.argv.indexOf('--resume') + 1], session = process.argv.includes('--resume') ? resume : require('node:crypto').randomUUID();
   const transcript = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'), session + '.jsonl');
   fs.mkdirSync(path.dirname(transcript), { recursive: true }); fs.appendFileSync(transcript, JSON.stringify({ type: 'user', message: input.slice(0, 200) }) + '\\n');
-  fs.appendFileSync(path.join(__dirname, '..', 'claude-calls.jsonl'), JSON.stringify({ session, resume: process.argv.includes('--resume') ? resume : null }) + '\\n');
+  fs.appendFileSync(path.join(__dirname, '..', 'claude-calls.jsonl'), JSON.stringify({ session, resume: process.argv.includes('--resume') ? resume : null, edit: process.argv.includes('acceptEdits') }) + '\\n');
   emit({ type: 'system', subtype: 'init', model: 'fake-model', session_id: session });
   const read = fs.existsSync('comparison.md') && fs.readFileSync('comparison.md', 'utf8');
   const structured = process.argv.includes('--json-schema') ? {
@@ -35,6 +36,10 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
     lose: 'Using the library version drops the preflight script and its notes.',
   } : undefined;
   const question = (input.match(/<question>\\n([\\s\\S]*?)\\n<\\/question>/) || [])[1] || '';
+  if (question.startsWith('Translate') && input.includes('Build it in proposal/')) {
+    fs.cpSync('installed', 'proposal', { recursive: true });
+    fs.writeFileSync(path.join('proposal', 'SKILL.md'), fs.readFileSync(path.join('installed', 'SKILL.md'), 'utf8').replace('先跑', 'First run'));
+  }
   setTimeout(() => emit({ type: 'result', is_error: false, result: structured ? '' : 'On macOS the **preflight** does nothing: you asked “' + question + '”.', structured_output: structured, usage: { input_tokens: 10, output_tokens: 5 } }), 300);
 });
 `, { mode: 0o755 });
@@ -160,6 +165,84 @@ test('an edited copy and the approved version side by side, each with its own bu
     await expect(claudeCopy).toContainText('Installed');
     const runs = await api<{ kind: string; status: string }[]>(page, 'agent.jobs');
     expect(runs.filter(r => r.kind === 'compare').map(r => r.status)).toEqual(['completed', 'completed', 'completed']);
+    expect(errors).toEqual([]);
+  } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('with What changed? can edit on, it builds an edited version on request, which is reviewed, saved as a draft and installed', async () => {
+  test.skip(process.platform === 'win32', 'The fake Claude Code CLI is a POSIX script');
+  test.setTimeout(180_000);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-choose-edit-'));
+  const home = path.join(root, 'home'); fs.mkdirSync(home);
+  const env = { ...desktopEnv(root), KILN_DESKTOP_DATA: path.join(root, 'desktop'), CLAUDE_CONFIG_DIR: path.join(root, 'claude-config'), PATH: `${fakeClaude(root)}${path.delimiter}${process.env.PATH}` };
+  const app = await electron.launch({ args: ['.'], env });
+  const page = await app.firstWindow(); const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 960));
+    await expect(page.getByRole('button', { name: 'Refresh library', exact: true })).toBeVisible();
+    await consent(app); useClaude(root);
+    await page.evaluate(async ({ home, content }) => {
+      const call = window.kiln.call;
+      const target = await call<any>('targets.enroll', { name: 'claude', provider: 'claude', root: home, scope: 'personal' });
+      const item = await call<any>('items.create', { title: 'Rea review', kind: 'skill', content, files: {} });
+      await call('approvals.approve', { id: item.id, revision: item.revision, reviewer: 'tester', scope: 'test', note: 'ok', waivedChecks: 'test' });
+      await call('skills.install', { itemId: item.id, targetId: target.id, confirm: true });
+    }, { home, content: skill('先跑 `rea-video --help`。') });
+    const claude = path.join(home, '.claude', 'skills', 'rea-review');
+    fs.writeFileSync(path.join(claude, 'SKILL.md'), skill('先跑 `sh patches/preflight.sh`。'));
+    fs.mkdirSync(path.join(claude, 'patches'));
+    fs.writeFileSync(path.join(claude, 'patches', 'fix.diff'), '--- a/tool.py\n+++ b/tool.py\n-print(x)\n+print(x, flush=True)\n');
+    await page.getByRole('button', { name: 'Refresh library', exact: true }).click();
+    await page.locator('.item-card').filter({ hasText: 'Rea review' }).click();
+    const claudeCopy = page.getByRole('region', { name: 'Installs', exact: true }).getByRole('group', { name: 'Installed for' }).getByRole('button', { name: /^Claude/ });
+    await claudeCopy.click();
+    const dialog = page.getByRole('dialog', { name: 'Edited copy in Claude' });
+    // A patch is text, whatever its extension: its lines show, not its size.
+    await dialog.getByRole('region', { name: 'Files' }).getByRole('button', { name: /patches\/fix\.diff/ }).click();
+    await expect(dialog.getByRole('region', { name: 'Files' })).toContainText('print(x, flush=True)');
+
+    // Off by default: the panel says nothing changes. The switch under it turns editing on for this machine.
+    const panel = dialog.getByRole('complementary', { name: 'What changed?' });
+    await expect(panel).toContainText('Nothing is changed.');
+    const editing = panel.getByRole('checkbox', { name: 'What changed? can edit' });
+    await expect(editing).not.toBeChecked();
+    await editing.check();
+    await expect(panel).toContainText('Ask it to change something and it builds an edited version for you to review.');
+    await panel.getByRole('button', { name: 'What changed?' }).click();
+    await expect(panel.locator('.explain-verdict.installed')).toBeVisible({ timeout: 30_000 });
+    await expect(panel.locator('.explain-edited')).toHaveCount(0);
+
+    // Asked for changes, it builds the edited version; nothing is saved until it is reviewed.
+    await panel.getByRole('textbox', { name: 'Ask about these changes' }).fill('Translate it to English.');
+    await panel.getByRole('button', { name: 'Ask', exact: true }).click();
+    const card = panel.locator('.explain-edited');
+    await expect(card).toContainText('Edited version ready', { timeout: 30_000 });
+    await expect(card).toContainText('2 files differ from the library version.');
+    const calls = fs.readFileSync(path.join(root, 'claude-calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(calls.map(c => c.edit)).toEqual([true, true]);
+    await page.screenshot({ path: 'test-results/choose-version-edited.png' });
+    await card.getByRole('button', { name: 'Review and save as draft' }).click();
+    const review = page.getByRole('dialog', { name: 'Review the edited version' });
+    await expect(review).toContainText('2 of 2 files changed');
+    await expect(review.locator('.compare-file').filter({ hasText: 'patches/fix.diff' })).toContainText('new');
+    await expect(review.getByRole('textbox', { name: 'Revision note' })).toHaveValue('Edited with What changed?');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: 'test-results/choose-version-review.png' });
+    await review.getByRole('button', { name: 'Accept as draft' }).click();
+    await expect(review).toHaveCount(0);
+
+    // Saved, the library side is the edited version: the panel says so and offers to install it here.
+    await expect(dialog.getByRole('region', { name: 'The library draft' })).toBeVisible();
+    await expect(panel).toContainText('Your edited version is now the library draft.');
+    await expect(panel).not.toContainText('The last explanation was about files that have changed since.');
+    await page.screenshot({ path: 'test-results/choose-version-saved.png' });
+    await panel.locator('.explain-saved').getByRole('button', { name: 'Use this version' }).click();
+    await expect(page.locator('.toast')).toContainText('Rea review');
+    expect(fs.readFileSync(path.join(claude, 'SKILL.md'), 'utf8')).toContain('First run `sh patches/preflight.sh`。');
+    expect(fs.readFileSync(path.join(claude, 'patches', 'fix.diff'), 'utf8')).toContain('flush=True');
+    await expect(claudeCopy).toContainText('Installed');
+
     expect(errors).toEqual([]);
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });

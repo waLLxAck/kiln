@@ -50,7 +50,8 @@ test('What changed? writes both versions as files, asks for a recommendation, an
     const done = service.job({ id: first.id });
     assert.equal(done.status, 'completed', done.error);
     assert.deepEqual(done.result, explained);
-    assert.deepEqual(done.compare, { targetId: item.id, label: 'Claude', fingerprint: comparisonFingerprint(comparison(installed)) });
+    assert.deepEqual(done.compare, { targetId: item.id, label: 'Claude', fingerprint: comparisonFingerprint(comparison(installed)), mode: process.platform === 'win32' ? 'text' : 'read' });
+    assert.equal(done.proposal, undefined);
 
     // Both sides are files in the conversation's folder; a path that would leave its folder is not written.
     const workdir = calls[0].workdir!;
@@ -149,10 +150,123 @@ test('on Windows, Codex explains from the comparison in its prompt, without tool
     assert.equal(service.job({ id: first.id }).provider, 'codex');
     assert.equal(calls[0].textOnly, true);
     assert.match(calls[0].prompt, /<comparison>\n# Two versions of “Video review”/);
+    // It cannot open a file, so every text file is in the prompt whole: both sides of a changed one, a file only on one side once.
+    assert.match(calls[0].prompt, /## Whole files\n\n### SKILL\.md \(installed copy\)\n\n```\nEdited\.\n\n```\n\n### SKILL\.md \(library version\)\n\n```\n---\nname: video-review/);
+    assert.match(calls[0].prompt, /You cannot open files here/);
+    assert.equal(calls[0].prompt.match(/command -v ffmpeg/g)?.length, 1);
+    assert.equal(service.job({ id: first.id }).compare!.mode, 'text');
     wb.saveSettings({ agentProvider: 'claude' });
     service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
     assert.equal(calls[1].textOnly, undefined);
+    assert.doesNotMatch(calls[1].prompt, /## Whole files/, 'an agent that can read the folders gets diffs');
   } finally { Object.defineProperty(process, 'platform', platform); close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('with What changed? can edit on, a skill turn may build an edited version, reviewed like Tune and saved as one draft on the version it was about', async () => {
+  const { root, wb, item, rollout, comparison, close } = fixture();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    // Codex on Windows, which otherwise gets no tools: editing needs them.
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    wb.saveSettings({ compareEdits: true });
+    const installed = '---\nname: video-review\ndescription: Review a video.\n---\n\nFühre `sh patches/preflight.sh` aus, dann `video --help`.\n';
+    const translated = installed.replace('Führe `sh patches/preflight.sh` aus, dann', 'Run `sh patches/preflight.sh`, then');
+    const calls: RunInput[] = [];
+    const service = new AgentService(wb, () => {}, async input => {
+      calls.push(input);
+      if (!input.prompt.includes('<question>')) { input.onEvent({ type: 'thread.started', thread_id: thread }); fs.mkdirSync(path.dirname(rollout), { recursive: true }); fs.writeFileSync(rollout, '{}\n'); return explained; }
+      // Asked for changes, it builds on the installed copy; asked something else, it leaves proposal/ alone.
+      if (input.prompt.includes('Translate')) {
+        const proposal = path.join(input.workdir!, 'proposal');
+        fs.cpSync(path.join(input.workdir!, 'installed'), proposal, { recursive: true });
+        fs.writeFileSync(path.join(proposal, 'SKILL.md'), translated);
+        return 'I translated SKILL.md to English in the edited version.';
+      }
+      return 'Yes.';
+    }, async () => []);
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Codex' }, comparison(installed)); await wait(service);
+    assert.equal(service.job({ id: first.id }).status, 'completed', service.job({ id: first.id }).error);
+    assert.equal(calls[0].workspaceWrite, true); assert.equal(calls[0].textOnly, undefined);
+    assert.match(calls[0].prompt, /Build it in proposal\/ in the current folder/);
+    assert.doesNotMatch(calls[0].prompt, /## Whole files/);
+    assert.equal(service.job({ id: first.id }).compare!.mode, 'edit');
+    assert.equal(service.job({ id: first.id }).proposal, undefined, 'nothing to review until it builds an edited version');
+
+    const asked = service.compare({ itemId: item.id, targetId: item.id, question: 'Translate it to English.', conversationId: first.conversationId }, comparison(installed)); await wait(service);
+    assert.match(calls[1].prompt, /Build it in proposal\//, 'every turn says what the agent may do');
+    assert.equal(service.job({ id: asked.id }).proposal?.state, 'ready');
+    const review = service.compareProposal({ id: asked.id });
+    assert.equal(review.report, 'I translated SKILL.md to English in the edited version.');
+    assert.deepEqual(review.files.filter(f => f.status !== 'same').map(f => [f.path, f.status]), [['SKILL.md', 'changed'], ['patches/preflight.sh', 'added']]);
+    assert.equal(review.files[0].after, translated);
+
+    // A later answer that leaves proposal/ alone still offers it; the older turn's offer is gone.
+    const later = service.compare({ itemId: item.id, targetId: item.id, question: 'Is that all?', conversationId: first.conversationId }, comparison(installed)); await wait(service);
+    assert.equal(service.job({ id: later.id }).proposal?.state, 'ready');
+    assert.throws(() => service.compareProposal({ id: asked.id }), /A later answer has a newer edited version/);
+
+    // Not while a turn runs: it may still be changing proposal/.
+    let release!: () => void;
+    const busy = new AgentService(wb, () => {}, async () => { await new Promise<void>(resolve => { release = resolve; }); return 'Working.'; }, async () => []);
+    const running = busy.compare({ itemId: item.id, targetId: item.id, question: 'Anything else?', conversationId: first.conversationId }, comparison(installed));
+    assert.equal(busy.job({ id: running.id }).status, 'running');
+    assert.throws(() => busy.compareAccept({ id: later.id }), /Wait for the current answer/);
+    assert.throws(() => busy.compareDiscard({ id: later.id }), /Wait for the current answer/);
+    await new Promise(resolve => setTimeout(resolve, 50)); release(); await wait(busy);
+    assert.throws(() => busy.compareAccept({ id: later.id }), /A later answer has a newer edited version/, 'the finished turn offers the folder now');
+
+    const before = wb.getItem(item.id).revision;
+    const saved = service.compareAccept({ id: later.id, summary: 'Translated to English' });
+    assert.notEqual(saved.revision, before);
+    const revision = wb.getRevision(item.id);
+    assert.equal(revision.content, translated);
+    assert.equal(Buffer.from(revision.files['patches/preflight.sh'], 'base64').toString(), 'command -v ffmpeg\n');
+    assert.deepEqual(service.job({ id: later.id }).proposal, { ...service.job({ id: later.id }).proposal!, state: 'accepted', revision: saved.revision });
+    assert.equal(fs.existsSync(path.join(calls[1].workdir!, 'proposal')), false, 'saved, the folder is gone');
+    assert.throws(() => service.compareAccept({ id: later.id }), /already a draft/);
+  } finally { Object.defineProperty(process, 'platform', platform); close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an edited version is never saved over a library version that changed since, can be discarded, and is only offered for skills that can edit', async () => {
+  const { root, wb, item, comparison, close } = fixture();
+  try {
+    wb.saveSettings({ compareEdits: true });
+    const workdirs: string[] = [];
+    const runner = async (input: RunInput) => {
+      workdirs.push(input.workdir!);
+      if (!input.prompt.includes('<question>')) return explained;
+      const proposal = path.join(input.workdir!, 'proposal');
+      fs.mkdirSync(proposal, { recursive: true });
+      fs.writeFileSync(path.join(proposal, input.prompt.includes('no SKILL') ? 'notes.md' : 'SKILL.md'), '---\nname: video-review\ndescription: Review a video.\n---\n\nEdited.\n');
+      return 'Done.';
+    };
+    const service = new AgentService(wb, () => {}, runner, async () => []);
+    const first = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
+    const asked = service.compare({ itemId: item.id, targetId: item.id, question: 'Change it.', conversationId: first.conversationId }, comparison('Edited.\n')); await wait(service);
+    assert.equal(service.job({ id: asked.id }).proposal?.state, 'ready');
+    // The library moves on (an edit in Kiln, say): the edited version was built against the version before it.
+    const current = wb.getItem(item.id);
+    wb.update({ id: item.id, expect: current.revision, summary: 'Edited in Kiln', value: { ...wb.authoring(item.id), content: wb.getRevision(item.id).content + 'More.\n' } });
+    assert.throws(() => service.compareAccept({ id: asked.id }), /library version has changed since this edit was made/);
+    service.compareDiscard({ id: asked.id });
+    assert.equal(service.job({ id: asked.id }).proposal?.state, 'discarded');
+    assert.equal(fs.existsSync(path.join(workdirs[1], 'proposal')), false, 'discarded, the folder is gone');
+    assert.throws(() => service.compareAccept({ id: asked.id }), /discarded/);
+
+    // A folder that is not a skill is reported, not offered.
+    const again = service.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(service);
+    const broken = service.compare({ itemId: item.id, targetId: item.id, question: 'Change it, no SKILL.md.', conversationId: again.conversationId }, comparison('Edited.\n')); await wait(service);
+    assert.equal(service.job({ id: broken.id }).proposal?.state, 'invalid');
+    assert.throws(() => service.compareAccept({ id: broken.id }), /no edited version to save/);
+
+    // Off, the run only reads again.
+    wb.saveSettings({ compareEdits: false });
+    const calls: RunInput[] = [];
+    const reading = new AgentService(wb, () => {}, async input => { calls.push(input); return explained; }, async () => []);
+    reading.compare({ itemId: item.id, targetId: item.id, label: 'Claude' }, comparison('Edited.\n')); await wait(reading);
+    assert.equal(calls[0].workspaceWrite, undefined);
+    assert.match(calls[0].prompt, /turning on \*\*What changed\? can edit\*\*/);
+  } finally { close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a conversation whose first turn was archived still opens, and its follow-ups still find it', async () => {

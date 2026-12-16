@@ -40,6 +40,7 @@ const settingsSchema = z.object({
   codexModel: z.string().max(80).default('gpt-6.1-sol'), codexEffort: z.string().max(20).default('xhigh'),
   commitModel: z.string().max(80).default('gpt-6-luna'), commitEffort: z.string().max(20).default('low'),
   updateSource: z.string().max(1000).default(''), distillOff: localExclusions,
+  compareEdits: z.boolean().default(false),
 });
 const savedSettingsSchema = settingsSchema.extend({
   shortcut: z.string().min(1).max(100),

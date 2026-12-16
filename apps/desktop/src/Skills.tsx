@@ -120,7 +120,7 @@ export function SkillInstallDialog({ item, provider, target, installations, appr
     {approval.fields}
     {comparable && !choosing && <button className="text-button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}><FileDiff size={14} />{comparing ? 'Hide file comparison' : 'Compare the installed copy with the approved version'}</button>}
     {/* Opened by Compare without a copy (deleted outside Kiln): every file shows as only in the library. */}
-    {comparable && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} />}
+    {comparable && (choosing || comparing) && <ChooseVersion key={item.revision} itemId={item.id} targetId={target.id} place={label} explain={choosing} copyAction={choosing ? keepAction : undefined} libraryAction={choosing ? useAction : undefined} canEdit={item.kind === 'skill' ? Boolean(settings?.compareEdits) : undefined} onSaved={() => void reload?.()} />}
     <InlineError error={error} />
     <div className="modal-actions">
       {state !== 'off' && <button className="button" onClick={reveal}><FolderOpen size={14} />Open folder</button>}

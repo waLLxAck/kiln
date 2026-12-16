@@ -83,31 +83,40 @@ export function TuneDialog({ item, providers, defaultProvider, onClose }: { item
   </Modal>;
 }
 
-type Proposal = { jobId: string; itemId: string; revision: string; state: 'ready' | 'unchanged' | 'accepted' | 'discarded'; summary: string; report: string; skipped: string[]; files: TuneFile[] };
+type Proposal = { jobId: string; itemId: string; revision: string; state: 'ready' | 'unchanged' | 'invalid' | 'accepted' | 'discarded'; problem?: string; summary: string; report: string; skipped: string[]; files: TuneFile[] };
 const fileLabel: Record<TuneFile['status'], string> = { same: 'unchanged', changed: 'changed', added: 'new', removed: 'removed' };
 const fileBadge: Record<TuneFile['status'], string> = { same: 'current', changed: 'review', added: 'create', removed: 'drifted' };
-function TuneFileView({ file }: { file: TuneFile }) {
+function TuneFileView({ file, after }: { file: TuneFile; after: string }) {
   if (!file.text) return <p className="muted small">Binary or large file; not shown as text.</p>;
-  if (file.status === 'changed') return <LineDiff before={file.before ?? ''} after={file.after ?? ''} names={{ before: 'the revision', after: 'the tuned skill' }} className="compare-diff" />;
+  if (file.status === 'changed') return <LineDiff before={file.before ?? ''} after={file.after ?? ''} names={{ before: 'the revision', after }} className="compare-diff" />;
   return <div className="diff compare-diff"><pre className={file.status === 'added' ? 'added' : file.status === 'removed' ? 'removed' : ''}>{file.after ?? file.before}</pre></div>;
 }
-/** What a Tune run proposes, file by file against the revision it started from, with its report. Accept saves one draft revision. */
-export function TuneReview({ jobId, onClose, onAccepted }: { jobId: string; onClose: () => void; onAccepted: () => void }) {
+/** Where an edited skill under review came from: a Tune run, or a What changed? answer that edited it. */
+const reviews = {
+  tune: { title: 'Review Tune changes', reading: 'Reading the tuned skill', after: 'the tuned skill', report: 'Run report', proposal: 'agent.tuneProposal', accept: 'agent.tuneAccept', discard: 'agent.tuneDiscard', note: (p: Proposal) => `Tuned: ${p.summary}`, unchanged: 'The run changed nothing.' },
+  compare: { title: 'Review the edited version', reading: 'Reading the edited version', after: 'the edited version', report: 'Answer', proposal: 'agent.compareProposal', accept: 'agent.compareAccept', discard: 'agent.compareDiscard', note: (p: Proposal) => p.summary, unchanged: 'The edited version is the same as the library version.' },
+} as const;
+/**
+ * An edited skill, file by file against the revision it started from, with the run's report: what a Tune run proposes, or (`source`
+ * compare) the edited version a What changed? answer built. Accept saves one draft revision.
+ */
+export function TuneReview({ jobId, source = 'tune', onClose, onAccepted }: { jobId: string; source?: keyof typeof reviews; onClose: () => void; onAccepted: () => void }) {
+  const copy = reviews[source];
   const [error, setError] = useState(''), [open, setOpen] = useState<string | null>(null), [busy, setBusy] = useState(false), [summary, setSummary] = useState('');
-  const reading = useLoad(async () => { const p = await api<Proposal>('agent.tuneProposal', { id: jobId }); setSummary(`Tuned: ${p.summary}`.slice(0, 500)); setOpen(p.files.find(f => f.status !== 'same')?.path ?? null); return p; }, [jobId]), data = reading.data;
-  const act = (method: 'agent.tuneAccept' | 'agent.tuneDiscard') => { setBusy(true); setError(''); void api(method, { id: jobId, ...(method === 'agent.tuneAccept' ? { summary } : {}) }).then(() => { if (method === 'agent.tuneAccept') onAccepted(); onClose(); }).catch(e => { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }); };
+  const reading = useLoad(async () => { const p = await api<Proposal>(copy.proposal, { id: jobId }); setSummary(copy.note(p).slice(0, 500)); setOpen(p.files.find(f => f.status !== 'same')?.path ?? null); return p; }, [jobId, source]), data = reading.data;
+  const act = (accept: boolean) => { setBusy(true); setError(''); void api(accept ? copy.accept : copy.discard, { id: jobId, ...(accept ? { summary } : {}) }).then(() => { if (accept) onAccepted(); onClose(); }).catch(e => { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }); };
   const differing = data?.files.filter(f => f.status !== 'same') ?? [];
-  return <Modal title="Review Tune changes" subtitle={data ? `From revision ${shortHash(data.revision)}` : undefined} onClose={onClose} wide>
+  return <Modal title={copy.title} subtitle={data ? `From revision ${shortHash(data.revision)}` : undefined} onClose={onClose} wide>
     <InlineError error={error} />
-    {!data ? reading.error ? <LoadError error={reading.error} onRetry={reading.retry} /> : <Waiting since={reading.since} label="Reading the tuned skill">Reading the tuned skill…</Waiting> : <>
+    {!data ? reading.error ? <LoadError error={reading.error} onRetry={reading.retry} /> : <Waiting since={reading.since} label={copy.reading}>{`${copy.reading}…`}</Waiting> : <>
       <div className="compare-summary"><b>{differing.length ? `${differing.length} of ${data.files.length} file${data.files.length === 1 ? '' : 's'} changed` : 'Nothing changed'}</b>{data.skipped.length > 0 && <span title={data.skipped.join('\n')}>{data.skipped.length} left out</span>}</div>
-      <ul className="compare-files">{data.files.map(file => <li key={file.path} className={file.status}><button className={`compare-file ${open === file.path ? 'open' : ''}`} onClick={() => setOpen(open === file.path ? null : file.path)}><FileDiff size={13} /><code>{file.path}</code><span className={`badge ${fileBadge[file.status]}`}>{fileLabel[file.status]}</span></button>{open === file.path && <TuneFileView file={file} />}</li>)}</ul>
-      <details className="tune-report"><summary>Run report</summary><Markdown>{data.report}</Markdown></details>
+      <ul className="compare-files">{data.files.map(file => <li key={file.path} className={file.status}><button className={`compare-file ${open === file.path ? 'open' : ''}`} onClick={() => setOpen(open === file.path ? null : file.path)}><FileDiff size={13} /><code>{file.path}</code><span className={`badge ${fileBadge[file.status]}`}>{fileLabel[file.status]}</span></button>{open === file.path && <TuneFileView file={file} after={copy.after} />}</li>)}</ul>
+      <details className="tune-report"><summary>{copy.report}</summary><Markdown>{data.report}</Markdown></details>
       {data.state === 'ready' && <Field label="Revision note"><input value={summary} maxLength={500} onChange={e => setSummary(e.target.value)} /></Field>}
-      {data.state !== 'ready' && <p className="notice">{data.state === 'accepted' ? 'Already accepted as a draft revision.' : data.state === 'discarded' ? 'Discarded.' : 'The run changed nothing.'}</p>}
+      {data.state !== 'ready' && <p className="notice">{data.state === 'accepted' ? 'Already accepted as a draft revision.' : data.state === 'discarded' ? 'Discarded.' : data.state === 'invalid' ? `Kiln could not read it as a skill: ${data.problem ?? 'unknown problem'}` : copy.unchanged}</p>}
     </>}
     <div className="modal-actions">
-      {data?.state === 'ready' ? <><button className="button" disabled={busy} onClick={() => act('agent.tuneDiscard')}>Discard</button><button className="button primary" disabled={busy || !summary.trim()} title="Save the tuned SKILL.md and bundled files as one new draft revision. The approved revision stays approved." onClick={() => act('agent.tuneAccept')}><Check size={14} />Accept as draft</button></>
+      {data?.state === 'ready' ? <><button className="button" disabled={busy} onClick={() => act(false)}>Discard</button><button className="button primary" disabled={busy || !summary.trim()} title="Save SKILL.md and the bundled files as one new draft revision. The approved revision stays approved." onClick={() => act(true)}><Check size={14} />Accept as draft</button></>
         : <button className="button primary" onClick={onClose}>Close</button>}
     </div>
   </Modal>;

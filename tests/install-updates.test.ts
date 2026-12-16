@@ -480,6 +480,27 @@ test('a comparison says what Kiln installed, when the copy last changed and whic
   } finally { f.close(); }
 });
 
+test('a patch or a .pth file is compared as text by what it holds; bytes that are not text, and known binary types, stay binary, whole for the agent', () => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Patched tool', kind: 'skill', content: skill('Apply the patch.'), files: { 'patches/fix.diff': Buffer.from('--- a\n+++ b\n-old\n+new\n').toString('base64') } });
+    f.deployment.installSkill({ itemId: item.id, targetId: f.codex.id, confirm: true });
+    fs.writeFileSync(path.join(f.agents, 'patches', 'fix.diff'), '--- a\n+++ b\n-old\n+newer\n');
+    fs.writeFileSync(path.join(f.agents, 'patches', 'utf8.pth'), 'import sys; sys.flags.utf8_mode\n');
+    fs.writeFileSync(path.join(f.agents, 'patches', 'blob'), Buffer.from([1, 0, 2, 3]));
+    fs.writeFileSync(path.join(f.agents, 'empty.png'), '');
+    const shown = f.deployment.compare({ itemId: item.id, targetId: f.codex.id }), whole = f.deployment.compare({ itemId: item.id, targetId: f.codex.id, full: true });
+    const file = (c: typeof shown, name: string) => c.files.find(x => x.path === name)!;
+    assert.deepEqual(['patches/fix.diff', 'patches/utf8.pth', 'patches/blob', 'empty.png'].map(name => [name, file(shown, name).text]), [['patches/fix.diff', true], ['patches/utf8.pth', true], ['patches/blob', false], ['empty.png', false]]);
+    assert.equal(file(shown, 'patches/fix.diff').installed, '--- a\n+++ b\n-old\n+newer\n');
+    assert.equal(file(shown, 'patches/utf8.pth').installed, 'import sys; sys.flags.utf8_mode\n');
+    // The dialog shows a binary file by size; the agent gets its bytes, so its copy of each side is complete.
+    assert.equal(file(shown, 'patches/blob').data, undefined);
+    assert.deepEqual(file(whole, 'patches/blob').data, { library: null, installed: Buffer.from([1, 0, 2, 3]).toString('base64') });
+    assert.equal(file(whole, 'patches/fix.diff').data, undefined, 'text is sent as text');
+  } finally { f.close(); }
+});
+
 test('the dialog gets a long file cut and the agent gets it whole, with the same fingerprint, which an edit past the cut still changes', () => {
   const f = fixture();
   try {

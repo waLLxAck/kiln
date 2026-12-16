@@ -79,6 +79,7 @@ import { YouTubeSettings } from './YouTubeSettings';
 import { DistillTypesSettings } from './DistillTypes';
 import { useLibraryTheme } from './library-theme';
 import { CloudPreferences } from './CloudPreferences';
+import { CompareEditsSwitch } from './ExplainChanges';
 
 const approvalLabels = { approve: 'Approve', 'approve-install': 'Approve & install', 'approve-update-installs': 'Approve & update installs' };
 type ApprovalAction = keyof typeof approvalLabels;
@@ -822,7 +823,8 @@ export default function App() {
               <Field label="Reasoning effort" hint="Shown on every run alongside the model, thread id and token counts."><select aria-label="Reasoning effort" value={snapshot.settings.codexEffort} disabled={!chosen} onChange={e => save({ codexEffort: e.target.value })}><option value="">Model default{chosen?.defaultEffort ? ` (${chosen.defaultEffort})` : ''}</option>{snapshot.settings.codexEffort && !chosen?.efforts.includes(snapshot.settings.codexEffort) && <option value={snapshot.settings.codexEffort}>{snapshot.settings.codexEffort}</option>}{chosen?.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}</select></Field>
               <Field label="CLI commit messages" hint="Used for generated notes when running Kiln’s CLI directly. Desktop saves, approvals and installs use plain notes without invoking a model."><select aria-label="Commit message model" value={snapshot.settings.commitModel} disabled={!models?.length} onChange={e => save({ commitModel: e.target.value, commitEffort: '' })}>{snapshot.settings.commitModel && !commitChosen && <option value={snapshot.settings.commitModel}>{snapshot.settings.commitModel}</option>}{models?.map(m => <option key={m.slug} value={m.slug}>{m.name}</option>)}</select></Field>
               <Field label="Commit message effort"><select aria-label="Commit message effort" value={snapshot.settings.commitEffort} disabled={!commitChosen} onChange={e => save({ commitEffort: e.target.value })}><option value="">Model default{commitChosen?.defaultEffort ? ` (${commitChosen.defaultEffort})` : ''}</option>{snapshot.settings.commitEffort && !commitChosen?.efforts.includes(snapshot.settings.commitEffort) && <option value={snapshot.settings.commitEffort}>{snapshot.settings.commitEffort}</option>}{commitChosen?.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}</select></Field>
-            </form>; })()}</section>
+            </form>; })()}
+            <CompareEditsSwitch on={snapshot.settings.compareEdits} /></section>
           <YouTubeSettings settings={snapshot.settings} perform={perform} refresh={refresh} />
           <DistillTypesSettings settings={snapshot.settings} perform={perform} refresh={refresh} />
           <CloudPreferences key={snapshot.root} />

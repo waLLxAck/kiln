@@ -27,7 +27,7 @@ import { detectLayout } from '../domain/repo-layout';
 import { bounded } from './process';
 import { jobSummary, type AgentJobSummary } from './job-summary';
 import { attachmentMaterial, MAX_ATTACHMENT_TEXT } from './attachments';
-import { compareFollowUpPrompt, compareResult, compareTurnPrompt, comparisonFingerprint, comparisonMaterial, type CompareResult } from './compare';
+import { compareFollowUpPrompt, compareResult, compareTurnPrompt, comparisonFingerprint, comparisonMaterial, type CompareMode, type CompareResult } from './compare';
 import type { Comparison } from '../deployment/service';
 export type { AgentJobSummary, AgentResultSummary } from './job-summary';
 const captureResult = z.object({ title: z.string().min(1).max(160), summary: z.string().min(1), extractedText: z.string(), tags: z.array(z.string().min(1).max(60)).max(10), collection: z.enum(['Ideas','Techniques']), nextTest: z.string().min(1), limitations: z.string() });
@@ -45,7 +45,11 @@ export type AgentKind = 'capture' | 'trial' | 'derive' | 'distill' | 'chat' | 's
 /** One visible thing the agent did, kept in order so the user can follow a run without opening the CLI. */
 export type AgentStep = { id: string; at: string; kind: 'status' | 'message' | 'reasoning' | 'command' | 'search' | 'file' | 'tool' | 'todo' | 'error'; text: string; status?: string };
 export type AgentUsage = { input: number; cached: number; output: number; reasoning: number };
-export type AgentJob = { /** Selected project and input stay in machine-private job records. */ workspace?: string; context?: string; conversationId?: string; lastActivityAt?: string; process?: { pid: number; running: boolean }; id: string; itemId: string; revision: string; kind: AgentKind; provider: RunProviderId; /** queued: waiting for a free slot (two runs go at once). */ status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; startedAt: string; finishedAt?: string; phase: string; /** Model slug actually requested or reported; empty until known. */ model: string; /** Reasoning effort requested; empty when the model default applies. */ effort: string; threadId?: string; usage?: AgentUsage; steps: AgentStep[]; trialId?: string; createdItemId?: string; /** Items a distillation created, in result order. */ createdItemIds?: string[]; /** Collection the distilled entries were filed under. */ collection?: string; /** Distillations: the entry types asked for, from Settings when the run started. Older runs asked for every type. */ entryTypes?: EntryType[]; /** Chat turns: the run whose CLI session this turn continued, when it exists on this machine. */ parentJobId?: string; /** Chat turns: what the user asked. */ question?: string; /** Library chat turns: what the user had open when asking. */ focus?: { itemId?: string; title?: string; collection?: string }; /** Chat turns: other library items the user added as context, at the revision that was sent. */ contextItems?: { itemId: string; title: string; revision: string }[]; /** Chat turns: items whose revision changed while the turn ran (`from` is null for items it created). The agent edits through Kiln's CLI, so this is how its edits are found. */ changes?: ChatChange[]; /** The CLI's own transcript of this session, saved privately beside the run. */ session?: { file: string; bytes: number }; /** Tune runs: the changes proposed and whether the user took them. */ tune?: TuneProposal; /** Compare turns: which copy was compared, and the comparison's fingerprint when the turn started. */ compare?: { targetId: string; label: string; fingerprint: string }; error?: string; result?: z.infer<typeof captureResult> | z.infer<typeof trialResult> | z.infer<typeof deriveResult> | DistillResult | RepoDistillResult | ChatResult | ScoreResult | TuneResult | CompareResult };
+/** An edited version a What changed? turn built in proposal/, against the library revision the turn was about. `invalid`: it has no SKILL.md, or Kiln cannot keep it. */
+export type CompareProposal = { changes: TuneProposal['changes']; skipped: string[]; state: 'ready' | 'unchanged' | 'invalid' | 'accepted' | 'discarded'; problem?: string; /** The draft revision an accepted version became. */ revision?: string };
+/** The folder in a What changed? conversation where the agent builds an edited version. */
+const PROPOSAL = 'proposal';
+export type AgentJob = { /** Selected project and input stay in machine-private job records. */ workspace?: string; context?: string; conversationId?: string; lastActivityAt?: string; process?: { pid: number; running: boolean }; id: string; itemId: string; revision: string; kind: AgentKind; provider: RunProviderId; /** queued: waiting for a free slot (two runs go at once). */ status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; startedAt: string; finishedAt?: string; phase: string; /** Model slug actually requested or reported; empty until known. */ model: string; /** Reasoning effort requested; empty when the model default applies. */ effort: string; threadId?: string; usage?: AgentUsage; steps: AgentStep[]; trialId?: string; createdItemId?: string; /** Items a distillation created, in result order. */ createdItemIds?: string[]; /** Collection the distilled entries were filed under. */ collection?: string; /** Distillations: the entry types asked for, from Settings when the run started. Older runs asked for every type. */ entryTypes?: EntryType[]; /** Chat turns: the run whose CLI session this turn continued, when it exists on this machine. */ parentJobId?: string; /** Chat turns: what the user asked. */ question?: string; /** Library chat turns: what the user had open when asking. */ focus?: { itemId?: string; title?: string; collection?: string }; /** Chat turns: other library items the user added as context, at the revision that was sent. */ contextItems?: { itemId: string; title: string; revision: string }[]; /** Chat turns: items whose revision changed while the turn ran (`from` is null for items it created). The agent edits through Kiln's CLI, so this is how its edits are found. */ changes?: ChatChange[]; /** The CLI's own transcript of this session, saved privately beside the run. */ session?: { file: string; bytes: number }; /** Tune runs: the changes proposed and whether the user took them. */ tune?: TuneProposal; /** Compare turns: which copy was compared, the comparison's fingerprint when the turn started, and what the agent could do (compare.ts `CompareMode`). */ compare?: { targetId: string; label: string; fingerprint: string; mode?: CompareMode }; /** Compare turns that could edit: the edited version the agent left in proposal/, and whether the user took it. */ proposal?: CompareProposal; error?: string; result?: z.infer<typeof captureResult> | z.infer<typeof trialResult> | z.infer<typeof deriveResult> | DistillResult | RepoDistillResult | ChatResult | ScoreResult | TuneResult | CompareResult };
 const MAX_STEPS = 200, MAX_STEP_TEXT = 4000;
 /** Job records kept in `agent-jobs/` and loaded at startup: the newest ones, any from the last ARCHIVE_DAYS, and the latest of each item and kind. Older ones move to `agent-jobs/archive/<item id>/`, where chat history still finds them. */
 const KEEP_JOBS = 200, ARCHIVE_DAYS = 60;
@@ -99,16 +103,17 @@ function experimentWorkspace(folder: string): string {
   } catch { throw new Error('The selected project folder is missing or unreadable. Choose an existing folder.'); }
 }
 /**
- * Both sides of a comparison as files: installed/ and library/ hold each side's text files, comparison.md the facts and diffs. A path
- * that would leave its folder is skipped. Binary files are named in comparison.md only.
+ * Both sides of a comparison as files: installed/ and library/ hold each side whole (binary files too, when the comparison carries
+ * their bytes), comparison.md the facts and diffs. A path that would leave its folder is skipped. An edited version the agent builds
+ * from one side goes in proposal/, which is left alone here.
  */
 function writeComparison(workdir: string, comparison: Comparison, material: string) {
   for (const side of ['installed', 'library'] as const) {
     const root = path.join(workdir, side); fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(root);
     for (const file of comparison.files) {
-      const text = file[side], target = path.resolve(root, file.path);
-      if (text === null || !file.text || !target.startsWith(root + path.sep)) continue;
-      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text);
+      const content = file.text ? file[side] : file.data?.[side] ? Buffer.from(file.data[side]!, 'base64') : null, target = path.resolve(root, file.path);
+      if (content === null || !target.startsWith(root + path.sep)) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content);
     }
   }
   atomicWrite(path.join(workdir, 'comparison.md'), material);
@@ -468,7 +473,8 @@ export class AgentService {
    * "What changed?" about one installed copy, or a follow-up question about it (`question` with the `conversationId` of the first turn).
    * `comparison` is `deploy.compare` for the same item and target, read by the caller just before; `read` reads it again for a turn
    * that waited for a free slot. Both versions are written as files into the conversation's own folder, rewritten every turn in case
-   * either side changed; the run is read-only, and follow-ups resume the first turn's CLI session.
+   * either side changed, and follow-ups resume the first turn's CLI session. The run only reads, unless "What changed? can edit" is on
+   * for a skill: then it may build an edited version in proposal/, read back after each turn as `proposal` for `compareAccept`.
    */
   compare(input: unknown, comparison: Comparison, read?: () => Promise<Comparison>) {
     const data = z.object({ itemId: idSchema, targetId: idSchema, label: z.string().trim().max(200).default(''), question: z.string().max(4000).default(''), conversationId: idSchema.optional() }).parse(input);
@@ -487,7 +493,11 @@ export class AgentService {
     const resume = previous && findSession(previous.provider, previous.threadId!, workdir) ? previous.threadId : undefined;
     const first = turns.find(j => !j.question && j.status === 'completed')?.result as CompareResult | undefined;
     const startNow = this.slotFree();
-    const job: AgentJob = { id: randomUUID(), conversationId, itemId: item.id, revision: comparison.revision, kind: 'compare', provider, status: startNow ? 'running' : 'queued', startedAt: now(), phase: startNow ? `Starting ${label}` : QUEUED_PHASE, model: resume ? previous!.model : '', effort: resume ? previous!.effort : '', steps: [], ...(resume ? { threadId: resume, parentJobId: previous!.id } : {}), ...(question ? { question } : {}), compare: { targetId: data.targetId, label: data.label, fingerprint } };
+    // Edits are for skills, when "What changed? can edit" is on. Otherwise the run only reads; Codex on Windows has no read-only
+    // sandbox (its shell is refused there), so it then gets no tools and every file whole in the prompt.
+    const edit = item.kind === 'skill' && this.wb.settings().compareEdits, whole = !edit && provider === 'codex' && process.platform === 'win32';
+    const mode: CompareMode = edit ? 'edit' : whole ? 'text' : 'read';
+    const job: AgentJob = { id: randomUUID(), conversationId, itemId: item.id, revision: comparison.revision, kind: 'compare', provider, status: startNow ? 'running' : 'queued', startedAt: now(), phase: startNow ? `Starting ${label}` : QUEUED_PHASE, model: resume ? previous!.model : '', effort: resume ? previous!.effort : '', steps: [], ...(resume ? { threadId: resume, parentJobId: previous!.id } : {}), ...(question ? { question } : {}), compare: { targetId: data.targetId, label: data.label, fingerprint, mode } };
     const folder = path.join(this.folder, job.id); fs.mkdirSync(folder);
     this.save(job);
     return this.launch(job, startNow, () => {
@@ -502,13 +512,68 @@ export class AgentService {
           if (fresh !== fingerprint && question) throw new Error('One of the versions has changed since this explanation. Ask What changed? again.');
           job.revision = current.revision; job.compare = { ...job.compare!, fingerprint: fresh };
         }
-        const material = comparisonMaterial(current, { title: item.title, label: data.label });
+        const material = comparisonMaterial(current, { title: item.title, label: data.label }, { whole });
         writeComparison(workdir, current, material);
-        const prompt = question ? (resume ? compareFollowUpPrompt(question) : compareFollowUpPrompt(question, first, material)) : compareTurnPrompt(material);
-        // Codex has no read-only sandbox on Windows (its shell is refused there), so it answers from the comparison in the prompt, without tools.
-        return this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(provider === 'codex' && process.platform === 'win32' ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } });
-      }, raw => { job.result = question ? { reply: String(raw ?? '').trim() || 'The agent finished without a reply.' } : compareResult.parse(raw); });
+        const prompt = question ? (resume ? compareFollowUpPrompt(question, undefined, undefined, mode) : compareFollowUpPrompt(question, first, material, mode)) : compareTurnPrompt(material, mode);
+        // Editing: write access to the conversation's own folder (Tune's profile; on Windows Codex runs unsandboxed, as for Tune and chat).
+        return this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(edit ? { workspaceWrite: true } : whole ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } });
+      }, raw => {
+        job.result = question ? { reply: String(raw ?? '').trim() || 'The agent finished without a reply.' } : compareResult.parse(raw);
+        if (edit) { const proposal = this.readProposal(workdir, item.id, job.revision); if (proposal) job.proposal = proposal; }
+      });
     });
+  }
+  /** The edited version in a conversation's proposal/ against the library revision its turn was about, or none when there is no such folder. */
+  private readProposal(workdir: string, itemId: string, revision: string): CompareProposal | undefined {
+    const dir = path.join(workdir, PROPOSAL);
+    if (!fs.existsSync(dir)) return undefined;
+    try {
+      const { changes, skipped } = readTunedSkill(dir, this.wb.getRevision(itemId, revision), [SESSION_FILE]);
+      return { changes, skipped, state: changes.length ? 'ready' : 'unchanged' };
+    } catch (error) { return { changes: [], skipped: [], state: 'invalid', problem: error instanceof Error ? error.message : String(error) }; }
+  }
+  /**
+   * A What changed? turn's edited version, if it is still the conversation's latest one: a later turn that edited again replaces it.
+   * `settle`: about to save or drop it, which waits for a turn still running, since that turn may be changing proposal/.
+   */
+  private proposalJob(id: string, settle = false) {
+    const job = this.jobs.get(idSchema.parse(id));
+    if (!job || job.kind !== 'compare' || !job.proposal || !job.compare) throw new Error('This answer has no edited version.');
+    const turns = this.compareTurns(job.itemId, job.compare.targetId).filter(j => j.conversationId === job.conversationId);
+    if (turns.filter(j => j.proposal).at(-1)?.id !== job.id) throw new Error('A later answer has a newer edited version.');
+    if (settle && turns.some(activeRun)) throw new Error('Wait for the current answer: it may still be changing the edited version.');
+    return { job, proposal: job.proposal, dir: path.join(this.folder, `compare-${job.conversationId}`, PROPOSAL), before: this.wb.getRevision(job.itemId, job.revision) };
+  }
+  /** Every file of a What changed? edited version beside the library revision it was built against, as Tune's review shows them, with the agent's answer. */
+  compareProposal(input: unknown) {
+    const { job, proposal, dir, before } = this.proposalJob(z.object({ id: idSchema }).parse(input).id);
+    const after = proposal.state === 'ready' ? readTunedSkill(dir, before, [SESSION_FILE]) : null;
+    const reply = job.result && 'reply' in job.result ? job.result.reply : job.result && 'summary' in job.result ? String(job.result.summary) : '';
+    return { jobId: job.id, itemId: job.itemId, revision: job.revision, state: proposal.state, ...(proposal.problem ? { problem: proposal.problem } : {}), summary: 'Edited with What changed?', report: reply, skipped: after?.skipped ?? proposal.skipped, files: after ? tuneFiles(before, after, [SESSION_FILE]) : [] };
+  }
+  /**
+   * Saves a What changed? edited version as one new draft revision of the skill (SKILL.md plus every bundled file in proposal/), only
+   * on the library revision the turn was about, so an edit made since is never overwritten. The approved revision stays approved.
+   */
+  compareAccept(input: unknown) {
+    const data = z.object({ id: idSchema, summary: z.string().trim().max(500).optional() }).parse(input);
+    const { job, proposal, dir, before } = this.proposalJob(data.id, true);
+    if (proposal.state !== 'ready') throw new Error(proposal.state === 'accepted' ? 'This edited version is already a draft.' : proposal.state === 'discarded' ? 'This edited version was discarded. Ask for the changes again.' : 'There is no edited version to save.');
+    if (this.wb.getItem(job.itemId).revision !== job.revision) throw new WorkbenchError('REVISION_CONFLICT', 'The library version has changed since this edit was made. Ask for the changes again.');
+    const after = readTunedSkill(dir, before, [SESSION_FILE]);
+    const updated = this.wb.update({ id: job.itemId, expect: job.revision, summary: data.summary || 'Edited with What changed?', value: { ...this.wb.authoring(job.itemId), content: after.content, files: after.files } });
+    job.proposal = { ...proposal, state: 'accepted', revision: updated.revision }; this.save(job);
+    // Gone, so a later answer offers only what it builds anew.
+    fs.rmSync(dir, { recursive: true, force: true });
+    return updated;
+  }
+  /** Drops a What changed? edited version and its folder. */
+  compareDiscard(input: unknown) {
+    const { job, proposal, dir } = this.proposalJob(z.object({ id: idSchema }).parse(input).id, true);
+    if (proposal.state === 'accepted') throw new Error('This edited version is already a draft.');
+    job.proposal = { ...proposal, state: 'discarded' }; this.save(job);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return job;
   }
   /** The latest "What changed?" conversation about one copy, oldest turn first, or none. */
   compareThread(input: unknown): AgentJob[] {
