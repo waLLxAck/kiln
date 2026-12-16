@@ -67,6 +67,8 @@ export class GitHubUpdates {
   private retry?: ReturnType<typeof setTimeout>;
   /** Checks in a row that got no answer. */
   private failures = 0;
+  /** Someone asked for the check under way (Check now), so its failure is shown at once rather than retried quietly. */
+  private asked = false;
   /** A signed build's update being downloaded or ready: what its manifest allows, and the file once downloaded. */
   private verified?: { update: VerifiedUpdate; file?: string };
   constructor(private current: string, readonly install: InstallKind, private log: Log, private fetcher: Fetch, private loadUpdater: () => Promise<Updater>, private timeoutMs = CHECK_TIMEOUT_MS, private verifier?: UpdateVerifier, private retryMs = RETRY_MS) {}
@@ -113,6 +115,8 @@ export class GitHubUpdates {
   /** One check at a time; a download in progress or waiting for a restart is not interrupted. */
   check(reason: string): Promise<void> {
     if (this.stage.state === 'preparing' || this.stage.state === 'ready') return Promise.resolve();
+    // Check now joining an automatic check that is already under way still hears why it failed.
+    if (!AUTOMATIC.has(reason)) this.asked = true;
     return this.checking ??= (async () => {
       let answered = true;
       try {
@@ -136,13 +140,13 @@ export class GitHubUpdates {
       } catch (error) {
         answered = false; this.failures++;
         const message = `Could not reach GitHub: ${error instanceof Error ? error.message : String(error)}`;
-        const wait = AUTOMATIC.has(reason) && this.timers.length ? this.retryMs[this.failures - 1] : undefined;
+        const wait = !this.asked && this.timers.length ? this.retryMs[this.failures - 1] : undefined;
         if (wait === undefined) this.error = message;
         else { clearTimeout(this.retry); this.retry = setTimeout(() => { this.retry = undefined; void this.check('retry'); }, wait); }
         this.log('update.checkFailed', { reason, message, failures: this.failures, retryMs: wait ?? null });
       }
       // checkedAt is the last check GitHub answered, so "the latest release" is never claimed from a check that failed.
-      finally { if (answered) { this.failures = 0; this.checkedAt = new Date().toISOString(); clearTimeout(this.retry); this.retry = undefined; } this.checking = undefined; }
+      finally { if (answered) { this.failures = 0; this.checkedAt = new Date().toISOString(); clearTimeout(this.retry); this.retry = undefined; } this.checking = undefined; this.asked = false; }
     })();
   }
   status() { return { available: this.latest ? { version: this.latest.version, path: this.latest.url } : null, stage: this.stage, checkedAt: this.checkedAt, error: this.error }; }

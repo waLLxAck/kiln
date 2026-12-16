@@ -46,13 +46,20 @@ parentPort!.postMessage({ ready: true });
 let queue = Promise.resolve();
 /** Identical pure reads waiting to run, by method and arguments; one result answers every request for it. */
 const reads = new Map<string, number[]>();
+/** Calls received and not begun yet; only these can still be abandoned. */
+const waiting = new Set<number>();
 /** Calls the main process gave up on before they began (it timed them out while this thread was busy): they never run. */
 const abandoned = new Set<number>();
 parentPort!.on('message', request => {
-  if (request.abandon !== undefined) { abandoned.add(request.abandon); return; }
+  if (request.abandon !== undefined) { if (waiting.has(request.abandon)) abandoned.add(request.abandon); return; }
+  waiting.add(request.id);
   const run = async (all: number[] = [request.id]) => {
+    for (const id of all) waiting.delete(id);
     const ids = all.filter(id => !abandoned.delete(id));
-    if (!ids.length) { log('backend.skipped', { method: requestName(request.method, request.args), count: all.length }); return; }
+    // Each one dropped is acknowledged, so the main process stops waiting for a late answer to it.
+    for (const id of all) if (!ids.includes(id)) parentPort!.postMessage({ skipped: id });
+    if (ids.length < all.length) log('backend.skipped', { method: requestName(request.method, request.args), count: all.length - ids.length });
+    if (!ids.length) return;
     for (const id of ids) parentPort!.postMessage({ started: id });
     try {
       let data;
