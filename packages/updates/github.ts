@@ -8,6 +8,12 @@ export const RELEASES = 'https://github.com/waLLxAck/kiln/releases';
 export const FIRST_CHECK_MS = 15_000, CHECK_EVERY_MS = 30 * 60_000;
 /** A check that gets no answer in this long fails, so "Check now" never waits on a stalled connection. */
 export const CHECK_TIMEOUT_MS = 15_000;
+/**
+ * A failed automatic check (often a network still coming back after sleep or sign-in) is tried again after these waits, without
+ * showing an error; one that still fails after them is shown. "Check now" always shows why it failed.
+ */
+export const RETRY_MS = [60_000, 5 * 60_000];
+const AUTOMATIC = new Set(['startup', 'timer', 'retry']);
 /** app: downloads and installs in place; download: the new version is downloaded from its release page by hand. */
 export type InstallKind = 'app' | 'download';
 type Fetch = (url: string, init: { method: string; redirect: 'follow'; cache: 'no-store'; signal?: AbortSignal }) => Promise<{ status: number; url: string; headers: { get(name: string): string | null } }>;
@@ -58,9 +64,12 @@ export class GitHubUpdates {
   private updater?: Promise<Updater>;
   private restarting = false;
   private timers: ReturnType<typeof setTimeout>[] = [];
+  private retry?: ReturnType<typeof setTimeout>;
+  /** Checks in a row that got no answer. */
+  private failures = 0;
   /** A signed build's update being downloaded or ready: what its manifest allows, and the file once downloaded. */
   private verified?: { update: VerifiedUpdate; file?: string };
-  constructor(private current: string, readonly install: InstallKind, private log: Log, private fetcher: Fetch, private loadUpdater: () => Promise<Updater>, private timeoutMs = CHECK_TIMEOUT_MS, private verifier?: UpdateVerifier) {}
+  constructor(private current: string, readonly install: InstallKind, private log: Log, private fetcher: Fetch, private loadUpdater: () => Promise<Updater>, private timeoutMs = CHECK_TIMEOUT_MS, private verifier?: UpdateVerifier, private retryMs = RETRY_MS) {}
   /** The updater is loaded on first use, not at startup. */
   private load() {
     return this.updater ??= this.loadUpdater().then(updater => {
@@ -100,11 +109,12 @@ export class GitHubUpdates {
     if (this.timers.length) return;
     this.timers.push(setTimeout(() => void this.check('startup'), FIRST_CHECK_MS), setInterval(() => void this.check('timer'), CHECK_EVERY_MS));
   }
-  stop() { for (const timer of this.timers) clearTimeout(timer); this.timers = []; }
+  stop() { for (const timer of this.timers) clearTimeout(timer); this.timers = []; clearTimeout(this.retry); this.retry = undefined; }
   /** One check at a time; a download in progress or waiting for a restart is not interrupted. */
   check(reason: string): Promise<void> {
     if (this.stage.state === 'preparing' || this.stage.state === 'ready') return Promise.resolve();
     return this.checking ??= (async () => {
+      let answered = true;
       try {
         let release: { version: string; url: string } | null;
         if (this.install === 'app') {
@@ -123,8 +133,16 @@ export class GitHubUpdates {
         } else release = await latestRelease(this.fetcher, this.timeoutMs);
         this.latest = release && newerVersion(release.version, this.current) ? release : null;
         this.error = ''; this.log('update.checked', { reason, available: this.latest?.version ?? null });
-      } catch (error) { this.error = `Could not reach GitHub: ${error instanceof Error ? error.message : String(error)}`; this.log('update.checkFailed', { reason, message: this.error }); }
-      finally { this.checkedAt = new Date().toISOString(); this.checking = undefined; }
+      } catch (error) {
+        answered = false; this.failures++;
+        const message = `Could not reach GitHub: ${error instanceof Error ? error.message : String(error)}`;
+        const wait = AUTOMATIC.has(reason) && this.timers.length ? this.retryMs[this.failures - 1] : undefined;
+        if (wait === undefined) this.error = message;
+        else { clearTimeout(this.retry); this.retry = setTimeout(() => { this.retry = undefined; void this.check('retry'); }, wait); }
+        this.log('update.checkFailed', { reason, message, failures: this.failures, retryMs: wait ?? null });
+      }
+      // checkedAt is the last check GitHub answered, so "the latest release" is never claimed from a check that failed.
+      finally { if (answered) { this.failures = 0; this.checkedAt = new Date().toISOString(); clearTimeout(this.retry); this.retry = undefined; } this.checking = undefined; }
     })();
   }
   status() { return { available: this.latest ? { version: this.latest.version, path: this.latest.url } : null, stage: this.stage, checkedAt: this.checkedAt, error: this.error }; }

@@ -33,7 +33,7 @@ export function UpdatesPanel({ update, working, onPrepare, onRestart, onCheck, o
     {update.stage.state === 'preparing' && <p role="status">Downloading Kiln {update.stage.version}… {update.stage.progress}%</p>}
     {update.stage.state === 'ready' && <p role="status">Kiln {update.stage.version} is ready. Restart whenever you’re ready; save your work first.</p>}
     {update.stage.state === 'failed' && <p className="error-box" role="alert">{update.stage.message}</p>}
-    {update.sourceKind === 'github' && <p className="muted small"><Github size={12} /> {update.available ? `Kiln ${update.available.version} is available; you have ${update.current}.` : `Kiln ${update.current} is the latest release.`}{update.checkedAt ? ` Checked ${date(update.checkedAt)}.` : ' Not checked yet.'}</p>}
+    {update.sourceKind === 'github' && <p className="muted small"><Github size={12} /> {update.available ? `Kiln ${update.available.version} is available; you have ${update.current}.` : update.checkedAt ? `Kiln ${update.current} is the latest release.` : `You have Kiln ${update.current}.`}{update.checkedAt ? ` Checked ${date(update.checkedAt)}.` : update.error ? '' : ' Not checked yet.'}</p>}
     {update.error && <p className="error-box">{update.error}</p>}
     <div className="wrap-actions"><UpdateAction {...{ update, working, onPrepare, onRestart }} />
       {update.sourceKind === 'github' && <button className="button" disabled={working} onClick={onCheck}><RefreshCw size={15} />Check now</button>}

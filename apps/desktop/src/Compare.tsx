@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, FileDiff, Sparkles } from 'lucide-react';
 import type { ComparedFile, Comparison } from '../../../packages/deployment/service';
 import { compareSides } from '../../../packages/deployment/compare-sides';
@@ -89,12 +89,15 @@ function VersionCards({ data, place, copyAction, libraryAction, recommended }: {
 export function ChooseVersion({ itemId, targetId, place, copyAction, libraryAction, explain = true }: { itemId: string; targetId: string; place: string; copyAction?: SideAction; libraryAction?: SideAction; explain?: boolean }) {
   const reading = useLoad(() => api<Comparison>('deploy.compare', { itemId, targetId }), [itemId, targetId]), data = reading.data;
   const [recommended, setRecommended] = useState<Recommendation | null>(null);
+  // Back from editing either side (Open folder, say): read both again, so an explanation of the old files shows as out of date.
+  useEffect(() => { window.addEventListener('focus', reading.retry); return () => window.removeEventListener('focus', reading.retry); }, [reading.retry]);
   if (reading.error) return <LoadError error={reading.error} onRetry={reading.retry} />;
   if (!data) return <Waiting since={reading.since} label="Reading both versions">Reading both versions…</Waiting>;
   const differs = data.files.some(f => f.status !== 'same') && data.exists;
   return <div className={`choose-version${explain && differs ? ' with-explain' : ''}`}>
     <div className="choose-main">
-      <VersionCards data={data} place={place} copyAction={copyAction} libraryAction={libraryAction} recommended={recommended} />
+      {/* Identical files leave nothing to keep. */}
+      <VersionCards data={data} place={place} copyAction={differs ? copyAction : undefined} libraryAction={libraryAction} recommended={explain && differs ? recommended : null} />
       <ComparedFiles data={data} />
     </div>
     {explain && differs && <ExplainChanges itemId={itemId} targetId={targetId} place={place} comparison={data} onRefresh={reading.retry} onRecommendation={setRecommended} copyAction={copyAction} libraryAction={libraryAction} />}

@@ -39,6 +39,14 @@ test('Machines manages this machine, offers explicit server setup, and publishes
     await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Careful review in Claude: Installed' })).toBeVisible();
     await page.screenshot({ path: 'test-results/machines-this-machine.png' });
+    // A copy deleted outside Kiln: Check drift flags it, and Compare shows what is missing (every file only in the approved version).
+    const [copy] = await page.evaluate(() => window.kiln.call<{ destination: string }[]>('deploy.installations'));
+    fs.rmSync(copy.destination, { recursive: true, force: true });
+    await page.getByRole('button', { name: 'Check drift' }).click();
+    await page.locator('.drift-row').getByRole('button', { name: 'Compare', exact: true }).click();
+    await expect(page.getByRole('dialog').getByText('The folder could not be read, so every file shows as only in the approved version.')).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('button', { name: /SKILL\.md/ })).toContainText('Only in the approved version');
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
 
     // The item page doesn't lead to other machines either.
     await nav(page).getByRole('button', { name: 'Library', exact: true }).click();

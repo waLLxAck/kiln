@@ -46,8 +46,13 @@ parentPort!.postMessage({ ready: true });
 let queue = Promise.resolve();
 /** Identical pure reads waiting to run, by method and arguments; one result answers every request for it. */
 const reads = new Map<string, number[]>();
+/** Calls the main process gave up on before they began (it timed them out while this thread was busy): they never run. */
+const abandoned = new Set<number>();
 parentPort!.on('message', request => {
-  const run = async (ids: number[] = [request.id]) => {
+  if (request.abandon !== undefined) { abandoned.add(request.abandon); return; }
+  const run = async (all: number[] = [request.id]) => {
+    const ids = all.filter(id => !abandoned.delete(id));
+    if (!ids.length) { log('backend.skipped', { method: requestName(request.method, request.args), count: all.length }); return; }
     for (const id of ids) parentPort!.postMessage({ started: id });
     try {
       let data;
@@ -70,8 +75,8 @@ parentPort!.on('message', request => {
       else if (request.method === 'rpc' && request.args[0] === 'agent.capture') data = agent.capture(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.start') data = agent.start(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.chat') data = agent.chat(request.args[1]);
-      // What changed?: the agent reads the same comparison the dialog shows, read again now.
-      else if (request.method === 'rpc' && request.args[0] === 'agent.compare') data = agent.compare(request.args[1], await router.call('deploy.compare', { ...request.args[1], full: true }) as Comparison);
+      // What changed?: the agent reads the same comparison the dialog shows, read again now, and again if the turn waits for a slot.
+      else if (request.method === 'rpc' && request.args[0] === 'agent.compare') { const read = async () => (await router.call('deploy.compare', { ...request.args[1], full: true })) as Comparison; data = agent.compare(request.args[1], await read(), read); }
       else if (request.method === 'rpc' && request.args[0] === 'agent.compareThread') data = agent.compareThread(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.exportSession') data = agent.exportSession(request.args[1].id);
       else if (request.method === 'rpc' && request.args[0] === 'agent.jobs') data = agent.list();
@@ -112,5 +117,7 @@ parentPort!.on('message', request => {
   // after its fetch, fetching a GitHub repository to import): the Git queue orders them, and their local changes are made in one
   // synchronous step once the wait is over, so nothing queued behind them waits for GitHub.
   if (request.method === 'rpc' && ['agent.jobs', 'agent.job', 'agent.chatHistory', 'agent.compareThread', 'agent.models', 'agent.cancel', 'publish.jobs', 'github.status', 'github.repositories', 'github.kilnRepositories', 'github.defaultRepository', 'github.loginStatus', 'providers.detect', 'providers.updates', 'providers.install', 'settings.youtubeSources', 'repository.defaultParent', 'repository.inspect', 'sync.status', 'sync.fetch', 'fleet.view', 'repos.scan', 'repos.preview', 'repos.registries', 'repos.mine', 'usage.scan', 'usage.report', 'usage.item', 'usage.prices', 'git.sync', 'sync.pull', 'sync.push', 'git.merge', 'git.finishMerge', 'skills.sync', 'repos.import', 'repos.source'].includes(request.args[0])) void run();
-  else queue = queue.then(() => run());
+  // Each queued call waits for the event loop to turn first, so calls the main process gave up on meanwhile (`abandon`) are known
+  // before their turn, and reads asked meanwhile run between changes rather than after the whole queue.
+  else queue = queue.then(() => new Promise(resolve => setImmediate(resolve))).then(() => run());
 });

@@ -6,7 +6,7 @@
 
 Kiln is a free, open-source desktop app and CLI for keeping, testing and installing coding-agent prompts, skills and agents for Claude Code, Codex and GitHub Copilot. Test an exact revision on your own project, approve it, and install that approved copy wherever your agents look. Keep your library on this machine or sync approvals through GitHub. Kiln runs on Windows, macOS and Linux.
 
-**[Website](https://wallxack.github.io/kiln/)** · **Download: [Windows](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-Setup-0.28.0.exe) · [macOS](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-arm64.dmg) · [Linux](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-x86_64.AppImage)** · [All releases](https://github.com/waLLxAck/kiln/releases) · [Report an issue](https://github.com/waLLxAck/kiln/issues) · **[❤️ Sponsor](https://ko-fi.com/wallxack)**
+**[Website](https://wallxack.github.io/kiln/)** · **Download: [Windows](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-Setup-0.28.1.exe) · [macOS](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-arm64.dmg) · [Linux](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-x86_64.AppImage)** · [All releases](https://github.com/waLLxAck/kiln/releases) · [Report an issue](https://github.com/waLLxAck/kiln/issues) · **[❤️ Sponsor](https://ko-fi.com/wallxack)**
 
 ## Screenshots
 
@@ -39,22 +39,22 @@ The [user guide](docs/GUIDE.md) covers every feature in detail, along with limit
 
 ## Download
 
-[Kiln 0.28.0](https://github.com/waLLxAck/kiln/releases/tag/v0.28.0) is a stable update for everyone through the usual [GitHub updater](docs/GUIDE.md#updating-the-installed-app). Only the hosted [Kiln Cloud pilot](#free-and-kiln-cloud) needs an invitation. See [what changed in 0.28.0](docs/releases/0.28.0.md).
+[Kiln 0.28.1](https://github.com/waLLxAck/kiln/releases/tag/v0.28.1) is a stable update for everyone through the usual [GitHub updater](docs/GUIDE.md#updating-the-installed-app). Only the hosted [Kiln Cloud pilot](#free-and-kiln-cloud) needs an invitation. See [what changed in 0.28.1](docs/releases/0.28.1.md).
 
 | Platform | File | Status |
 | --- | --- | --- |
-| Windows (x64) | [`Kiln-Setup-0.28.0.exe`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-Setup-0.28.0.exe) | Supported |
-| macOS, Apple silicon | [`Kiln-0.28.0-arm64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-arm64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-arm64.zip)) | New, untested |
-| macOS, Intel | [`Kiln-0.28.0-x64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-x64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-x64.zip)) | New, untested |
-| Linux (x64) | [`Kiln-0.28.0-x86_64.AppImage`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-x86_64.AppImage), [`kiln_0.28.0_amd64.deb`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/kiln_0.28.0_amd64.deb) or [`Kiln-0.28.0-x64.tar.gz`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/Kiln-0.28.0-x64.tar.gz) | New, tried on one Arch desktop |
+| Windows (x64) | [`Kiln-Setup-0.28.1.exe`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-Setup-0.28.1.exe) | Supported |
+| macOS, Apple silicon | [`Kiln-0.28.1-arm64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-arm64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-arm64.zip)) | New, untested |
+| macOS, Intel | [`Kiln-0.28.1-x64.dmg`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-x64.dmg) (or [`.zip`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-x64.zip)) | New, untested |
+| Linux (x64) | [`Kiln-0.28.1-x86_64.AppImage`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-x86_64.AppImage), [`kiln_0.28.1_amd64.deb`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/kiln_0.28.1_amd64.deb) or [`Kiln-0.28.1-x64.tar.gz`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/Kiln-0.28.1-x64.tar.gz) | New, tried on one Arch desktop |
 
-Before opening a manual download, compare its SHA-256 checksum with [`SHA256SUMS.txt`](https://github.com/waLLxAck/kiln/releases/download/v0.28.0/SHA256SUMS.txt). If it differs, don’t run the file.
+Before opening a manual download, compare its SHA-256 checksum with [`SHA256SUMS.txt`](https://github.com/waLLxAck/kiln/releases/download/v0.28.1/SHA256SUMS.txt). If it differs, don’t run the file.
 
 The macOS builds have only been started on CI runners; the Linux build has been tried on one Arch Linux desktop. Please [report what breaks](https://github.com/waLLxAck/kiln/issues), or [build from source](#build-from-source).
 
 - **Windows.** The installer is unsigned. SmartScreen may warn you about an unknown publisher.
 - **macOS.** Drag Kiln to Applications. The app is ad-hoc signed and isn’t notarized by Apple. Gatekeeper may block it.
-- **Linux.** Run `chmod +x Kiln-0.28.0-x86_64.AppImage` and open the AppImage. It needs FUSE 2. Alternatively, unpack the tar.gz and run `kiln-workbench`, or install the Debian package with `sudo apt install ./kiln_0.28.0_amd64.deb`.
+- **Linux.** Run `chmod +x Kiln-0.28.1-x86_64.AppImage` and open the AppImage. It needs FUSE 2. Alternatively, unpack the tar.gz and run `kiln-workbench`, or install the Debian package with `sudo apt install ./kiln_0.28.1_amd64.deb`.
 
 On first launch, choose **Start with a local library** to work without GitHub. There’s no automatic backup, so export a copy to keep elsewhere. You can connect GitHub later. To use a GitHub library, install Git and sign in with the [GitHub CLI](https://cli.github.com/) (`gh`). Agent runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH. [Full install notes](docs/GUIDE.md#installing).
 

@@ -143,6 +143,8 @@ export class Backend {
       const limit = this.ready ? this.deadline(entry.method) : null;
       if (limit === null || at - Math.max(entry.since, this.readyAt) <= limit) continue;
       this.pending.delete(id); this.abandoned.add(id);
+      // One the worker has not begun is dropped there: nobody waits for it, and a busy worker should not then spend time on it.
+      if (entry.startedAt === undefined && entry.posted) this.worker.postMessage({ abandon: id });
       this.log('backend.timeout', { id, method: entry.method, elapsedMs: at - entry.since, started: entry.startedAt !== undefined, pending: this.pending.size });
       entry.reject(new WorkbenchError('TIMEOUT', 'Kiln took too long to answer'));
     }

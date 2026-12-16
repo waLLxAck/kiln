@@ -7,7 +7,7 @@ import { primarySkillLabel } from '../../../packages/providers/skill-locations';
 import { SkillLocationSettings } from './Skills';
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useState, useRef, type MouseEvent } from 'react';
 import { Activity, ArrowRight, ChevronRight, Copy, Download, ExternalLink, Folder, FolderGit2, FolderInput, FolderOpen, FolderPlus, FolderX, Github, Layers3, Link2, MessageSquare, Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Settings, Star, Terminal, Trash2, Upload, X } from 'lucide-react';
-import { coalesce, detailReducer, errorText, focusReloads, idleDetail, itemStamp, jobsSignature, pendingPublish, publishSignature, STEP_READ_MS, type DetailState } from './load-state';
+import { coalesce, detailReducer, errorText, focusReloads, idleDetail, isTimeout, itemStamp, jobsSignature, pendingPublish, publishSignature, STEP_READ_MS, type DetailState } from './load-state';
 import { ErrorBoundary, LoadError, Waiting } from './Loading';
 import { Setup, type PreviousLibrary } from './Setup';
 import { ChatPopover } from './Chat';
@@ -240,7 +240,8 @@ export default function App() {
   }, [snapshot?.root]);
   useEffect(() => { if (section === 'settings' && models === null) void api<CodexModel[]>('agent.models').then(setModels).catch(() => setModels([])); }, [section, models]);
   // Coming back to the window re-reads the library, unless it was read moments ago (alt-tabbing, quick search).
-  useEffect(() => { const onFocus = () => { if (focusReloads(Date.now(), lastLoad.current, document.visibilityState === 'hidden')) void refresh().catch(e => setError(String(e))); }; window.addEventListener('focus', onFocus); return () => window.removeEventListener('focus', onFocus); }, [refresh]);
+  // A reload you didn't ask for that times out (Kiln still busy starting, say) is not an error to show: the next focus tries again.
+  useEffect(() => { const onFocus = () => { if (focusReloads(Date.now(), lastLoad.current, document.visibilityState === 'hidden')) void refresh().catch(e => { if (isTimeout(e)) lastLoad.current = 0; else setError(String(e)); }); }; window.addEventListener('focus', onFocus); return () => window.removeEventListener('focus', onFocus); }, [refresh]);
   useEffect(() => { if (!message) return; const timer = setTimeout(() => setMessage(''), 6000); return () => clearTimeout(timer); }, [message]);
   // A sidebar collection being named in place: a new "New Folder", or one chosen with Rename or F2.
   const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
