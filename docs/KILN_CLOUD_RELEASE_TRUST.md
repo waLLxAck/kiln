@@ -8,6 +8,7 @@ It creates workflow artifacts and never publishes a release.
 [Guided sync](KILN_CLOUD_SYNC.md#publication-and-delivery) can save assignments for an offline machine.
 The [desktop policy](../apps/desktop/guided-policy.ts) still requires confirmation on the destination for
 installs, updates and removals in the hosted pilot and on unsigned builds, regardless of automation preferences.
+Approving and sharing a version on a machine is that confirmation for installing exactly that version there.
 
 The main process supplies [`remoteWriteTrust`](../apps/desktop/release-trust.ts) to the remote request controller.
 Only a successful result permits the controller to consider opening the worker's write gate. The release check grants no

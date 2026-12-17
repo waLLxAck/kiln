@@ -715,7 +715,7 @@ When approving a new skill online, review the suggested **Core** scope, pick **S
 
 - **New Core skills** publish immediately when eligible. In **Machines**, open **Review batch** and choose **Sync all machines** once for the group. Until then, Laptop can select a pending skill during setup. **Assign** saves that choice and the guided install waits for the batch.
 - **Selected machines** assignments and updates to skills already following a shared version need no new batch. Offline machines check assignments when they reconnect. Sending a batch alone cannot confirm an install.
-- **On unsigned builds and in the hosted pilot**, confirm each install, update or removal locally, even with automation enabled. On Laptop, open **Machines → Review changes** or **Manage sync**, check the actions you want under **Waiting for your review**, then **Continue → Review changes → Confirm and sync**. Check **Last results** there.
+- **On unsigned builds and in the hosted pilot**, confirm each install, update or removal locally, even with automation enabled. On Laptop, open **Machines → Review changes** or **Manage sync**, check the actions you want under **Waiting for your review**, then **Continue → Review changes → Confirm and sync**. Check **Last results** there. Approving and sharing a version on a machine already confirms installing that exact version there, so it doesn't wait for this review.
 
 Automatic changes require a trusted signed build and local permission. Kiln only updates unchanged copies it manages. Edited or deleted copies wait for review.
 
