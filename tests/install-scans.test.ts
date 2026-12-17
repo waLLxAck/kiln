@@ -171,3 +171,47 @@ test('the snapshot stamp for installations changes with installs, removals and f
     assert.notEqual(stamp(), removed, 'a new revision');
   } finally { f.close(); }
 });
+
+test('inventory hashes a copy once per scan and still observes deep edits on the next scan', () => {
+  const f = fixture();
+  try {
+    const item = f.create('inventory');
+    f.install(item.id, f.targets.claude.id);
+    const folder = path.join(f.home, '.claude', 'skills', item.title, 'refs');
+    fs.mkdirSync(folder);
+    const file = path.join(folder, 'note.txt');
+    fs.writeFileSync(file, 'first');
+    const inventory = () => f.router.deployments.cloudInventory().copies[0];
+    const first = counting(inventory);
+    assert.equal(first.calls.filter(c => c.name === 'statSync' && c.file === file).length, 1);
+    assert.equal(first.result.state, 'changed');
+    fs.writeFileSync(file, 'replacement');
+    assert.notEqual(inventory().digest, first.result.digest);
+    fs.rmSync(folder, { recursive: true });
+    assert.equal(inventory().state, 'installed');
+  } finally { f.close(); }
+});
+
+test('catalog reuses rendered facts and rejects a damaged revision even with its mtime restored', t => {
+  const f = fixture();
+  try {
+    const item = f.wb.create({ title: 'Draft', kind: 'skill', content: skill('draft') });
+    const file = path.join(f.wb.itemDir(item.id), 'revisions', item.revision + '.json');
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, past, past);
+    const read = () => f.router.cloudLocal.catalog().skills[0];
+    const expected = read();
+    assert.ok(expected.rendered);
+    const load = t.mock.method(f.wb, 'getRevision');
+    assert.deepEqual(read(), expected);
+    assert.equal(load.mock.callCount(), 0);
+    const original = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, original.replace('carefully', 'CAREFULLY'));
+    fs.utimesSync(file, past, past);
+    assert.equal(read().rendered, null);
+    fs.writeFileSync(file, original);
+    assert.deepEqual(read(), expected);
+    fs.rmSync(file);
+    assert.equal(read().rendered, null);
+  } finally { f.close(); }
+});

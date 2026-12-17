@@ -141,6 +141,7 @@ function sameAuthoring(a: Authoring, b: Authoring) {
     && names.length === Object.keys(b.files).length && names.every(name => Object.hasOwn(b.files, name) && b.files[name] === a.files[name])
     && (a.kind !== 'agent' || (a.agent?.provider === b.agent?.provider && a.agent?.filename === b.agent?.filename));
 }
+const revisionKey = (stat: fs.Stats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 /** A revision handed out from the cache: its own top-level object and tags, sharing the frozen, already checked bundle. */
 const copyRevision = (value: Revision): Revision => ({ ...value, tags: [...value.tags], ...(value.agent ? { agent: { ...value.agent } } : {}) });
 /** Summary a revision carries until a generated description replaces it. */
@@ -331,10 +332,20 @@ export class Workbench {
   }
   getRevision(id: string, revision?: string): Revision {
     const item = this.getItem(id); const hash = hashSchema.parse(revision ?? item.revision);
+    const { file, stat } = this.revisionFile(id, hash);
+    return this.readRevision(file, stat, { id, hash });
+  }
+  private revisionFile(id: string, hash: string) {
     let file = path.join(this.itemDir(id), 'revisions', `${hash}.json`), stat = this.guard(file);
     if (!stat) { file = path.join(this.local, 'private-revisions', id, `${hash}.json`); noLinks(file); try { stat = fs.statSync(file); } catch { /* Reported below. */ } }
     invariant(stat, 'REVISION_NOT_FOUND', 'This revision is not available.');
-    return this.readRevision(file, stat, { id, hash });
+    return { file, stat };
+  }
+  /** Revision facts follow the same file, link checks and change times as getRevision, including private history. */
+  revisionStamp(id: string, hash: string) {
+    const { file, stat } = this.revisionFile(id, hashSchema.parse(hash));
+    invariant(stat.isFile(), 'REVISION_NOT_FOUND', 'This revision is not available.');
+    return `${file.startsWith(this.canonical + path.sep) ? 'library' : 'private'}:${revisionKey(stat)}`;
   }
   /**
    * A revision file, parsed once per size and times while it stays in the recent-revisions cache. With `expect`, its identity is
@@ -342,7 +353,7 @@ export class Workbench {
    * an item page and every installed-copy check would otherwise repeat on each call.
    */
   private readRevision(file: string, stat: fs.Stats, expect?: { id: string; hash: string }): Revision {
-    const key = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const key = revisionKey(stat);
     let entry = this.parsedRevisions.get(file);
     if (entry?.key === key) { this.parsedRevisions.delete(file); this.parsedRevisions.set(file, entry); }
     else {

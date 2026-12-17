@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { hashSchema, type Item, type ProviderId, type Revision } from '../protocol/schema';
+import type { Item, ProviderId, Revision } from '../protocol/schema';
 import { atomicWrite, digest } from '../storage/files';
 import { skillName, validateContent } from './content';
 import type { Workbench } from './workbench';
@@ -46,7 +46,7 @@ const MAX_ENTRIES = 20_000;
 
 /**
  * Revision facts per item revision, kept in the machine-private folder (`<local>/cache/revision-facts.json`) so a cold start
- * reads no revision bodies either. An entry is trusted while its revision file has the size and modification time it had when
+ * reads no revision bodies either. An entry is trusted while its revision file has the identity, size and change times it had when
  * the entry was made; anything else (a restored or damaged file) is read again through `getRevision`, which checks the hash.
  */
 export class RevisionFactsCache {
@@ -63,20 +63,13 @@ export class RevisionFactsCache {
       if (stored?.schemaVersion === 1 && stored.entries && typeof stored.entries === 'object') this.entries = new Map(Object.entries(stored.entries));
     } catch { /* No cache yet, or a damaged one: start over. */ }
   }
-  /** Size and modification time of the revision's file, where `getRevision` would read it; null when there is none. */
-  private stamp(itemId: string, hash: string) {
-    if (!hashSchema.safeParse(hash).success) return null;
-    const stat = fs.statSync(path.join(this.wb.itemDir(itemId), 'revisions', `${hash}.json`), { throwIfNoEntry: false })
-      ?? fs.statSync(path.join(this.wb.local, 'private-revisions', itemId, `${hash}.json`), { throwIfNoEntry: false });
-    return stat?.isFile() ? `${stat.size}:${stat.mtimeMs}` : null;
-  }
   /** Facts of `hash` (the item's current revision by default). Throws as `getRevision` does when the revision cannot be read. */
   get(item: Pick<Item, 'id' | 'revision'>, hash = item.revision): RevisionFacts {
     this.load();
-    const key = `${item.id}:${hash}`, stamp = this.stamp(item.id, hash), hit = this.entries.get(key);
-    if (hit && stamp && hit.stamp === stamp) return hit.facts;
+    const key = `${item.id}:${hash}`, stamp = this.wb.revisionStamp(item.id, hash), hit = this.entries.get(key);
+    if (hit?.stamp === stamp) return hit.facts;
     const facts = revisionFacts(this.wb.getRevision(item.id, hash));
-    if (stamp) { this.entries.set(key, { stamp, facts }); this.dirty = true; }
+    this.entries.set(key, { stamp, facts }); this.dirty = true;
     return facts;
   }
   /** Writes new entries, if any. Called once at the end of each scan rather than after every revision. */

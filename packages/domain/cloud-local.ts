@@ -205,13 +205,15 @@ export class CloudLocal {
    * root and location that Sync here binds a choice to, so a target that now points elsewhere is chosen again, never reused.
    */
   catalog() {
-    const identity = libraryIdentity(this.wb.root), approvals = this.wb.approvals().filter(a => a.trust === 'local'), holds = this.holdView(), facts = factsCache(this.wb);
+    const started = Date.now(), identity = libraryIdentity(this.wb.root), holds = this.holdView(), facts = factsCache(this.wb);
     const targets = this.wb.targets().filter(t => t.scope === 'personal').map(t => ({
       targetId: t.id, location: skillLocation(t), name: t.name, profile: t.profile, place: homeRelative(path.join(path.resolve(t.root), targetSkillsFolder(t))), mapping: placeMapping(t),
     }));
     const personal = new Map(targets.map(t => [t.targetId, t.location]));
     // Copies first: reading them can record one (see above), and the receipts below must include that record.
-    const copies = this.deployments.installations().filter(c => c.scope === 'personal' && personal.has(c.targetId));
+    const scan = this.deployments.cloudCopies(), scanned = Date.now();
+    const copies = scan.copies.filter(c => c.scope === 'personal' && personal.has(c.targetId));
+    const approvals = scan.approvals.filter(a => a.trust === 'local');
     const receipts = this.deployments.receipts(), byId = new Map(receipts.map(r => [r.id, r]));
     const latest = new Map<string, Receipt>();
     for (const receipt of receipts) latest.set(receipt.destination, receipt);
@@ -224,17 +226,19 @@ export class CloudLocal {
       const to = copy.linked ? real(copy.destination) : null;
       return (to && copies.find(c => c !== copy && c.itemId === copy.itemId && !c.linked && real(c.destination) === to)?.targetId) || null;
     };
-    const rendered = (item: Item, hash: string) => { try { const r = this.wb.getRevision(item.id, hash); return renderedDigest(r.content, r.files); } catch { return null; } };
-    const skills = this.wb.listItems(true).filter(i => i.kind === 'skill').map(item => {
-      let name = ''; try { name = facts.get(item).name; } catch { /* Shown by title. */ }
+    const skills = scan.skills.map(item => {
+      const current = scan.current.get(item.id), name = current?.name ?? '';
       const mine = approvals.filter(a => a.itemId === item.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const approved = mine[0] ?? null;
-      let approvedTitle: string | null = null;
-      if (approved) { try { approvedTitle = this.wb.getRevision(item.id, approved.revision).title; } catch { approvedTitle = null; } }
+      let approvedTitle = item.title, approvedRendered: string | null = null;
+      if (approved) try {
+        approvedTitle = this.wb.getRevision(item.id, approved.revision).title;
+        approvedRendered = approved.revision === item.revision ? current?.rendered ?? null : facts.get(item, approved.revision).rendered;
+      } catch { /* Missing or damaged revisions have no rendered digest. */ }
       return {
         itemId: item.id, title: item.title, name, revision: item.revision, status: item.status, deleted: Boolean(item.deletedAt),
-        rendered: rendered(item, item.revision),
-        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle ?? item.title, rendered: rendered(item, approved.revision), received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
+        rendered: current?.rendered ?? null,
+        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
         received: holds.receivedRevisions(item.id, approved?.revision ?? null),
         copies: copies.filter(c => c.itemId === item.id).map(c => ({
           targetId: c.targetId, location: personal.get(c.targetId)!, folder: path.basename(c.destination), state: c.state === 'installed' && c.outdated ? 'outdated' as const : c.state,
@@ -248,6 +252,7 @@ export class CloudLocal {
       };
     });
     facts.save();
+    this.wb.diagnostics?.('catalog.scanned', { copiesMs: scanned - started, skillsMs: Date.now() - scanned, skills: skills.length, copies: copies.length });
     // Hold records Kiln can't read (they hold, and are kept as they are): shown so the person knows, never silently reset.
     return { library: identity.library, origin: identity.origin, github: this.wb.repositoryState().ready, targets, skills, holdProblems: holds.problems() };
   }
