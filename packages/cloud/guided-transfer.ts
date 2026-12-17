@@ -214,7 +214,7 @@ export class GuidedTransfer implements GuideTransfers {
 
   writes(ticket: TransferTicket) { return this.plans.get(ticket)?.writes.map(copy => copy.targetId) ?? []; }
 
-  async apply(ticket: TransferTicket, guard: () => void, { batch = false, written }: { batch?: boolean; written?: (targetId: string) => void } = {}): Promise<GuideOutcome> {
+  async apply(ticket: TransferTicket, guard: () => void, { batch = false, reached, written }: { batch?: boolean; reached?: (targetId: string) => void; written?: (targetId: string) => void } = {}): Promise<GuideOutcome> {
     const plan = this.plans.get(ticket);
     this.plans.delete(ticket);
     const { itemId, title } = ticket.step;
@@ -257,6 +257,7 @@ export class GuidedTransfer implements GuideTransfers {
         if (action === 'remove') {
           if (completed) await current();
           authorize();
+          reached?.(copy.targetId);
           const removed = await this.deps.rpc('cloudLocal.guidedRemove', { ...target, guided, installed: copy.installed, confirm: true }) as ReturnType<CloudLocal['guidedRemove']>;
           check(removed.removed);
         } else {
@@ -269,6 +270,7 @@ export class GuidedTransfer implements GuideTransfers {
           // A publication installs this machine's own approval, which applyInstall checks under the lock.
           if (action === 'receive') await current();
           authorize();
+          reached?.(copy.targetId);
           const applied = await this.deps.rpc('cloudLocal.applyInstall', {
             ...target, planId: install.planId, expectState: copy.expectedState, guided, confirm: true,
           }) as ReturnType<CloudLocal['applyInstall']>;
