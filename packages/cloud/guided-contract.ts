@@ -80,7 +80,8 @@ export interface GuideTransfers {
   /** The targets a previewed transfer will write, from the destinations it saw (apply checks they are unchanged first). */
   writes(ticket: TransferTicket): string[];
   /** A `batch` transfer leaves the per-skill rereads to its caller, which reads the library and its heads once afterwards.
-   * `written` hears of each folder as it is written, so a transfer that stops partway still tells which ones changed. */
-  apply(ticket: TransferTicket, guard: () => void, options?: { batch?: boolean; written?: (targetId: string) => void }): Promise<GuideOutcome>;
+   * `written` hears of each folder as it is written, so a transfer that stops partway still tells which ones changed. `reached`
+   * hears of each just before its write is sent: if that call fails, the folder may have changed anyway. */
+  apply(ticket: TransferTicket, guard: () => void, options?: { batch?: boolean; reached?: (targetId: string) => void; written?: (targetId: string) => void }): Promise<GuideOutcome>;
 }
 export type { DistributionMap, DistributionRule };

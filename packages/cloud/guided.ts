@@ -664,14 +664,16 @@ export class GuidedSync {
     delete local.privateIds[itemId];
     local.managed[itemId] = { revision, targetIds: [...targetIds], active };
   }
-  private async perform(live: Live, item: PlanItem) {
+  private async perform(live: Live, item: PlanItem, reached: string[] = []) {
     const guard = () => this.guard(live, true);
     if (item.step.problem) return result(item.step, false);
     if (!item.ticket) return result(item.step, true);
     const { itemId, revision } = item.step;
     try {
       guard();
-      return await this.transfers.apply(item.ticket, guard, { batch: true, written: id => this.usedUp(live, itemId, revision ?? '', [id]) });
+      return await this.transfers.apply(item.ticket, guard, {
+        batch: true, reached: id => reached.push(id), written: id => this.usedUp(live, itemId, revision ?? '', [id]),
+      });
     } catch (error) {
       guard();
       return result(item.step, false, publicError(error).message);
@@ -716,10 +718,11 @@ export class GuidedSync {
           return;
         }
       }
-      outcomes[index] = await this.perform(live, item);
+      const reached: string[] = [];
+      outcomes[index] = await this.perform(live, item, reached);
       // A transfer confirmed in a review uses up an approval here, even if a later item stops the batch.
       if (item.ticket && outcomes[index].ok) live.approvedHere.delete(item.choice.itemId);
-      else if (item.ticket && live.approvedHere.has(item.choice.itemId)) await this.inPlace(live, item.choice.itemId, step.revision ?? '');
+      else if (item.ticket && live.approvedHere.has(item.choice.itemId)) await this.inPlace(live, item.choice.itemId, step.revision ?? '', reached);
       this.guard(live, true);
       if (item.ticket && !step.problem) this.progress(live, ++done, transfers);
     };
@@ -897,10 +900,12 @@ export class GuidedSync {
     else live.approvedHere.delete(itemId);
   }
   /** After a failed transfer: a folder can hold the new version though its call failed (a later step of that call did). Read
-   * the library again, so folders it is in now no longer count as approved for another write. */
-  private async inPlace(live: Live, itemId: string, revision: string) {
-    await this.deps.sync.refreshLocal().catch(() => {});
+   * the library again, so folders it is in now no longer count as approved for another write. If it can't be read, every folder
+   * the transfer sent a write to (`reached`) stops counting; those it never reached keep the approval. */
+  private async inPlace(live: Live, itemId: string, revision: string, reached: readonly string[]) {
+    const read = await this.deps.sync.refreshLocal().then(() => true, () => false);
     this.guard(live);
+    if (!read) return this.usedUp(live, itemId, revision, [...reached]);
     const row = this.deps.sync.view().rows.find(r => r.itemId === itemId);
     if (row && row.cloud.current?.revision === revision)
       this.usedUp(live, itemId, revision, row.copies.filter(c => c.current || c.matchesCurrent).map(c => c.targetId));
@@ -949,7 +954,7 @@ export class GuidedSync {
     for (const { step, request, key, row } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
       const changes = live.changed, places = live.places, uploads = this.deps.uploadsSince?.() ?? null;
-      const approvedHere = this.approvedTransfer(live, request, row);
+      const approvedHere = this.approvedTransfer(live, request, row), reached: string[] = [];
       const allowed = () => this.deps.writeTrust() || (approvedHere && Boolean(this.deps.approvalTrust?.()));
       // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too, and so
       // do a folder choice made since the view was read and uploads paused and resumed meanwhile (the transfer's scope check).
@@ -977,11 +982,13 @@ export class GuidedSync {
             guard();
             if (request.targetIds.some(id => catalog.targets.find(t => t.targetId === id)?.mapping !== live.local.mappings[id])) throw stale();
           }
-          outcome = await this.transfers.apply(ticket, guard, { batch: true, written: id => this.usedUp(live, itemId, request.revision, [id]) });
+          outcome = await this.transfers.apply(ticket, guard, {
+            batch: true, reached: id => reached.push(id), written: id => this.usedUp(live, itemId, request.revision, [id]),
+          });
         }
       } catch (error) {
         this.guard(live);
-        if (approvedHere) await this.inPlace(live, itemId, request.revision);
+        if (approvedHere) await this.inPlace(live, itemId, request.revision, reached);
         // Run again on what changed. Lost permission isn't this transfer failing: it waits for review, without a stored failure,
         // until the permission returns (which wakes the guide).
         if (moved() || live.distribution.version !== version || !allowed()) {
@@ -999,7 +1006,7 @@ export class GuidedSync {
         this.save(live, local);
         live.failed.delete(itemId);
       } else {
-        if (approvedHere) await this.inPlace(live, itemId, request.revision);
+        if (approvedHere) await this.inPlace(live, itemId, request.revision, reached);
         live.failed.set(itemId, { key, problem: outcome.detail, review: outcome.review });
         review.push({ ...step, problem: outcome.detail, ...(outcome.review ? { review: outcome.review } : {}) });
       }
