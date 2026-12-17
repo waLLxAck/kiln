@@ -223,7 +223,8 @@ test('real worker: a scan answers nothing ahead of changes queued before it, so 
   try {
     assert.equal((await backend.call('settings')).shortcut, 'Alt+1');
     const scan = backend.call('rpc', 'cloudLocal.catalog', {});
-    const queued = [backend.call('rpc', 'items.create', { title: 'Queued', kind: 'prompt', content: 'Text', files: {} }), backend.call('attach', second.root)];
+    // A change that finishes without waiting on I/O, so the switch is queued by the time a message left in the port is read.
+    const queued = [backend.call('saveSettings', { theme: 'dark' }), backend.call('attach', second.root)];
     await until(() => events.some(e => e.event === 'backend.started' && e.fields?.method === 'cloudLocal.catalog'));
     const settings = await backend.call('settings');
     await Promise.all([scan, ...queued]);
