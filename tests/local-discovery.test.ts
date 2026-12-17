@@ -84,7 +84,7 @@ test('previous manual imports are recognised through private provenance even aft
   } finally { discovery.close(); f.close(); }
 });
 
-test('installed copies edited before the first discovery scan remain attached to their existing item', () => {
+test('installed copies edited before the first discovery scan remain attached to their existing item', t => {
   const f = fixture(), discovery = new LocalDiscovery(f.wb, () => {}, { watch: false });
   try {
     const target = f.wb.enroll({ name: 'Agents', provider: 'codex', root: f.home, scope: 'personal' });
@@ -92,10 +92,15 @@ test('installed copies edited before the first discovery scan remain attached to
     const deployment = new DeploymentService(f.wb);
     const result = deployment.installSkill({ itemId: item.id, targetId: target.id, confirm: true });
     fs.appendFileSync(path.join(result.destination, 'SKILL.md'), '\nEdited outside Kiln before discovery.');
+    const origins = t.mock.method(f.wb, 'origins');
     assert.deepEqual(discovery.scan(true).imported, []);
+    assert.equal(origins.mock.callCount(), 0);
     assert.equal(f.wb.listItems().length, 1);
     assert.equal(f.wb.getRevision(item.id).content, skill('review'));
     assert.equal(deployment.installations(item.id)[0].state, 'drifted');
+    writeSkill(path.join(f.home, '.agents/skills/extra'), 'extra');
+    assert.equal(discovery.scan(true).imported.length, 1);
+    assert.equal(origins.mock.callCount(), 1);
   } finally { discovery.close(); f.close(); }
 });
 
