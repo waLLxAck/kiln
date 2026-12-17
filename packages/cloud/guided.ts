@@ -44,6 +44,10 @@ type Live = Binding & {
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
    * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
   refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
+  /** Item to the exact revision the person approved and shared from this machine this session. Installing that revision
+   * here needs no second review on an unsigned build. Kept until a transfer of it finishes, so a retry after an
+   * interruption (such as the publication's own change notice) still installs it. */
+  approvedHere: Map<string, string>;
   running?: Promise<unknown>; wake?: Wake; client: DistributionClient;
   /** Transfers finished in the batch being applied now, for the setup dialog's progress line. */
   progress?: { done: number; total: number };
@@ -107,7 +111,7 @@ export class GuidedSync {
     if (!this.live) {
       this.live = {
         ...binding, libraryId: null, initialized: false, creating: false, local: initialGuide(), mappings: {},
-        distribution: emptySnapshot(), approvals: new Map(), changed: 0, assignments: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(),
+        distribution: emptySnapshot(), approvals: new Map(), changed: 0, assignments: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(), approvedHere: new Map(),
         client: new DistributionClient(this.deps),
       };
       this.periodic = setInterval(() => this.schedule('periodic'), interval);
@@ -806,6 +810,7 @@ export class GuidedSync {
       return;
     }
     if (action === 'publish' && (!old || old.scope === 'removed')) throw stale();
+    live.approvedHere.delete(itemId);
     const choice: GuideChoice = action === 'publish'
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
@@ -825,6 +830,7 @@ export class GuidedSync {
     live.outcomes = [outcome];
     if (!outcome.ok || !item.rule) return;
     await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
+    live.approvedHere.set(itemId, revision);
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
     this.save(live, local);
@@ -842,7 +848,11 @@ export class GuidedSync {
     for (const row of view.rows) {
       const { itemId } = row, rule = rules[itemId];
       if (!rule) continue;
-      const task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
+      const here = live.approvedHere.get(itemId);
+      let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
+      if (task && !trusted && here && task.request.action === 'receive' && task.request.revision === here)
+        task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
+      if (!task || task.request.revision !== here) live.approvedHere.delete(itemId);
       if (!task) { live.failed.delete(itemId); continue; }
       const { step, request } = task;
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
@@ -863,10 +873,10 @@ export class GuidedSync {
     if (ready.length > maxAutomaticBatch) this.schedule();
     for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
-      const changes = live.changed;
+      const changes = live.changed, approvedHere = live.approvedHere.get(itemId) === request.revision;
       const guard = () => {
         this.guard(live, true);
-        if (!this.deps.writeTrust() || changes !== live.changed) throw stale();
+        if ((!approvedHere && !this.deps.writeTrust()) || changes !== live.changed) throw stale();
       };
       let outcome: GuideOutcome;
       try {
@@ -892,6 +902,7 @@ export class GuidedSync {
       }
       this.guard(live);
       outcomes.push(outcome);
+      live.approvedHere.delete(itemId);
       if (outcome.ok) {
         const local = structuredClone(live.local);
         this.remember(local, step, request.action !== 'remove');

@@ -308,7 +308,8 @@ test('Remove from Core on an unsigned publisher removes an unchanged earlier ins
   const { a, b } = await pair(t);
   a.controls.signed = b.controls.signed = false;
   const id = a.create('behind'), first = a.wb.getRevision(id);
-  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  // With automatic updates off, publishing an approval doesn't update the copy here either.
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true, { updates: false });
   await a.call('dispatch', { version: setup.version, confirm: true });
   await b.join();
   await b.choose([{ itemId: id, action: 'receive' }], true);
@@ -606,6 +607,31 @@ test('a failed bulk assignment reports the published revision and can retry with
   const saved = await a.apply(retry);
   assert.deepEqual(saved.pending.sort(), [fresh, existing].sort());
   assert.equal(cloud.calls.filter(c => c.name === 'releases:publish').length, 2);
+});
+
+test('on an unsigned build, an approval installs that exact version here without a second review. A peer’s version still waits', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('approved-here');
+  const installed = (text: string) => until(cloud, () => fs.existsSync(a.copy('approved-here')) && fs.readFileSync(a.copy('approved-here'), 'utf8').includes(text), text);
+  const added = await a.approved(id, 'core');
+  assert.deepEqual(added.needsReview.filter(s => s.itemId === id), []);
+  await installed('Read the entire file.');
+  a.change(id, 'Second edition.');
+  const published = await a.approved(id, 'publish');
+  assert.deepEqual(published.needsReview.filter(s => s.itemId === id), []);
+  await installed('Second edition.');
+  assert.equal((await a.refresh()).needsReview.length, 0);
+  await b.join();
+  await b.choose([], true);
+  await a.call('dispatch', { version: (await a.refresh()).version, confirm: true });
+  await until(cloud, async () => { await b.refresh(); return Boolean(b.row(id).local); }, 'the peer’s install');
+  b.change(id, 'From the peer.');
+  await b.approved(id, 'publish');
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(fs.readFileSync(a.copy('approved-here'), 'utf8'), /From the peer/);
 });
 
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {

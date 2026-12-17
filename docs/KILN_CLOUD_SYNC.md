@@ -101,7 +101,8 @@ Assignments survive an offline destination. Each connected desktop checks for ch
 permissions. On an unsigned build or the hosted pilot, confirm
 installs, updates and removals locally, even with automation enabled. On the destination open **Machines →
 Review changes** or **Manage sync**, check the wanted actions under **Waiting for your review** and continue
-through **Confirm and sync**. Check **Last results** there.
+through **Confirm and sync**. Check **Last results** there. Approving and sharing a version on a
+machine confirms installing that exact version there; only other machines' versions wait for this review.
 
 **Manage machines… → Saved assignments on other machines** shows saved choices and the latest usable
 [reports](KILN_CLOUD_INVENTORY.md#reports-and-comparison). **Pending · Waiting for Sync all machines**
