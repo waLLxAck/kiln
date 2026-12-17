@@ -702,6 +702,31 @@ test('on an unsigned build, a receive confirmed here uses up the approval, so a 
   assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'received-here', 'SKILL.md')));
 });
 
+test('on an unsigned build, an approval here covers only the folders synced when it was given, whatever installs it', async t => {
+  const { a, cloud } = await pair(t);
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([], true, { updates: false });
+  a.controls.signed = false;
+  const id = a.create('synced-here');
+  await a.approved(id, 'core');
+  await until(cloud, () => fs.existsSync(a.copy('synced-here')), 'the first install');
+  a.change(id, 'Second edition.');
+  const held = await a.approved(id, 'publish');
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /Automatic updates are off/);
+  // Sync here installs the update outside the guide, which still holds the approval.
+  const preview = await a.sync.call('cloudSync.syncPreview', { itemIds: [id] }) as { token: string | null };
+  assert.ok(preview.token);
+  const { results } = await a.sync.call('cloudSync.syncApply', { token: preview.token, confirm: true }) as { results: { state: string }[] };
+  assert.deepEqual(results.map(r => r.state), ['installed']);
+  assert.match(fs.readFileSync(a.copy('synced-here'), 'utf8'), /Second edition/);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  await a.choose([], true, { updates: true, targetIds: [where('agents'), where('claude')] });
+  const added = await a.refresh();
+  assert.match(added.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'synced-here', 'SKILL.md')));
+});
+
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
   const { a } = await pair(t);
   await a.choose([], true);

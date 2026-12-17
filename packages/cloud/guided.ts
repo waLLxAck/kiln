@@ -44,10 +44,11 @@ type Live = Binding & {
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
    * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
   refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
-  /** Item to the exact revision the person approved and shared from this machine this session. Installing that revision
-   * here needs no second review on an unsigned build. Kept until a transfer of it finishes, so a retry after an
-   * interruption (such as the publication's own change notice) still installs it. */
-  approvedHere: Map<string, string>;
+  /** Item to the exact revision the person approved and shared from this machine this session, with the folders (target to
+   * mapping) synced then. Installing that revision into those folders needs no second review on an unsigned build. Kept until
+   * a transfer of it succeeds, so a retry after an interruption (such as the publication's own change notice) still installs
+   * it. Should another path install it first, the approval still reaches no folder added since. */
+  approvedHere: Map<string, { revision: string; targets: Record<string, string> }>;
   running?: Promise<unknown>; wake?: Wake; client: DistributionClient;
   /** Transfers finished in the batch being applied now, for the setup dialog's progress line. */
   progress?: { done: number; total: number };
@@ -695,6 +696,8 @@ export class GuidedSync {
         }
       }
       outcomes[index] = await this.perform(live, item);
+      // A transfer confirmed in a review uses up an approval here, even if a later item stops the batch.
+      if (item.ticket && outcomes[index].ok) live.approvedHere.delete(item.choice.itemId);
       this.guard(live, true);
       if (item.ticket && !step.problem) this.progress(live, ++done, transfers);
     };
@@ -709,8 +712,6 @@ export class GuidedSync {
     for (const [index, { choice, step, rule, ticket }] of items.entries()) {
       const { itemId } = choice;
       if (!outcomes[index]?.ok) continue;
-      // A transfer confirmed in a review also uses up an approval here, so it can't later skip review for another folder.
-      if (ticket) live.approvedHere.delete(itemId);
       if (rule) rules[itemId] = rule;
       if (choice.action === 'skip') {
         if (plan.bulk === 'local' || (!rule && view.rows.some(row => row.itemId === itemId && row.local))) local.privateIds[itemId] = true;
@@ -833,13 +834,21 @@ export class GuidedSync {
     live.outcomes = [outcome];
     if (!outcome.ok || !item.rule) return;
     await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
-    live.approvedHere.set(itemId, revision);
+    const targets = Object.fromEntries(live.local.settings.targetIds.flatMap(id => live.local.mappings[id] ? [[id, live.local.mappings[id]]] : []));
+    live.approvedHere.set(itemId, { revision, targets });
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
     this.save(live, local);
     await this.deps.sync.refresh();
     this.guard(live);
     await this.reconcile(live, this.deps.sync.view());
+  }
+
+  /** Whether this machine's approval covers a transfer: a receive of that exact revision into folders synced when it was given. */
+  private approvedTransfer(live: Live, request: TransferRequest) {
+    const here = live.approvedHere.get(request.itemId);
+    return Boolean(here && request.action === 'receive' && request.revision === here.revision
+      && request.targetIds.every(id => here.targets[id] !== undefined && here.targets[id] === live.local.mappings[id]));
   }
 
   private async reconcile(live: Live, view: SyncView) {
@@ -852,11 +861,10 @@ export class GuidedSync {
       const { itemId } = row, rule = rules[itemId];
       if (!rule) continue;
       // A stale view (a failed read) can show an older Cloud version. Only a new approval here retires this one.
-      if (live.approvedHere.has(itemId) && row.local?.approved !== live.approvedHere.get(itemId)) live.approvedHere.delete(itemId);
       const here = live.approvedHere.get(itemId);
+      if (here && row.local?.approved !== here.revision) live.approvedHere.delete(itemId);
       let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
-      if (task && !trusted && here && task.request.action === 'receive' && task.request.revision === here)
-        task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
+      if (task && !trusted && this.approvedTransfer(live, task.request)) task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
       if (!task) { live.failed.delete(itemId); continue; }
       const { step, request } = task;
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
@@ -877,7 +885,7 @@ export class GuidedSync {
     if (ready.length > maxAutomaticBatch) this.schedule();
     for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
-      const changes = live.changed, approvedHere = request.action === 'receive' && live.approvedHere.get(itemId) === request.revision;
+      const changes = live.changed, approvedHere = this.approvedTransfer(live, request);
       const guard = () => {
         this.guard(live, true);
         if ((!approvedHere && !this.deps.writeTrust()) || changes !== live.changed) throw stale();
