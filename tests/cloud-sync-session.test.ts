@@ -141,31 +141,30 @@ test('the local-change fallback waits for a matching catalog read, retries failu
     },
   });
   t.after(() => sync.close());
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const block = () => {
+  const fallback = () => new Promise(resolve => setTimeout(resolve, 800));
+  const block = async () => {
     changed();
     let release!: () => void, reject!: (error: Error) => void;
     hold = new Promise<void>((resolve, fail) => { release = resolve; reject = fail; });
     const done = sync.refreshLocal();
     hold = undefined;
-    t.mock.timers.tick(750);
+    await fallback();
     return { done, release, reject };
   };
-  const first = block();
+  const first = await block();
   assert.equal(reads, 1);
   first.release(); await first.done;
-  const failed = block();
+  const failed = await block();
   assert.equal(reads, 2);
   failed.reject(new Error('read failed'));
   await assert.rejects(failed.done, /read failed/);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 3);
-  const last = block();
+  const last = await block();
   assert.equal(reads, 4);
   d.wb.create({ kind: 'skill', title: 'New', content: skill('later', 'After the read began.') });
   changed(); last.release(); await last.done;
-  t.mock.timers.tick(750);
-  await new Promise(resolve => setImmediate(resolve));
+  await fallback();
   assert.equal(reads, 5);
   assert.equal(sync.catalogSnapshot()?.skills.length, 2);
 });
@@ -179,18 +178,18 @@ test('a fresh guided read absorbs a pending wake but a change during the read sc
     writeTrust: () => false, report: () => {},
   });
   t.after(() => guide.close());
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(d.m.transport()!, 'watch', () => () => {});
   t.mock.method(d.sync, 'refresh', async () => {});
   const refresh = () => guide.call('cloudGuide.refresh', {});
   const calls = t.mock.method(guide, 'call');
   guide.cloudChanged();
   await refresh();
-  t.mock.timers.tick(200);
+  await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(calls.mock.callCount(), 1);
   const running = refresh();
   guide.localChanged();
   await running;
-  t.mock.timers.tick(200);
+  await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(calls.mock.callCount(), 3);
   await calls.mock.calls[2].result;
 });
