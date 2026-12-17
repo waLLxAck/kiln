@@ -738,6 +738,41 @@ test('on an unsigned build, an approval here covers the folders the skill itself
   assert.ok(!fs.existsSync(claude('agents-only')));
 });
 
+test('on an unsigned build, an approval here covers the skill’s folders where they were when it was given', async t => {
+  const { a } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  const claude = where('claude');
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true, { targetIds: [where('agents'), claude] });
+  // The Claude location points to another folder while the skill is approved there.
+  const record = path.join(a.wb.local, 'targets', claude + '.json'), original = fs.readFileSync(record, 'utf8');
+  // Target records are written once, so an edit in place is not read again: the record goes, then comes back changed.
+  let at = Date.now() / 1000;
+  const touch = () => { at += 10; fs.utimesSync(path.dirname(record), at, at); };
+  const point = async (text: string) => {
+    fs.rmSync(record); touch(); a.wb.targets();
+    fs.writeFileSync(record, text); touch();
+    await a.sync.refresh();
+  };
+  const moved = path.join(a.home, 'moved');
+  fs.mkdirSync(moved);
+  await point(JSON.stringify({ ...JSON.parse(original), root: moved }));
+  assert.equal(a.wb.targets().find(x => x.id === claude)?.root, moved);
+  a.controls.signed = false;
+  const id = a.create('moved-claude');
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: claude, wanted: true });
+  await a.approved(id, 'core');
+  // Back to the folder confirmed at setup, and chosen for the skill again: that folder was not the one approved.
+  await point(original);
+  assert.equal(a.wb.targets().find(x => x.id === claude)?.root, a.home);
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: claude, wanted: true });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'moved-claude', 'SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(moved, '.claude', 'skills', 'moved-claude', 'SKILL.md')));
+});
+
 test('on an unsigned build, sharing with selected machines that leave this one out confirms nothing here', async t => {
   const { a, b, cloud } = await pair(t);
   await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true);

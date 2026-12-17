@@ -44,8 +44,8 @@ type Live = Binding & {
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
    * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
   refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
-  /** Item to the exact revision the person approved and shared from this machine this session, with the folders (target to
-   * mapping) synced then. Installing that revision into those folders needs no second review on an unsigned build. Kept until
+  /** Item to the exact revision the person approved and shared from this machine this session, with the skill's folders (target
+   * to the mapping each had then). Installing that revision into those folders needs no second review on an unsigned build. Kept until
    * a transfer of it succeeds, so a retry after an interruption (such as the publication's own change notice) still installs
    * it. Should another path install it first, the approval still reaches no folder added since. */
   approvedHere: Map<string, { revision: string; targets: Record<string, string> }>;
@@ -837,7 +837,9 @@ export class GuidedSync {
     // Only a publication that installs here confirms it: this machine is assigned and syncs the skill, into its folders now.
     if (assigned(item.rule, live.device) && row.included) {
       const folders = chosenTargets(row, live.local.settings.targetIds);
-      live.approvedHere.set(itemId, { revision, targets: Object.fromEntries(folders.flatMap(id => live.local.mappings[id] ? [[id, live.local.mappings[id]]] : [])) });
+      // Where each folder is now (the latest catalog), not where setup last saw it.
+      const now = { ...live.mappings, ...Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])) };
+      live.approvedHere.set(itemId, { revision, targets: Object.fromEntries(folders.flatMap(id => now[id] ? [[id, now[id]]] : [])) });
     }
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
@@ -851,6 +853,7 @@ export class GuidedSync {
   private approvedTransfer(live: Live, request: TransferRequest) {
     const here = live.approvedHere.get(request.itemId);
     return Boolean(here && request.action === 'receive' && request.revision === here.revision
+      // Writes go only where the saved mapping still holds (checked against a fresh catalog just before writing).
       && request.targetIds.every(id => here.targets[id] !== undefined && here.targets[id] === live.local.mappings[id]));
   }
 

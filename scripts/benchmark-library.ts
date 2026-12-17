@@ -30,8 +30,10 @@ if (values.compare) {
 } else if (values.merge) {
   // Runs of one commit, taken in turn with another commit's runs, so drift on a shared machine reaches both alike.
   assert(positionals.length >= 2, 'Use --merge run1.json run2.json … --out merged.json');
+  // Probes that overlap record their names in the order they finish, so compare the sets.
   const runs = positionals.map(file => JSON.parse(fs.readFileSync(file, 'utf8')) as Results), names = Object.keys(runs[0].scenarios);
-  assert(runs.every(r => r.commit === runs[0].commit && Object.keys(r.scenarios).join() === names.join()), 'Merge runs of one commit with the same scenarios');
+  const same = (r: Results) => Object.keys(r.scenarios).sort().join() === [...names].sort().join();
+  assert(runs.every(r => r.commit === runs[0].commit && same(r)), 'Merge runs of one commit with the same scenarios');
   const scenarios = Object.fromEntries(names.map(name => [name, stats(runs[0].scenarios[name].warmup, runs.flatMap(r => r.scenarios[name].samples))]));
   write({ ...runs[0], iterations: runs.reduce((sum, r) => sum + r.iterations, 0), runs: runs.length, scenarios });
   console.log(values.out);
