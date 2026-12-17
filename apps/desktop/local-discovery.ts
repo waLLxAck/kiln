@@ -137,7 +137,8 @@ export class LocalDiscovery {
         installed.add(normal(receipt.destination));
         try { installed.add(normal(fs.realpathSync(receipt.destination))); } catch { /* An old installation may be gone. */ }
       }
-      const items = this.wb.listItems(true).filter(item => item.kind === 'skill' || item.kind === 'agent');
+      // After an install, receipts alone can account for every new path. Only imports need content and origin checks.
+      const items = ready.every(c => installed.has(normal(c.file))) ? [] : this.wb.listItems(true).filter(item => item.kind === 'skill' || item.kind === 'agent');
       const missing = items.filter(item => this.origins.get(item.id)?.revision !== item.revision);
       for (let offset = 0; offset < missing.length; offset += 5000) {
         const batch = missing.slice(offset, offset + 5000), origins = this.wb.origins({ ids: batch.map(item => item.id) });
