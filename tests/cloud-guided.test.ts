@@ -684,22 +684,75 @@ test('on an unsigned build, an approval here outlasts a failed destination check
   assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
 });
 
-test('on an unsigned build, a receive confirmed here uses up the approval, so a folder added later still waits for review', async t => {
+test('on an unsigned build, a receive confirmed here uses up the approval, so a folder it skipped still waits for review', async t => {
   const { a } = await pair(t);
-  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
-  await a.choose([], true, { installs: false, targetIds: [where('agents')] });
-  a.controls.signed = false;
-  const id = a.create('received-here');
-  await a.approved(id, 'core');
-  assert.ok(!fs.existsSync(a.copy('received-here')));
-  await a.choose([{ itemId: id, action: 'receive' }]);
-  assert.ok(fs.existsSync(a.copy('received-here')));
   a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
   await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([], true, { installs: false, targetIds: [where('agents'), where('claude')] });
+  a.controls.signed = false;
+  const id = a.create('received-here');
+  // The approval covers both folders, and waits only for the installation setting.
+  await a.approved(id, 'core');
+  assert.ok(!fs.existsSync(a.copy('received-here')));
+  // Confirmed in a review for the Agents folder alone.
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: where('agents'), wanted: true });
+  await a.choose([{ itemId: id, action: 'receive' }]);
+  assert.ok(fs.existsSync(a.copy('received-here')));
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: where('claude'), wanted: true });
   await a.choose([], true, { installs: true, targetIds: [where('agents'), where('claude')] });
   const held = await a.refresh();
   assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
   assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'received-here', 'SKILL.md')));
+});
+
+test('on an unsigned build, an approval here covers the folders the skill itself syncs to, not the defaults', async t => {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  const claude = (name: string) => path.join(a.home, '.claude', 'skills', name, 'SKILL.md');
+  // Sharing a first skill puts the library in Kiln Cloud, so skills can choose their own folders.
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true, { targetIds: [where('agents')] });
+  // A skill confirmed for Claude alone saves that folder for this machine.
+  const first = a.create('claude-first');
+  await a.sync.call('cloudSync.place', { itemId: first, targetId: where('claude'), wanted: true });
+  await a.choose([{ itemId: first, action: 'core' }]);
+  assert.ok(fs.existsSync(claude('claude-first')));
+  a.controls.signed = false;
+  // Synced to Claude only, though the default is Agents: approving installs it there.
+  const only = a.create('claude-only');
+  await a.sync.call('cloudSync.place', { itemId: only, targetId: where('claude'), wanted: true });
+  assert.deepEqual((await a.approved(only, 'core')).needsReview.filter(s => s.itemId === only), []);
+  await until(cloud, () => fs.existsSync(claude('claude-only')), 'the Claude install');
+  assert.ok(!fs.existsSync(a.copy('claude-only')));
+  // Synced to Agents only, though both are defaults, and held by the installation setting: Claude, added later, waits for review.
+  await a.choose([], true, { installs: false, targetIds: [where('agents'), where('claude')] });
+  const agents = a.create('agents-only');
+  await a.sync.call('cloudSync.place', { itemId: agents, targetId: where('agents'), wanted: true });
+  await a.approved(agents, 'core');
+  await a.sync.call('cloudSync.place', { itemId: agents, targetId: where('claude'), wanted: true });
+  await a.choose([], true, { installs: true, targetIds: [where('agents'), where('claude')] });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === agents)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(claude('agents-only')));
+});
+
+test('on an unsigned build, sharing with selected machines that leave this one out confirms nothing here', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true);
+  await b.join();
+  await b.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('for-the-peer');
+  await a.approved(id, 'selected', [b.id()]);
+  assert.ok(!fs.existsSync(a.copy('for-the-peer')));
+  // A peer then adds this machine.
+  const state = await b.refresh();
+  await b.call('scope', { version: state.version, itemId: id, scope: 'selected', deviceIds: [a.id(), b.id()], confirm: true });
+  await until(cloud, async () => Boolean((await a.refresh()).needsReview.some(s => s.itemId === id)), 'the assignment here');
+  assert.match((await a.refresh()).needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(a.copy('for-the-peer')));
 });
 
 test('on an unsigned build, an approval here covers only the folders synced when it was given, whatever installs it', async t => {

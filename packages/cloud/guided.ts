@@ -14,7 +14,7 @@ import { DistributionClient, type DistributionSnapshot } from './distribution';
 import { GuidedTransfer } from './guided-transfer';
 import { guidedDelivery } from './guided-delivery';
 import {
-  assigned, bulkProblem, changeRule, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
+  assigned, bulkProblem, changeRule, chosenTargets, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
   type SavedGuide, type Task,
 } from './guided-policy';
 import type {
@@ -834,8 +834,11 @@ export class GuidedSync {
     live.outcomes = [outcome];
     if (!outcome.ok || !item.rule) return;
     await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
-    const targets = Object.fromEntries(live.local.settings.targetIds.flatMap(id => live.local.mappings[id] ? [[id, live.local.mappings[id]]] : []));
-    live.approvedHere.set(itemId, { revision, targets });
+    // Only a publication that installs here confirms it: this machine is assigned and syncs the skill, into its folders now.
+    if (assigned(item.rule, live.device) && row.included) {
+      const folders = chosenTargets(row, live.local.settings.targetIds);
+      live.approvedHere.set(itemId, { revision, targets: Object.fromEntries(folders.flatMap(id => live.local.mappings[id] ? [[id, live.local.mappings[id]]] : [])) });
+    }
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
     this.save(live, local);
