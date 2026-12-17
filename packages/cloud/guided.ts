@@ -50,7 +50,7 @@ type Live = Binding & {
   /** Item to the exact revision the person approved and shared from this machine this session, with the skill's folders (target
    * to the mapping each had then). Installing that revision into those folders needs no second review on an unsigned build. Kept until
    * a transfer of it succeeds, so a retry after an interruption (such as the publication's own change notice) still installs
-   * it. Should another path install it first, the approval still reaches no folder added since. */
+   * it, or until a check finds that version already in place (another path installed it). */
   approvedHere: Map<string, { revision: string; targets: Record<string, string> }>;
   /** `CloudSync.placesVersion()` when the view acted on was read: a change since means a folder choice it shows is out of date. */
   places: number;
@@ -58,8 +58,8 @@ type Live = Binding & {
   /** Transfers finished in the batch being applied now, for the setup dialog's progress line. */
   progress?: { done: number; total: number };
 };
-/** The skill's row here (its folders), the place-choice version and where each folder was, as an approval request arrived. */
-type ApprovalBasis = { row?: SyncRow; places: number; mappings: Record<string, string> };
+/** The skill's row here and the default folders (so its folders), the place-choice version and where each folder was, as an approval arrived. */
+type ApprovalBasis = { row?: SyncRow; places: number; defaults: string[] | null; mappings: Record<string, string> };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stale = () => new SyncError('PREVIEW_STALE', 'Kiln Cloud or this library changed. Review the latest changes and try again.');
 const invalid = (reason: string): never => { throw new SyncError('INVALID_CHOICE', reason); };
@@ -328,6 +328,8 @@ export class GuidedSync {
       throw new SyncError('NOT_CONNECTED', 'Connect this machine to Kiln Cloud first.');
     }
     if (method === 'cloudGuide.state' && (live.initialized || live.running || live.problem)) return this.state(live);
+    // What an approval is given against, as it arrives: before it waits for a check that is running, and anything after.
+    const basis = method === 'cloudGuide.afterApproval' ? this.approvalBasis(live, input) : null;
     while (live.running) {
       await live.running.catch(() => {});
       this.guard(live);
@@ -336,7 +338,7 @@ export class GuidedSync {
     const scheduled = read && this.timer;
     if (scheduled) { clearTimeout(scheduled); this.timer = undefined; }
     const held = live.plan;
-    const task = this.run(live, method, input);
+    const task = this.run(live, method, input, basis);
     live.running = task;
     if (!read) this.deps.onChange?.();
     let preview: GuidePreview | undefined;
@@ -357,7 +359,17 @@ export class GuidedSync {
     if (this.live !== live && !read) throw stale();
     return preview ?? this.state(this.session());
   }
-  private async run(live: Live, method: string, input: unknown): Promise<GuidePreview | undefined> {
+  private approvalBasis(live: Live, input: unknown): ApprovalBasis | null {
+    const parsed = requests.approval.safeParse(input);
+    if (!parsed.success) return null;
+    return {
+      row: this.deps.sync.view().rows.find(r => r.itemId === parsed.data.itemId), places: this.deps.sync.placesVersion(),
+      // Unread before the guide's first check this session: the saved defaults it then loads are the ones in force now.
+      defaults: live.initialized ? [...live.local.settings.targetIds] : null,
+      mappings: Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])),
+    };
+  }
+  private async run(live: Live, method: string, input: unknown, basis: ApprovalBasis | null): Promise<GuidePreview | undefined> {
     live.problem = '';
     if (method === 'cloudGuide.cancel') {
       const { token } = requests.cancel.parse(input);
@@ -366,12 +378,7 @@ export class GuidedSync {
     }
     if (method === 'cloudGuide.bulkPreview') return this.bulkPreview(live, requests.bulkPreview.parse(input));
     const approval = method === 'cloudGuide.afterApproval' ? requests.approval.parse(input) : null;
-    // What the approval is given against, before anything below waits: the skill's folders here, and where each folder is.
-    const basis: ApprovalBasis | null = approval && {
-      row: this.deps.sync.view().rows.find(r => r.itemId === approval.itemId), places: this.deps.sync.placesVersion(),
-      mappings: Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])),
-    };
-    if (approval && basis?.row?.follow) {
+    if (approval && this.deps.sync.view().rows.some(r => r.itemId === approval.itemId && r.follow)) {
       // An old Publish future approvals opt-in would otherwise run during the refresh itself.
       await this.deps.sync.setFollow(approval.itemId, false);
       this.guard(live);
@@ -829,10 +836,10 @@ export class GuidedSync {
     // The skill's folders here and where each is (the latest catalog), taken before publishing can change them. Only those it had,
     // where they were, when the request came: a folder chosen or moved while the approval was prepared waits for review.
     const now = { ...live.mappings, ...Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])) };
-    const before = basis.row && new Set(chosenTargets(basis.row, live.local.settings.targetIds));
-    const folders = Object.fromEntries(chosenTargets(row, live.local.settings.targetIds).filter(id => now[id]
-      && (before ? before.has(id) : basis.places === this.deps.sync.placesVersion()) && (basis.mappings[id] ?? now[id]) === now[id])
-      .map(id => [id, now[id]]));
+    const defaults = basis.defaults ?? live.local.settings.targetIds;
+    const before = new Set(basis.row ? chosenTargets(basis.row, defaults) : basis.places === this.deps.sync.placesVersion() ? defaults : []);
+    const folders = Object.fromEntries(chosenTargets(row, live.local.settings.targetIds)
+      .filter(id => now[id] && before.has(id) && (basis.mappings[id] ?? now[id]) === now[id]).map(id => [id, now[id]]));
     const choice: GuideChoice = action === 'publish'
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
@@ -887,7 +894,12 @@ export class GuidedSync {
       if (here && row.local?.approved !== here.revision) live.approvedHere.delete(itemId);
       let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
       if (task && !trusted && this.approvedTransfer(live, task.request)) task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
-      if (!task) { live.failed.delete(itemId); continue; }
+      if (!task) {
+        // Nothing to write: the approved version is already in place here, however it got there. That used up the approval.
+        if (here && row.cloud.current?.revision === here.revision) live.approvedHere.delete(itemId);
+        live.failed.delete(itemId);
+        continue;
+      }
       const { step, request } = task;
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
       const failure = live.failed.get(itemId);
@@ -907,13 +919,15 @@ export class GuidedSync {
     if (ready.length > maxAutomaticBatch) this.schedule();
     for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
-      const changes = live.changed, places = live.places, approvedHere = this.approvedTransfer(live, request);
+      const changes = live.changed, places = live.places, uploads = this.deps.uploadsSince?.() ?? null;
+      const approvedHere = this.approvedTransfer(live, request);
       const allowed = () => this.deps.writeTrust() || (approvedHere && Boolean(this.deps.approvalTrust?.()));
       // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too, and so
-      // does a folder choice made since the view was read.
+      // do a folder choice made since the view was read and uploads paused and resumed meanwhile (the transfer's scope check).
+      const moved = () => changes !== live.changed || places !== this.deps.sync.placesVersion() || uploads !== (this.deps.uploadsSince?.() ?? null);
       const guard = () => {
         this.guard(live, true);
-        if (!allowed() || changes !== live.changed || places !== this.deps.sync.placesVersion()) throw stale();
+        if (!allowed() || moved()) throw stale();
       };
       let outcome: GuideOutcome;
       try {
@@ -936,7 +950,7 @@ export class GuidedSync {
         this.guard(live);
         // Run again on what changed. Lost permission isn't this transfer failing: it waits for review, without a stored failure,
         // until the permission returns (which wakes the guide).
-        if (live.changed !== changes || live.distribution.version !== version || places !== this.deps.sync.placesVersion() || !allowed()) {
+        if (moved() || live.distribution.version !== version || !allowed()) {
           this.schedule(); break;
         }
         outcome = result(step, false, publicError(error).message);
