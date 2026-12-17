@@ -153,3 +153,19 @@ test('a failure recording completion retries after all shared originals have bee
     assert.deepEqual(wb.warnings, []);
   } finally { fs.renameSync = rename; wb.close(); fs.rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test('startup lists items once unless a migration invalidates the listing', t => {
+  const f = fixture();
+  f.wb.close();
+  const lists = t.mock.method(Workbench.prototype, 'listItems');
+  let wb = new Workbench(f.library, f.local);
+  try {
+    assert.ok(lists.mock.callCount() > 1);
+    assert.notEqual(wb.snapshot().items[0].revision, f.original.hash);
+    wb.close();
+    lists.mock.resetCalls();
+    wb = new Workbench(f.library, f.local);
+    assert.equal(lists.mock.callCount(), 1);
+    assert.equal(wb.snapshot().items[0].revision, wb.getItem(f.item.id).revision);
+  } finally { wb.close(); fs.rmSync(f.root, { recursive: true, force: true }); }
+});
