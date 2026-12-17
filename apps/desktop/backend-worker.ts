@@ -5,7 +5,7 @@ import { Workbench } from '../../packages/domain/workbench';
 import { Router } from '../../packages/domain/router';
 import { sharedGate } from '../../packages/domain/cloud-gate';
 import { WorkbenchError } from '../../packages/domain/errors';
-import { pureReads, requestName } from './backend-routes';
+import { pureReads, requestName, scanPolls, type WorkerRequest } from './backend-routes';
 import { LocalDiscovery } from './local-discovery';
 import type { Comparison } from '../../packages/deployment/service';
 import { z } from 'zod';
@@ -22,6 +22,7 @@ const routerOptions = { log, composer: null, remoteWrites: sharedGate(workerData
 const open = (root: string) => {
   const started = Date.now(), workbench = new Workbench(root, workerData.local);
   workbench.diagnostics = log;
+  workbench.onScanProgress = scanPolls(parentPort!, dispatch);
   log('workbench.opened', { durationMs: Date.now() - started, warnings: workbench.warnings.length });
   return workbench;
 };
@@ -50,7 +51,7 @@ const reads = new Map<string, number[]>();
 const waiting = new Set<number>();
 /** Calls the main process gave up on before they began (it timed them out while this thread was busy): they never run. */
 const abandoned = new Set<number>();
-parentPort!.on('message', request => {
+function dispatch(request: WorkerRequest, poll = false) {
   if (request.abandon !== undefined) { if (waiting.has(request.abandon)) abandoned.add(request.abandon); return; }
   waiting.add(request.id);
   const run = async (all: number[] = [request.id]) => {
@@ -74,6 +75,7 @@ parentPort!.on('message', request => {
         discovery.close(); router.fleet.stop(); wb.close(); wb = next; router = new Router(wb, routerOptions); agent = newAgentService(wb); discovery = discover();
         data = { local: wb.local, canonical: wb.canonical };
       } else if (request.method === 'paths') data = { local: wb.local, canonical: wb.canonical };
+      else if (request.method === 'settings') data = wb.settings();
       else if (request.method === 'rpc' && request.args[0] === 'locations.refresh') data = discovery.scan(true);
       else if (request.method === 'rpc' && request.args[0] === 'providers.install') {
         if (agent.running || agent.queued) throw new Error('Wait for active agent runs to finish before installing or updating a CLI.');
@@ -100,7 +102,7 @@ parentPort!.on('message', request => {
       else if (request.method === 'rpc' && request.args[0] === 'agent.compareDiscard') data = agent.compareDiscard(request.args[1]);
       else if (request.method === 'rpc') data = await router.call(...request.args as [string, unknown]);
       else {
-        const allowed = ['settings', 'saveSettings', 'snapshot', 'getRevision', 'observe', 'referencePath', 'importFile', 'importResource', 'addAttachment', 'removeAttachment', 'importLibrary', 'exportLibrary'];
+        const allowed = ['saveSettings', 'snapshot', 'getRevision', 'observe', 'referencePath', 'importFile', 'importResource', 'addAttachment', 'removeAttachment', 'importLibrary', 'exportLibrary'];
         if (!allowed.includes(request.method)) throw new Error('Unsupported worker operation');
         data = await (wb as any)[request.method](...request.args);
       }
@@ -115,6 +117,7 @@ parentPort!.on('message', request => {
   // Pure reads run beside the queue, after the messages already waiting have arrived, so a burst of identical ones (a snapshot
   // from each window and each focus) is read once.
   const name = requestName(request.method, request.args);
+  if (poll) { void run(); return; }
   if (pureReads.has(name)) {
     const key = JSON.stringify([request.method, request.args]), waiting = reads.get(key);
     if (waiting) { waiting.push(request.id); return; }
@@ -130,4 +133,5 @@ parentPort!.on('message', request => {
   // Each queued call waits for the event loop to turn first, so calls the main process gave up on meanwhile (`abandon`) are known
   // before their turn, and reads asked meanwhile run between changes rather than after the whole queue.
   else queue = queue.then(() => new Promise(resolve => setImmediate(resolve))).then(() => run());
-});
+}
+parentPort!.on('message', dispatch);

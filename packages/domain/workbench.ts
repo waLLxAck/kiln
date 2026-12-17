@@ -224,6 +224,8 @@ export class Workbench {
   }
   /** Where the desktop worker logs what the library cannot report through a call (the folder watcher failing). */
   diagnostics?: (event: string, fields?: Record<string, unknown>) => void;
+  /** Optional desktop poll handling between items of a synchronous scan. */
+  onScanProgress?: () => void;
   private closed = false;
   private watchFailures = 0;
   private watch() {

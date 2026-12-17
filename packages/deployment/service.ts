@@ -505,6 +505,7 @@ export class DeploymentService {
     const result: Installation[] = [], latest = this.receiptState().latest, targets = this.wb.targets();
     const folders = new FolderIndex(), hashed = new Set<string>();
     for (const item of items) {
+      this.wb.onScanProgress?.();
       const revision = this.revisionFacts(item); if (!revision) continue;
       if (cloud) { cloud.current.set(item.id, revision); if (item.deletedAt) continue; }
       const found = this.present(item, targets, folders, revision); if (!found) continue;

@@ -2,6 +2,7 @@
  * How the desktop treats each backend call, shared by the main process (backend.ts) and the worker (backend-worker.ts).
  * Names are router methods for `rpc` calls and Workbench methods for direct ones.
  */
+import { receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
 
 /**
  * Pure reads: no library change beyond the idempotent cache refresh every read does (reconciling external edits, the git status
@@ -20,3 +21,23 @@ export function deadline(method: string): number | null {
 }
 /** The name a request is known by: the router method of an `rpc` call, otherwise the Workbench method. */
 export const requestName = (method: string, args: unknown[]) => method === 'rpc' ? String(args[0]) : method;
+
+export type WorkerRequest = { id: number; method: string; args: any[]; abandon?: number };
+/** Keep the scan synchronous. Answer only independent polls between items, stopping at the first other message
+ * so a mutation or library switch can neither interrupt the scan nor be overtaken by a later poll. */
+export function scanPolls(port: MessagePort, dispatch: (request: WorkerRequest, poll?: boolean) => void) {
+  let deferred = false;
+  return () => {
+    if (deferred) return;
+    for (let i = 0; i < 4; i++) {
+      const request = receiveMessageOnPort(port)?.message;
+      if (!request) return;
+      if (request.method === 'settings' || (request.method === 'rpc' && request.args[0] === 'agent.jobs')) dispatch(request, true);
+      else {
+        deferred = true;
+        queueMicrotask(() => { deferred = false; dispatch(request); });
+        return;
+      }
+    }
+  };
+}

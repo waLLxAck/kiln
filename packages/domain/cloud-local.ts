@@ -227,6 +227,7 @@ export class CloudLocal {
       return (to && copies.find(c => c !== copy && c.itemId === copy.itemId && !c.linked && real(c.destination) === to)?.targetId) || null;
     };
     const skills = scan.skills.map(item => {
+      this.wb.onScanProgress?.();
       const current = scan.current.get(item.id), name = current?.name ?? '';
       const mine = approvals.filter(a => a.itemId === item.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const approved = mine[0] ?? null;
