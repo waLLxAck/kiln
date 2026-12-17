@@ -24,7 +24,7 @@ The benchmark builds the desktop worker from source. Before importing Kiln it re
 
 ## Results
 
-[Baseline JSON](performance/before.json) and [optimized JSON](performance/after.json) each pool 20 measured iterations: four runs of five, taken in turn (baseline, optimized, optimized, baseline, then again), on Linux, Node 26.8.1, Core i7-12700H, with a disk-backed temporary directory. The baseline is `4d2a74a`, the new harness on the unmodified application (`95c607c`). The optimized build is `6e86606`, the 0.30.0 code. Run the comparison directly with `npm run bench -- --compare docs/performance/before.json docs/performance/after.json`.
+[Baseline JSON](performance/before.json) and [optimized JSON](performance/after.json) each pool 20 measured iterations: four runs of five, taken in turn (baseline, optimized, optimized, baseline, then again), on Linux, Node 26.8.1, Core i7-12700H, with a disk-backed temporary directory. The baseline is `4d2a74a`, the new harness on the unmodified application (`95c607c`). The optimized build is `6e86606`. Later review fixes changed only message order while changes wait and when an approval is used up. A three-iteration check after them matched: catalog 70 ms, job poll 4 ms, Apply 371 ms. Run the comparison directly with `npm run bench -- --compare docs/performance/before.json docs/performance/after.json`.
 
 | Scenario | Before median (ms) | Before p90 (ms) | After median (ms) | After p90 (ms) |
 | --- | ---: | ---: | ---: | ---: |
@@ -60,7 +60,7 @@ The Windows summary counted 56 catalog calls in 97 minutes. Of the 42 with indiv
 
 A separate filesystem trace of an unchanged catalog counted 394 revision reads (257 MB) on the baseline. The working set exceeded the 32 MB parsed-revision cache. Reusing the rendered digest already computed for deployments reduced this to zero on the next scan. Facts are bound to the item, revision, guarded file location, device, inode, size, mtime and ctime. Changed files go through revision verification again. Approval, hold, release, consent and pre-write copy checks still run. A whole-catalog cache keyed by the installations stamp would miss edits deep inside an installed copy.
 
-Inventory now uses the digest observed when classifying each copy. This cut file stats under the skill folders from 15,616 to 7,808. Between items, the worker can answer job polls, which already ran beside the ordered queue. It defers the first other message, settings included, until the scan returns, so nothing overtakes a change or library switch queued earlier. An individual large bundle can still delay a poll.
+Inventory now uses the digest observed when classifying each copy. This cut file stats under the skill folders from 15,616 to 7,808. Between items, the worker can answer job polls, which already ran beside the ordered queue. It does so only while no change waits in that queue, and defers the first other message, settings included, until the scan returns, so nothing overtakes a change or library switch queued earlier. An individual large bundle can still delay a poll.
 
 Startup reuses the initial item list for three migration checks, listing again if an earlier repair changed it. It also lists the archive root once before looking inside existing archives. Working files still need fingerprinting on open. Snapshots already coalesce identical queued requests and use watcher notifications to limit reconciliation.
 

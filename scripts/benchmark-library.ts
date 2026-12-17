@@ -38,7 +38,8 @@ if (values.compare) {
 } else {
   assert.equal(positionals.length, 0);
   const iterations = Number(values.iterations);
-  assert(Number.isInteger(iterations) && iterations >= 1 && iterations <= 30);
+  // Each round installs a different one of 17 setup skills, the warmup included. Pool several runs (--merge) for more samples.
+  assert(Number.isInteger(iterations) && iterations >= 1 && iterations <= 16, 'Use 1 to 16 iterations');
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-bench-')));
   try {
     // Set these before importing any application or test code, including the worker's inherited environment.

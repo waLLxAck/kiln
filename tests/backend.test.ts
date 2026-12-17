@@ -9,6 +9,8 @@ import { MessageChannel } from 'node:worker_threads';
 import { Backend, type BackendOptions } from '../apps/desktop/backend';
 import { deadline, longCalls, pureReads, READ_DEADLINE_MS, scanPolls } from '../apps/desktop/backend-routes';
 import { initialiseRepository } from '../packages/git/standard';
+import { Workbench } from '../packages/domain/workbench';
+import { skill } from './cloud-sync-desk';
 
 /**
  * A stand-in worker speaking the backend protocol. `queued` is left waiting (never started) by the first worker only; `hang`
@@ -204,20 +206,55 @@ test('real worker: reads go between queued changes, and a change timed out befor
   }
 });
 
-test('a synchronous scan answers job polls but yields the first other message, even settings, to normal dispatch in order', async () => {
+test('real worker: a scan answers nothing ahead of changes queued before it, so settings asked during it follow a library switch', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-backend-switch-')), local = path.join(root, 'private');
+  const first = initialiseRepository({ parent: root, name: 'first' }), second = initialiseRepository({ parent: root, name: 'second' });
+  assert.ok(first.committed && second.committed);
+  // Enough skills that the catalog scan is still running when the settings request arrives.
+  const seed = new Workbench(first.root, local);
+  try {
+    for (let n = 0; n < 100; n++) seed.create({ title: `Skill ${n}`, kind: 'skill', content: skill(`skill-${n}`, 'Read the entire file.') });
+    seed.saveSettings({ shortcut: 'Alt+1' });
+  } finally { seed.close(); }
+  const other = new Workbench(second.root, local);
+  try { other.saveSettings({ shortcut: 'Alt+2' }); } finally { other.close(); }
+  const events: { event: string; fields?: Record<string, unknown> }[] = [];
+  const backend = new Backend(first.root, local, (event, fields) => events.push({ event, fields }), { node: process.execPath, script: '' }, { workerFile: path.resolve('apps/desktop/backend-worker.ts') });
+  try {
+    assert.equal((await backend.call('settings')).shortcut, 'Alt+1');
+    const scan = backend.call('rpc', 'cloudLocal.catalog', {});
+    const queued = [backend.call('rpc', 'items.create', { title: 'Queued', kind: 'prompt', content: 'Text', files: {} }), backend.call('attach', second.root)];
+    await until(() => events.some(e => e.event === 'backend.started' && e.fields?.method === 'cloudLocal.catalog'));
+    const settings = await backend.call('settings');
+    await Promise.all([scan, ...queued]);
+    assert.equal(settings.shortcut, 'Alt+2');
+  } finally {
+    await backend.close();
+    await fs.promises.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a synchronous scan answers job polls, yields the first other message in order, and takes nothing while changes wait', async () => {
   const { port1, port2 } = new MessageChannel();
   try {
-    const received: string[] = [];
-    const poll = scanPolls(port2, (request, direct) => received.push(`${direct ? 'poll' : 'queue'} ${request.id}`));
-    for (const [id, method] of ['agent.jobs', 'settings', 'agent.jobs', 'items.update'].entries())
+    // Job polls are dispatched during poll() itself; the first other message only once the scan's step returns.
+    const received: number[] = [];
+    let busy = false;
+    const poll = scanPolls(port2, request => received.push(request.id), () => busy);
+    for (const [id, method] of ['agent.jobs', 'settings', 'agent.jobs', 'items.update', 'agent.jobs'].entries())
       port1.postMessage({ id, method: method === 'settings' ? method : 'rpc', args: [method] });
     poll(); poll();
-    assert.deepEqual(received, ['poll 0']);
+    assert.deepEqual(received, [0]);
     await Promise.resolve();
-    assert.deepEqual(received, ['poll 0', 'queue 1']);
+    assert.deepEqual(received, [0, 1]);
     poll();
-    assert.deepEqual(received, ['poll 0', 'queue 1', 'poll 2']);
+    assert.deepEqual(received, [0, 1, 2]);
     await Promise.resolve();
-    assert.deepEqual(received, ['poll 0', 'queue 1', 'poll 2', 'queue 3']);
+    assert.deepEqual(received, [0, 1, 2, 3]);
+    // The change just dispatched is in the ordered queue now, so the last poll stays behind it in the port.
+    busy = true;
+    poll();
+    await Promise.resolve();
+    assert.deepEqual(received, [0, 1, 2, 3]);
   } finally { port1.close(); port2.close(); }
 });
