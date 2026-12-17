@@ -567,7 +567,7 @@ if (singleInstance) void app.whenReady().then(async () => {
   const wakeGuide = () => {
     const state = cloud?.state();
     if (!state || quitting || switchingLibrary) return;
-    const binding = guideBinding(state, cloud?.ownerSession()?.session, cloud?.libraryAccess()?.keyGeneration(), cloudAccess?.entitlement(), writeTrust());
+    const binding = guideBinding(state, cloud?.ownerSession()?.session, cloud?.libraryAccess()?.keyGeneration(), cloudAccess?.entitlement(), writeTrust(), approvalTrust());
     if (lastBinding === binding) return;
     lastBinding = binding;
     guidedSync?.cloudChanged(); cloudConflicts?.cloudChanged();

@@ -20,12 +20,12 @@ export function approvedWritesAllowed(entitlement: SyncEntitlement, access: Clou
 /** Inventory reads, heartbeats and usage reservations refresh the display. Only a changed connection,
  * trusted device list or permission should also wake the guide and recheck outstanding conflicts. */
 export function guideBinding(state: CloudState, session: number | undefined, generation: number | undefined,
-  entitlement: SyncEntitlement | undefined, canWrite: boolean) {
+  entitlement: SyncEntitlement | undefined, canWrite: boolean, canApprove: boolean) {
   if (state.status !== 'connected') return state.status;
   // Another machine going on or offline, or being renamed, changes no assignment or permission here. The guide reads
   // names and presence live, so a full check (a library scan) for each presence notice only made Kiln feel busy.
   return JSON.stringify([session, generation, state.online, state.ready,
-    state.machines.map(m => [m.id, m.status]), entitlement, canWrite]);
+    state.machines.map(m => [m.id, m.status]), entitlement, canWrite, canApprove]);
 }
 
 /** A saved general CLI preference cannot approve sending text from an individual conflict. */

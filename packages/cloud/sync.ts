@@ -567,6 +567,8 @@ export class CloudSync {
    * Windows library). Writes still check the live library and destinations under the worker's lock.
    */
   catalogSnapshot(): Catalog | null { return this.session() ? this.catalog : null; }
+  /** Changes whenever where this machine installs a skill may have: a folder chosen or unchosen, a skill kept local or shared again. */
+  placesVersion() { return this.placeEpoch; }
 
   /** Main process only. The distribution rules and releases use this same opaque account-scoped ID. */
   libraryId(): string | null {

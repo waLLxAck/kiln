@@ -828,14 +828,70 @@ test('on an unsigned build, an operator’s pause during an approved install sto
   const state = await a.call('state');
   await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
   await until(cloud, () => paused, 'the pause');
-  a.guide.localChanged();
   await until(cloud, async () => Boolean((await a.refresh()).needsReview.some(s => s.itemId === id)), 'the held install');
   assert.ok(!a.writes.includes('cloudLocal.applyInstall'));
   assert.ok(!fs.existsSync(a.copy('paused-here')));
+  // The pause lifts. The desktop wakes the guide for that change of permission alone (main.ts wakeGuide).
   a.controls.allowed = true;
-  a.guide.localChanged();
+  a.guide.cloudChanged();
   await until(cloud, () => fs.existsSync(a.copy('paused-here')), 'the install once access returns');
   assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
+test('on an unsigned build, a folder chosen while an approval is prepared sends the install to review', async t => {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  const claude = (name: string) => path.join(a.home, '.claude', 'skills', name, 'SKILL.md');
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true, { targetIds: [where('agents'), where('claude')] });
+  a.controls.signed = false;
+  // Synced to Agents alone, though both are defaults.
+  const id = a.create('chosen-meanwhile');
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: where('agents'), wanted: true });
+  await a.sync.refresh();
+  // Claude is chosen for the skill while the approval reads the library.
+  let chosen = false;
+  cloud.gate = async name => {
+    if (name === 'releases:heads' && !chosen) { chosen = true; await a.sync.call('cloudSync.place', { itemId: id, targetId: where('claude'), wanted: true }); }
+  };
+  const state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  cloud.gate = null;
+  assert.ok(chosen);
+  // The approval covered Agents alone. An install into both folders waits for review.
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(claude('chosen-meanwhile')));
+  assert.ok(!fs.existsSync(a.copy('chosen-meanwhile')));
+});
+
+test('on an unsigned build, a folder unchosen while an approved install is checked gets nothing', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true);
+  const agents = a.sync.view().targets.find(x => x.location === 'agents')!.targetId;
+  a.controls.signed = false;
+  const id = a.create('unchosen-meanwhile');
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: agents, wanted: true });
+  // The first install stops on a busy library, so the approval waits for the next check.
+  let failed = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog' && !failed) { failed = true; throw new Error('The library is busy.'); } };
+  const state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await until(cloud, () => failed, 'the failed destination check');
+  // The person unchecks Agents for the skill while that check reads the assignments.
+  a.writes.length = 0;
+  let unchosen = false;
+  cloud.gate = async name => {
+    if (name === 'distribution:current' && !unchosen) { unchosen = true; await a.sync.call('cloudSync.place', { itemId: id, targetId: agents, wanted: false }); }
+  };
+  a.guide.localChanged();
+  await until(cloud, () => unchosen, 'the unchosen folder');
+  cloud.gate = null;
+  await until(cloud, async () => { const state = await a.refresh(); return !state.busy; }, 'the check');
+  await a.refresh();
+  assert.ok(!fs.existsSync(a.copy('unchosen-meanwhile')));
+  assert.ok(!a.writes.includes('cloudLocal.applyInstall'));
 });
 
 test('on an unsigned build, an approval here covers the folders as they were when it was given, even if one moves while it publishes', async t => {
