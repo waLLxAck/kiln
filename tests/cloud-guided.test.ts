@@ -623,6 +623,19 @@ test('on an unsigned build, an approval installs that exact version here without
   assert.deepEqual(published.needsReview.filter(s => s.itemId === id), []);
   await installed('Second edition.');
   assert.equal((await a.refresh()).needsReview.length, 0);
+  // A library read that fails just after publishing leaves the old Cloud version in view. The approval still holds.
+  const route = a.router.call.bind(a.router), releases = () => cloud.calls.filter(c => c.name === 'releases:publish').length;
+  const published2 = releases();
+  let failed = false;
+  a.router.call = (async (method: string, args: unknown) => {
+    if (method === 'cloudLocal.catalog' && !failed && releases() > published2) { failed = true; throw new Error('The library is busy.'); }
+    return route(method, args);
+  }) as typeof a.router.call;
+  a.change(id, 'Third edition.');
+  await a.approved(id, 'publish').catch(() => {});
+  assert.ok(failed);
+  await until(cloud, async () => { await a.refresh().catch(() => {}); return fs.readFileSync(a.copy('approved-here'), 'utf8').includes('Third edition.'); }, 'the third edition');
+  a.router.call = route;
   await b.join();
   await b.choose([], true);
   await a.call('dispatch', { version: (await a.refresh()).version, confirm: true });
@@ -632,6 +645,26 @@ test('on an unsigned build, an approval installs that exact version here without
   const held = await a.refresh();
   assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
   assert.doesNotMatch(fs.readFileSync(a.copy('approved-here'), 'utf8'), /From the peer/);
+});
+
+test('an approval here lets only its own install skip a revoked write check, never a removal', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true, { updates: false, removals: true });
+  const id = a.create('kept-here');
+  await a.approved(id, 'core');
+  await until(cloud, () => fs.existsSync(a.copy('kept-here')), 'the first install');
+  a.change(id, 'Held by the update setting.');
+  const held = await a.approved(id, 'publish');
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /Automatic updates are off/);
+  await b.join();
+  let revoked = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.guidedDestinations' && !revoked) { revoked = true; a.controls.signed = false; } };
+  const state = await a.refresh();
+  await a.call('scope', { version: state.version, itemId: id, scope: 'selected', deviceIds: [b.id()], confirm: true });
+  await until(cloud, async () => { await a.refresh(); return revoked; }, 'the removal check');
+  await a.refresh();
+  assert.ok(fs.existsSync(a.copy('kept-here')));
+  assert.ok(!a.writes.includes('cloudLocal.guidedRemove'));
 });
 
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
