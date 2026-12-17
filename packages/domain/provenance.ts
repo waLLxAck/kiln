@@ -45,9 +45,13 @@ function completedMigrations(wb: Workbench) {
  * checked for private content, the only ones it can have anything to repair in. Reads folder listings, not revisions.
  */
 export function unmigratedArchives(wb: Workbench, ids: Iterable<string>) {
-  const completed = completedMigrations(wb), found: string[] = [];
+  const completed = completedMigrations(wb), found: string[] = [], folder = path.join(wb.local, 'private-revisions');
+  let archived: Set<string> | undefined;
+  try { archived = new Set(fs.readdirSync(folder).map(name => name.toLowerCase())); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return found; }
   for (const id of ids) {
-    let names: string[]; try { names = fs.readdirSync(path.join(wb.local, 'private-revisions', id)); } catch { continue; }
+    if (archived && !archived.has(id.toLowerCase())) continue;
+    let names: string[]; try { names = fs.readdirSync(path.join(folder, id)); } catch { continue; }
     if (names.some(name => name.endsWith('.json') && !completed.has(`${id}:${name.slice(0, -5)}`) && !fs.existsSync(path.join(wb.itemDir(id), 'revisions', name)))) found.push(id);
   }
   return found;

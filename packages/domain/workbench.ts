@@ -217,8 +217,9 @@ export class Workbench {
     this.index = new SearchIndex(path.join(this.local, 'search.sqlite'));
     this.refresh();
     // One-time tidy-ups retry on the next start; a library they cannot finish (held by another process, a damaged file) still opens.
-    for (const tidy of [() => this.cleanPrivateContent(), () => this.fileEntriesByKind(), () => this.fileSources()]) {
-      try { tidy(); } catch (error) { this.warnings.push(`A start-up tidy-up was skipped and runs next time: ${error instanceof Error ? error.message : error}`); }
+    // The full refresh just listed every item. A repair marks that listing dirty before the next step.
+    for (const tidy of [this.cleanPrivateContent, this.fileEntriesByKind, this.fileSources]) {
+      try { tidy.call(this, this.stale || this.warnings.length ? this.listItems(true) : this.indexedAllItems); } catch (error) { this.warnings.push(`A start-up tidy-up was skipped and runs next time: ${error instanceof Error ? error.message : error}`); }
     }
     this.watch();
   }
@@ -265,9 +266,9 @@ export class Workbench {
    * its type as a tag (tool, technique, resource, insight) is re-filed under that kind, tag dropped. Skipped when another process
    * holds the library; it simply runs on the next start. Prompts are already the right kind and are left alone.
    */
-  private fileEntriesByKind() {
+  private fileEntriesByKind(items: Item[]) {
     const types = ['tool', 'technique', 'resource', 'insight'] as const;
-    const pending = this.listItems(true).filter(i => i.origin && (i.kind === 'prompt' || i.kind === 'link') && types.some(t => i.tags.includes(t)));
+    const pending = items.filter(i => i.origin && (i.kind === 'prompt' || i.kind === 'link') && types.some(t => i.tags.includes(t)));
     if (!pending.length) return;
     try {
       this.mutate(() => {
@@ -285,12 +286,12 @@ export class Workbench {
    * Recognised by the revision note every distillation writes, or by a video transcript. Approved items are left as they are,
    * because changing the kind makes a new revision; the rest keep their collection and everything made from them.
    */
-  private fileSources() {
+  private fileSources(items: Item[]) {
     const distilled = / distilled \d+ entries into “/;
     // Each item revision is looked at once per machine: reading a history means parsing every revision with its attachments.
     const checkedFile = path.join(this.local, 'sources-checked.json');
     const checked = new Set<string>(fs.existsSync(checkedFile) ? z.array(z.string()).catch([]).parse(readJson(checkedFile)) : []);
-    const candidates = this.listItems(true).filter(i => ['prompt', 'link', 'file', 'image'].includes(i.kind) && !i.origin && (i.description || i.tags.includes('youtube')) && !checked.has(`${i.id}:${i.revision}`));
+    const candidates = items.filter(i => ['prompt', 'link', 'file', 'image'].includes(i.kind) && !i.origin && (i.description || i.tags.includes('youtube')) && !checked.has(`${i.id}:${i.revision}`));
     if (!candidates.length) return;
     const found = candidates.filter(item => { try { return (item.tags.includes('youtube') && Boolean(this.getRevision(item.id).files['transcript.md'])) || this.revisionHistory(item.id).some(r => distilled.test(r.summary)); } catch { return false; } });
     const approvedOnes = new Set(this.approvals().filter(a => a.trust === 'local').map(a => `${a.itemId}:${a.revision}`));
@@ -556,12 +557,12 @@ export class Workbench {
    * revisions never change under their hash, and reading a whole history means parsing every revision with its attachments.
    * Provenance repair reads only items with something not yet looked at. The lock is taken only when something is left.
    */
-  private cleanPrivateContent() {
+  private cleanPrivateContent(items = this.listItems(true)) {
     const checkedFile = this.checkedFile(), stored = this.checkedRevisions();
     const checked = new Set([...stored, ...this.cleanSaved]); this.cleanSaved.clear();
     const clean = (value: Revision) => JSON.stringify(shareableAuthoring(value)) === JSON.stringify(value);
     const files = (id: string) => { try { return fs.readdirSync(path.join(this.itemDir(id), 'revisions')).filter(name => name.endsWith('.json')); } catch { return []; } };
-    const items = this.listItems(true), ids = new Set(items.map(item => item.id));
+    const ids = new Set(items.map(item => item.id));
     const unchecked = (id: string, revision: string) => !checked.has(`${id}:${revision}`) || files(id).some(name => !checked.has(`${id}:${name.slice(0, -5)}`));
     const pending = items.filter(item => unchecked(item.id, item.revision));
     // A revision checked as clean has no provenance to repair, so only these items' histories are read for it.
