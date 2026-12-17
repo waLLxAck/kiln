@@ -5,8 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { MessageChannel } from 'node:worker_threads';
 import { Backend, type BackendOptions } from '../apps/desktop/backend';
-import { deadline, longCalls, pureReads, READ_DEADLINE_MS } from '../apps/desktop/backend-routes';
+import { deadline, longCalls, pureReads, READ_DEADLINE_MS, scanPolls } from '../apps/desktop/backend-routes';
 import { initialiseRepository } from '../packages/git/standard';
 
 /**
@@ -201,4 +202,20 @@ test('real worker: reads go between queued changes, and a change timed out befor
     await backend.close();
     await fs.promises.rm(root, { recursive: true, force: true });
   }
+});
+
+test('a synchronous scan answers job and settings polls but yields the first change to normal dispatch in order', async () => {
+  const { port1, port2 } = new MessageChannel();
+  try {
+    const received: string[] = [];
+    const poll = scanPolls(port2, (request, direct) => received.push(`${direct ? 'poll' : 'queue'} ${request.id}`));
+    for (const [id, method] of ['agent.jobs', 'settings', 'items.update', 'settings'].entries())
+      port1.postMessage({ id, method: method === 'settings' ? method : 'rpc', args: [method] });
+    poll(); poll();
+    assert.deepEqual(received, ['poll 0', 'poll 1']);
+    await Promise.resolve();
+    assert.deepEqual(received, ['poll 0', 'poll 1', 'queue 2']);
+    poll();
+    assert.deepEqual(received, ['poll 0', 'poll 1', 'queue 2', 'poll 3']);
+  } finally { port1.close(); port2.close(); }
 });
