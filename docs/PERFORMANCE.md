@@ -6,9 +6,12 @@ Run from the repository root after `npm ci`, with Git available. Allow a few min
 npm run bench
 npm run bench -- --iterations 10 --out artifacts/after.json
 npm run bench -- --compare docs/performance/before.json artifacts/after.json
+npm run bench -- --merge artifacts/after-1.json artifacts/after-2.json --out artifacts/after.json
 ```
 
 The default is one warmup and five measured iterations, written to `artifacts/benchmark.json`. Use the same machine, power mode, Node version, storage and iteration count for comparisons. Avoid other test runs and builds during measurement. The JSON includes the Git commit, fixture size, warmup, chronological samples, median and nearest-rank p90 in milliseconds. The warmup is excluded from both statistics. With fewer than ten samples, p90 is the maximum.
+
+On a machine shared with other work, measure the two commits in turn (A B B A …) rather than one after the other. `--merge` pools the samples of several runs of one commit into one file, keeping the first run's warmup.
 
 The benchmark builds the desktop worker from source. Before importing Kiln it redirects the home, library, private files and test storage to a new temporary directory, removes client overrides and restricts Git to local files. The directory is removed on exit. No account, credentials, real library or running desktop are needed.
 
@@ -21,33 +24,35 @@ The benchmark builds the desktop worker from source. Before importing Kiln it re
 
 ## Results
 
-[Baseline JSON](performance/before.json) and [optimized JSON](performance/after.json) record ten measured iterations on Linux, Node 26.8.1, Core i7-12700H, with a disk-backed temporary directory. The baseline used the new harness against the unmodified application at `95c607c`. To reproduce it, run the same command at `4d2a74a`, the harness-only commit. Run the comparison directly with `npm run bench -- --compare docs/performance/before.json docs/performance/after.json`.
+[Baseline JSON](performance/before.json) and [optimized JSON](performance/after.json) each pool 20 measured iterations: four runs of five, taken in turn (baseline, optimized, optimized, baseline, then again), on Linux, Node 26.8.1, Core i7-12700H, with a disk-backed temporary directory. The baseline is `4d2a74a`, the new harness on the unmodified application (`95c607c`). The optimized build is `6e86606`, the 0.30.0 code. Run the comparison directly with `npm run bench -- --compare docs/performance/before.json docs/performance/after.json`.
 
 | Scenario | Before median (ms) | Before p90 (ms) | After median (ms) | After p90 (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| `worker.ready` | 587.2 | 737.1 | 460.9 | 478.9 |
-| `firstSnapshot` | 68.2 | 81.1 | 47.5 | 53.6 |
-| `snapshot` | 6.4 | 9.8 | 5.35 | 6.2 |
-| `locations.refresh` | 3.2 | 4 | 18.65 | 19.3 |
-| `context.sessionStart` | 23.6 | 30 | 15.5 | 19.2 |
-| `deploy.installations` | 76.1 | 82.1 | 57.75 | 62.5 |
-| `cloudLocal.inventory` | 109.85 | 126.2 | 58.45 | 67 |
-| `sync.fetch` | 37.95 | 43.9 | 22.5 | 24 |
-| `firstCatalog` | 1298 | 1498.9 | 85.85 | 101 |
-| `cloudLocal.catalog` | 707.1 | 823.1 | 70.7 | 76.1 |
-| `agent.jobs during catalog` | 706.9 | 823 | 3.95 | 4.5 |
-| `settings during catalog` | 706.95 | 823.2 | 4.1 | 4.6 |
-| `cloudGuide.refresh` | 808.75 | 953.1 | 94.25 | 99 |
-| `cloudGuide.preview` | 824.35 | 1063.6 | 100.15 | 105.6 |
-| `cloudGuide.apply` | 1983.95 | 2474.1 | 361.5 | 405.8 |
-| `cloudSync.publishPreview` | 1609 | 2100.3 | 72.15 | 85.7 |
-| `cloudGuide.afterApproval` | 1804.85 | 2073.6 | 290.1 | 301.7 |
+| `worker.ready` | 946.8 | 1729.2 | 655.45 | 1187.6 |
+| `firstSnapshot` | 102.5 | 199.7 | 70.15 | 125.1 |
+| `snapshot` | 8.95 | 12.2 | 7.35 | 12.2 |
+| `locations.refresh` | 4.9 | 11 | 19 | 23.2 |
+| `context.sessionStart` | 36.5 | 65.4 | 24.25 | 45.7 |
+| `deploy.installations` | 99.45 | 145.9 | 81.2 | 130.1 |
+| `cloudLocal.inventory` | 158.4 | 236.4 | 79.55 | 125 |
+| `sync.fetch` | 58.4 | 75.7 | 36.5 | 47.2 |
+| `firstCatalog` | 1819.3 | 2751.1 | 112.9 | 174.9 |
+| `cloudLocal.catalog` | 1095.55 | 1640.8 | 98.55 | 165.8 |
+| `agent.jobs during catalog` | 1120.6 | 1611.3 | 5.45 | 8.1 |
+| `settings during catalog` | 1121.7 | 1611.4 | 98.2 | 161.8 |
+| `cloudGuide.refresh` | 1200.15 | 1803.6 | 132.75 | 233.5 |
+| `cloudGuide.preview` | 1174.75 | 1650.5 | 145.45 | 242.5 |
+| `cloudGuide.apply` | 2429.55 | 3386.3 | 453.4 | 739 |
+| `cloudSync.publishPreview` | 2222.35 | 3228 | 93.75 | 156.2 |
+| `cloudGuide.afterApproval` | 2376.5 | 3365.2 | 369.7 | 629.7 |
 
 These are individual RPC or service durations. The results exclude Electron rendering and production network latency. The local fetch measures the cost of Git and status refresh with an unchanged remote. It cannot predict a GitHub round trip. The two snapshots exercise an unchanged library, and the first catalog uses an existing revision-facts cache. A cache from an older build may need one pass to rebuild. Windows filesystem costs and end-to-end click times need a separate field run.
 
-The optimized run had less background activity than the baseline. Even unchanged operations such as session context and local Git fetch were faster. Treat modest differences, including worker startup, as inconclusive. Two other after runs overlapped unrelated workloads and showed median catalog times of 171 and 111 ms, with job polls at 9 and 6 ms respectively. The table uses the entire final run with no individual samples removed.
+The machine was running other test suites throughout. Taking the runs in turn spreads that load, but the baseline runs still met more of it: the one-minute load average at their ends was 6–11, against 2.6–3.2 for three of the four optimized runs and 11 for the other. Unchanged operations such as snapshots, session context and local Git fetch were 20–60% slower in the baseline set, so treat differences of that size, including worker startup, as inconclusive. A back-to-back pair of ten-iteration runs, where the optimized run met more load, gave a conservative bound: catalog 658 → 117 ms, the job poll during it 658 → 6 ms, Apply 1,600 → 527 ms and after-approval 1,497 → 460 ms. No individual samples were removed.
 
-The harness logged eight catalog reads across the five guided actions in each baseline iteration and seven in each final iteration. A follow-up scheduled by Apply can run during a slow publish preview. The count depends on timing. Fresh review, confirmation and post-write reads remain separate. In particular, the large time saving on publish preview includes avoiding a queue behind that follow-up.
+The settings probe now waits for the scan, as it did before, so it is only as fast as the scan. Job polls are answered during it.
+
+The harness logged eight catalog reads across the five guided actions in each baseline iteration and seven in most optimized ones (nine or ten in four of 24, warmups included). A follow-up scheduled by Apply can run during a slow publish preview. The count depends on timing. Fresh review, confirmation and post-write reads remain separate. In particular, the large time saving on publish preview includes avoiding a queue behind that follow-up.
 
 ## What the scans do
 
@@ -59,7 +64,7 @@ Inventory now uses the digest observed when classifying each copy. This cut file
 
 Startup reuses the initial item list for three migration checks, listing again if an earlier repair changed it. It also lists the archive root once before looking inside existing archives. Working files still need fingerprinting on open. Snapshots already coalesce identical queued requests and use watcher notifications to limit reconciliation.
 
-The faster guided actions can finish before the 750 ms discovery debounce expires. When the worker restarts, the next manual location refresh may have a new installation to record. This cost 34 ms at the median in an intermediate run. If receipts cover all the new paths, discovery now records them without checking origins and revision facts across the library. An unfamiliar path still triggers the full check. The extra discovery work still raised the measured median from 3.2 to 18.65 ms. Before the first install the warmup took 2.1 ms.
+The faster guided actions can finish before the 750 ms discovery debounce expires. When the worker restarts, the next manual location refresh may have a new installation to record. This cost 34 ms at the median in an intermediate run. If receipts cover all the new paths, discovery now records them without checking origins and revision facts across the library. An unfamiliar path still triggers the full check. The extra discovery work still raised the measured median from 4.9 to 19 ms. Before the first install the warmup took 2.6 ms.
 
 ## Reading field logs
 
