@@ -33,6 +33,7 @@ type Plan = {
   input: GuidePreviewInput; snapshot: string; token: string; expiresAt: number; items: PlanItem[];
   bulk?: GuideBulkInput['action']; release?: () => void;
 };
+type Wake = 'periodic' | 'connection' | 'local' | 'subscription' | 'reconcile';
 type Live = Binding & {
   libraryId: string | null; initialized: boolean; creating: boolean; local: SavedGuide; mappings: SavedGuide['mappings'];
   distribution: DistributionSnapshot; changed: number; stops: (() => void)[]; reported?: string; plan?: Plan;
@@ -43,7 +44,7 @@ type Live = Binding & {
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
    * Listed for review until the skill or its Cloud version changes, it is assigned, or it is kept local. */
   refused: Map<string, { step: GuideStep; approved: string | null; release: string | null }>;
-  running?: Promise<unknown>; wake?: boolean; client: DistributionClient;
+  running?: Promise<unknown>; wake?: Wake; client: DistributionClient;
   /** Transfers finished in the batch being applied now, for the setup dialog's progress line. */
   progress?: { done: number; total: number };
 };
@@ -109,7 +110,7 @@ export class GuidedSync {
         distribution: emptySnapshot(), approvals: new Map(), changed: 0, assignments: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(),
         client: new DistributionClient(this.deps),
       };
-      this.periodic = setInterval(() => this.schedule(), interval);
+      this.periodic = setInterval(() => this.schedule('periodic'), interval);
       this.periodic.unref?.();
     }
     return this.live;
@@ -128,18 +129,19 @@ export class GuidedSync {
     old?.plan?.release?.();
     old?.stops.forEach(stop => stop());
   }
-  private schedule() {
+  private schedule(reason: Wake = 'reconcile') {
     if (!this.live || this.timer || this.closed || this.changing) return;
-    if (this.live.running) { this.live.wake = true; return; }
+    if (this.live.running) { this.live.wake = reason; return; }
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.live?.running) { this.live.wake = true; return; }
+      if (this.live?.running) { this.live.wake = reason; return; }
+      this.deps.log?.('cloud.guide.wake', { reason });
       void this.call('cloudGuide.refresh', {}).catch(() => {});
     }, 200);
     this.timer.unref?.();
   }
-  cloudChanged() { if (this.session()) this.schedule(); }
-  localChanged() { this.live?.failed.clear(); this.schedule(); }
+  cloudChanged() { if (this.session()) this.schedule('connection'); }
+  localChanged() { this.live?.failed.clear(); this.schedule('local'); }
   libraryChanging() {
     this.changing = true;
     const clear = this.live?.reported !== undefined;
@@ -202,7 +204,7 @@ export class GuidedSync {
     const changed = () => {
       if (this.live !== live) return;
       live.changed++;
-      this.schedule();
+      this.schedule('subscription');
     };
     if (!live.libraryId) {
       // Two empty machines may finish setup before either has published a release.
@@ -317,6 +319,9 @@ export class GuidedSync {
       await live.running.catch(() => {});
       this.guard(live);
     }
+    // This fresh read covers a scheduled check that has not started yet. Changes during it still set wake.
+    const scheduled = read && this.timer;
+    if (scheduled) { clearTimeout(scheduled); this.timer = undefined; }
     const held = live.plan;
     const task = this.run(live, method, input);
     live.running = task;
@@ -325,7 +330,7 @@ export class GuidedSync {
     try { preview = await task; }
     catch (error) {
       const safe = publicError(error);
-      if (this.live === live) live.problem = safe.message;
+      if (this.live === live) { live.problem = safe.message; if (scheduled) this.schedule(); }
       if (!read) throw safe;
     } finally {
       // Even a failed refresh while confirming consumes the review.
@@ -333,7 +338,7 @@ export class GuidedSync {
       live.progress = undefined;
       if (held !== live.plan) held?.release?.();
       live.running = undefined;
-      if (this.live === live && live.wake) { live.wake = false; this.schedule(); }
+      if (this.live === live && live.wake) { this.schedule(live.wake); live.wake = undefined; }
       if (this.live === live) this.deps.onChange?.();
     }
     if (this.live !== live && !read) throw stale();
