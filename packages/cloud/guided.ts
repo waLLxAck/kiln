@@ -848,11 +848,12 @@ export class GuidedSync {
     for (const row of view.rows) {
       const { itemId } = row, rule = rules[itemId];
       if (!rule) continue;
+      // A stale view (a failed read) can show an older Cloud version. Only a new approval here retires this one.
+      if (live.approvedHere.has(itemId) && row.local?.approved !== live.approvedHere.get(itemId)) live.approvedHere.delete(itemId);
       const here = live.approvedHere.get(itemId);
       let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
       if (task && !trusted && here && task.request.action === 'receive' && task.request.revision === here)
         task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
-      if (!task || task.request.revision !== here) live.approvedHere.delete(itemId);
       if (!task) { live.failed.delete(itemId); continue; }
       const { step, request } = task;
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
@@ -873,7 +874,7 @@ export class GuidedSync {
     if (ready.length > maxAutomaticBatch) this.schedule();
     for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
-      const changes = live.changed, approvedHere = live.approvedHere.get(itemId) === request.revision;
+      const changes = live.changed, approvedHere = request.action === 'receive' && live.approvedHere.get(itemId) === request.revision;
       const guard = () => {
         this.guard(live, true);
         if ((!approvedHere && !this.deps.writeTrust()) || changes !== live.changed) throw stale();

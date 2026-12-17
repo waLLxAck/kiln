@@ -55,7 +55,7 @@ The Windows summary counted 56 catalog calls in 97 minutes. Of the 42 with indiv
 
 A separate filesystem trace of an unchanged catalog counted 394 revision reads (257 MB) on the baseline. The working set exceeded the 32 MB parsed-revision cache. Reusing the rendered digest already computed for deployments reduced this to zero on the next scan. Facts are bound to the item, revision, guarded file location, device, inode, size, mtime and ctime. Changed files go through revision verification again. Approval, hold, release, consent and pre-write copy checks still run. A whole-catalog cache keyed by the installations stamp would miss edits deep inside an installed copy.
 
-Inventory now uses the digest observed when classifying each copy. This cut file stats under the skill folders from 15,616 to 7,808. Between items, the worker can answer job and settings polls. It defers the first other message until the scan returns. An individual large bundle can still delay a poll.
+Inventory now uses the digest observed when classifying each copy. This cut file stats under the skill folders from 15,616 to 7,808. Between items, the worker can answer job polls, which already ran beside the ordered queue. It defers the first other message, settings included, until the scan returns, so nothing overtakes a change or library switch queued earlier. An individual large bundle can still delay a poll.
 
 Startup reuses the initial item list for three migration checks, listing again if an earlier repair changed it. It also lists the archive root once before looking inside existing archives. Working files still need fingerprinting on open. Snapshots already coalesce identical queued requests and use watcher notifications to limit reconciliation.
 

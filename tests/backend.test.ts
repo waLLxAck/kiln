@@ -204,18 +204,20 @@ test('real worker: reads go between queued changes, and a change timed out befor
   }
 });
 
-test('a synchronous scan answers job and settings polls but yields the first change to normal dispatch in order', async () => {
+test('a synchronous scan answers job polls but yields the first other message, even settings, to normal dispatch in order', async () => {
   const { port1, port2 } = new MessageChannel();
   try {
     const received: string[] = [];
     const poll = scanPolls(port2, (request, direct) => received.push(`${direct ? 'poll' : 'queue'} ${request.id}`));
-    for (const [id, method] of ['agent.jobs', 'settings', 'items.update', 'settings'].entries())
+    for (const [id, method] of ['agent.jobs', 'settings', 'agent.jobs', 'items.update'].entries())
       port1.postMessage({ id, method: method === 'settings' ? method : 'rpc', args: [method] });
     poll(); poll();
-    assert.deepEqual(received, ['poll 0', 'poll 1']);
+    assert.deepEqual(received, ['poll 0']);
     await Promise.resolve();
-    assert.deepEqual(received, ['poll 0', 'poll 1', 'queue 2']);
+    assert.deepEqual(received, ['poll 0', 'queue 1']);
     poll();
-    assert.deepEqual(received, ['poll 0', 'poll 1', 'queue 2', 'poll 3']);
+    assert.deepEqual(received, ['poll 0', 'queue 1', 'poll 2']);
+    await Promise.resolve();
+    assert.deepEqual(received, ['poll 0', 'queue 1', 'poll 2', 'queue 3']);
   } finally { port1.close(); port2.close(); }
 });

@@ -533,10 +533,10 @@ async function guidedSync(t: TestContext, cwd: string, cloud: LocalCloud) {
     await check.poll(delivery).toBe('current');
     t.diagnostic('The unsigned receiver waited for local consent before updating. It rejected a declined and a reused token.');
 
-    // Publishing advanced the desktop approval, but its installation is still on the original release.
+    // Approving and sharing the update on the desktop also installed it there, without a second local review.
     // Removal should recognize that receipt while protecting a new, unreviewed edit on the laptop.
     const original = skillFile(desk, '.agents'), edited = skillFile(laptop, '.claude');
-    assert.equal(fs.readFileSync(original, 'utf8'), content);
+    await check.poll(() => fs.readFileSync(original, 'utf8')).toBe(content + 'Check the regression tests as well.\n');
     fs.appendFileSync(edited, 'A private machine edit.\n');
     const expected = fs.readFileSync(edited);
     await laptop.call('cloud.refresh');
@@ -555,7 +555,7 @@ async function guidedSync(t: TestContext, cwd: string, cloud: LocalCloud) {
       step.action === 'remove' && step.itemId === item.id)).toBe(true);
     assert.deepEqual(fs.readFileSync(edited), expected);
     assert.equal(fs.readFileSync(privateFile, 'utf8'), privateContent);
-    t.diagnostic('Recognized the older managed copy, removed it after confirmation and preserved the edited laptop copy.');
+    t.diagnostic('Recognized the managed copy, removed it after confirmation and preserved the edited laptop copy.');
   } finally {
     await Promise.all([desk.close(), laptop.close()]);
   }
