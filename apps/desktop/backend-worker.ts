@@ -19,10 +19,12 @@ setInterval(() => parentPort!.postMessage({ heartbeat: true }), 1000).unref();
 // Ordinary desktop actions are programmatic. Only explicit agent actions invoke a provider. The main process's remote-write gate
 // (cloud-gate.ts) is closed unless main handed this worker its buffer.
 const routerOptions = { log, composer: null, remoteWrites: sharedGate(workerData.remoteWrites) };
+/** Ordered calls received and not finished. A scan answers no poll while any is left, so none overtakes a change. */
+let ordered = 0;
 const open = (root: string) => {
   const started = Date.now(), workbench = new Workbench(root, workerData.local);
   workbench.diagnostics = log;
-  workbench.onScanProgress = scanPolls(parentPort!, dispatch);
+  workbench.onScanProgress = scanPolls(parentPort!, dispatch, () => ordered > 0);
   log('workbench.opened', { durationMs: Date.now() - started, warnings: workbench.warnings.length });
   return workbench;
 };
@@ -51,7 +53,7 @@ const reads = new Map<string, number[]>();
 const waiting = new Set<number>();
 /** Calls the main process gave up on before they began (it timed them out while this thread was busy): they never run. */
 const abandoned = new Set<number>();
-function dispatch(request: WorkerRequest, poll = false) {
+function dispatch(request: WorkerRequest) {
   if (request.abandon !== undefined) { if (waiting.has(request.abandon)) abandoned.add(request.abandon); return; }
   waiting.add(request.id);
   const run = async (all: number[] = [request.id]) => {
@@ -75,7 +77,6 @@ function dispatch(request: WorkerRequest, poll = false) {
         discovery.close(); router.fleet.stop(); wb.close(); wb = next; router = new Router(wb, routerOptions); agent = newAgentService(wb); discovery = discover();
         data = { local: wb.local, canonical: wb.canonical };
       } else if (request.method === 'paths') data = { local: wb.local, canonical: wb.canonical };
-      else if (request.method === 'settings') data = wb.settings();
       else if (request.method === 'rpc' && request.args[0] === 'locations.refresh') data = discovery.scan(true);
       else if (request.method === 'rpc' && request.args[0] === 'providers.install') {
         if (agent.running || agent.queued) throw new Error('Wait for active agent runs to finish before installing or updating a CLI.');
@@ -102,7 +103,7 @@ function dispatch(request: WorkerRequest, poll = false) {
       else if (request.method === 'rpc' && request.args[0] === 'agent.compareDiscard') data = agent.compareDiscard(request.args[1]);
       else if (request.method === 'rpc') data = await router.call(...request.args as [string, unknown]);
       else {
-        const allowed = ['saveSettings', 'snapshot', 'getRevision', 'observe', 'referencePath', 'importFile', 'importResource', 'addAttachment', 'removeAttachment', 'importLibrary', 'exportLibrary'];
+        const allowed = ['settings', 'saveSettings', 'snapshot', 'getRevision', 'observe', 'referencePath', 'importFile', 'importResource', 'addAttachment', 'removeAttachment', 'importLibrary', 'exportLibrary'];
         if (!allowed.includes(request.method)) throw new Error('Unsupported worker operation');
         data = await (wb as any)[request.method](...request.args);
       }
@@ -117,7 +118,6 @@ function dispatch(request: WorkerRequest, poll = false) {
   // Pure reads run beside the queue, after the messages already waiting have arrived, so a burst of identical ones (a snapshot
   // from each window and each focus) is read once.
   const name = requestName(request.method, request.args);
-  if (poll) { void run(); return; }
   if (pureReads.has(name)) {
     const key = JSON.stringify([request.method, request.args]), waiting = reads.get(key);
     if (waiting) { waiting.push(request.id); return; }
@@ -132,6 +132,6 @@ function dispatch(request: WorkerRequest, poll = false) {
   if (request.method === 'rpc' && ['agent.jobs', 'agent.job', 'agent.chatHistory', 'agent.compareThread', 'agent.models', 'agent.cancel', 'publish.jobs', 'github.status', 'github.repositories', 'github.kilnRepositories', 'github.defaultRepository', 'github.loginStatus', 'providers.detect', 'providers.updates', 'providers.install', 'settings.youtubeSources', 'repository.defaultParent', 'repository.inspect', 'sync.status', 'sync.fetch', 'fleet.view', 'repos.scan', 'repos.preview', 'repos.registries', 'repos.mine', 'usage.scan', 'usage.report', 'usage.item', 'usage.prices', 'git.sync', 'sync.pull', 'sync.push', 'git.merge', 'git.finishMerge', 'skills.sync', 'repos.import', 'repos.source'].includes(request.args[0])) void run();
   // Each queued call waits for the event loop to turn first, so calls the main process gave up on meanwhile (`abandon`) are known
   // before their turn, and reads asked meanwhile run between changes rather than after the whole queue.
-  else queue = queue.then(() => new Promise(resolve => setImmediate(resolve))).then(() => run());
+  else { ordered++; queue = queue.then(() => new Promise(resolve => setImmediate(resolve))).then(() => run()).finally(() => { ordered--; }); }
 }
 parentPort!.on('message', dispatch);

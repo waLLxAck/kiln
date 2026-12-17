@@ -667,6 +667,41 @@ test('an approval here lets only its own install skip a revoked write check, nev
   assert.ok(!a.writes.includes('cloudLocal.guidedRemove'));
 });
 
+test('on an unsigned build, an approval here outlasts a failed destination check, and the retry installs it without review', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('checked-here');
+  // The guide reads the catalog itself only to check destinations just before writing.
+  let failed = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog' && !failed) { failed = true; throw new Error('The library is busy.'); } };
+  const state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await until(cloud, () => failed, 'the failed destination check');
+  assert.ok(!fs.existsSync(a.copy('checked-here')));
+  a.guide.localChanged();
+  await until(cloud, () => fs.existsSync(a.copy('checked-here')), 'the retried install');
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
+test('on an unsigned build, a receive confirmed here uses up the approval, so a folder added later still waits for review', async t => {
+  const { a } = await pair(t);
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([], true, { installs: false, targetIds: [where('agents')] });
+  a.controls.signed = false;
+  const id = a.create('received-here');
+  await a.approved(id, 'core');
+  assert.ok(!fs.existsSync(a.copy('received-here')));
+  await a.choose([{ itemId: id, action: 'receive' }]);
+  assert.ok(fs.existsSync(a.copy('received-here')));
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  await a.choose([], true, { installs: true, targetIds: [where('agents'), where('claude')] });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'received-here', 'SKILL.md')));
+});
+
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
   const { a } = await pair(t);
   await a.choose([], true);

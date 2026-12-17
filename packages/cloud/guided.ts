@@ -709,6 +709,8 @@ export class GuidedSync {
     for (const [index, { choice, step, rule, ticket }] of items.entries()) {
       const { itemId } = choice;
       if (!outcomes[index]?.ok) continue;
+      // A transfer confirmed in a review also uses up an approval here, so it can't later skip review for another folder.
+      if (ticket) live.approvedHere.delete(itemId);
       if (rule) rules[itemId] = rule;
       if (choice.action === 'skip') {
         if (plan.bulk === 'local' || (!rule && view.rows.some(row => row.itemId === itemId && row.local))) local.privateIds[itemId] = true;
@@ -814,7 +816,8 @@ export class GuidedSync {
     const choice: GuideChoice = action === 'publish'
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
-    // Approval confirms publishing. Local installs still require this machine's signed-build policy or a separate preview.
+    // Approval confirms publishing, and installing this exact revision here (approvedHere). Other local changes still require
+    // this machine's signed-build policy or a separate preview.
     const item = await this.planItem(live, row, choice, [], true, input.reviewed);
     this.guard(live, true);
     if (action === 'publish') {
@@ -903,8 +906,9 @@ export class GuidedSync {
       }
       this.guard(live);
       outcomes.push(outcome);
-      live.approvedHere.delete(itemId);
       if (outcome.ok) {
+        // The approval here confirmed one transfer. A failed one (a busy library, say) keeps it for the retry.
+        live.approvedHere.delete(itemId);
         const local = structuredClone(live.local);
         this.remember(local, step, request.action !== 'remove');
         this.save(live, local);
