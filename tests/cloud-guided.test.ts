@@ -21,11 +21,13 @@ async function pair(t: TestContext) {
     const { wb, sync, m, home } = d, folder = m.folder;
     const notices: string[] = [], reports: (string[] | null)[] = [], writes: string[] = [];
     // `allowed`: live access and operator pauses, which bind an approval made here too. `signed`: build trust.
-    const controls = { signed: true, allowed: true, now: Date.now(), before: async (_method: string) => {} };
+    // `uploads`: when uploads last resumed after a pause, read by the guide and by Kiln Cloud sync's scope checks.
+    const controls = { signed: true, allowed: true, uploads: null as number | null, now: Date.now(), before: async (_method: string) => {} };
+    (sync as unknown as { deps: { uploadsSince?: () => number | null } }).deps.uploadsSince = () => controls.uploads;
     const start = () => new GuidedSync({
       sync, cloud: m.service, folder, library: () => wb.canonical, entitlement: () => 'active',
       writeTrust: () => controls.signed && controls.allowed, approvalTrust: () => controls.allowed,
-      notify: text => notices.push(text), now: () => controls.now,
+      notify: text => notices.push(text), now: () => controls.now, uploadsSince: () => controls.uploads,
       report: ids => { reports.push(ids); m.service.reportGuided(ids); },
       rpc: async (method, args) => {
         if (['cloudLocal.applyInstall', 'cloudLocal.guidedRemove'].includes(method)) writes.push(method);
@@ -866,6 +868,51 @@ test('on an unsigned build, a folder chosen while an approval is prepared sends 
   assert.ok(!fs.existsSync(a.copy('chosen-meanwhile')));
 });
 
+test('on an unsigned build, a folder chosen while an approval waits for a running check sends the install to review', async t => {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true, { targetIds: [where('agents'), where('claude')] });
+  a.controls.signed = false;
+  const id = a.create('chosen-while-waiting');
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: where('agents'), wanted: true });
+  await a.sync.refresh();
+  const state = await a.call('state');
+  // A check holds the guide while the approval for Agents alone arrives. Claude is chosen before the check ends.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let holding = false;
+  cloud.gate = async name => { if (name === 'distribution:current' && !holding) { holding = true; await held; } };
+  const checking = a.refresh();
+  await until(cloud, () => holding, 'the running check');
+  const approving = a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: where('claude'), wanted: true });
+  release();
+  cloud.gate = null;
+  await checking;
+  await approving;
+  const review = await a.refresh();
+  assert.match(review.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'chosen-while-waiting', 'SKILL.md')));
+  assert.ok(!fs.existsSync(a.copy('chosen-while-waiting')));
+});
+
+test('on an unsigned build, uploads paused and resumed during an approved install leave no stored failure', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('resumed-uploads');
+  // Uploads are paused and resumed while the destinations are checked, so the transfer's scope check stops it.
+  let resumed = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog' && !resumed) { resumed = true; a.controls.uploads = Date.now(); } };
+  const state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await until(cloud, () => resumed, 'the resumed uploads');
+  await until(cloud, async () => { await a.refresh(); return fs.existsSync(a.copy('resumed-uploads')); }, 'the install on the next check');
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
 test('on an unsigned build, a folder unchosen while an approved install is checked gets nothing', async t => {
   const { a, cloud } = await pair(t);
   await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true);
@@ -946,6 +993,32 @@ test('on an unsigned build, approving the same version again keeps the approval 
   a.guide.localChanged();
   await until(cloud, () => fs.existsSync(a.copy('approved-twice')), 'the retried install');
   assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
+test('on an unsigned build, an approval here is used up once its version is in place, however it got there', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([], true, { updates: false });
+  a.controls.signed = false;
+  const id = a.create('in-place'), first = a.wb.getItem(id).revision;
+  const content = () => fs.readFileSync(a.copy('in-place'), 'utf8');
+  await a.approved(id, 'core');
+  await until(cloud, () => fs.existsSync(a.copy('in-place')), 'the first install');
+  a.change(id, 'Second edition.');
+  assert.match((await a.approved(id, 'publish')).needsReview.find(s => s.itemId === id)?.problem ?? '', /Automatic updates are off/);
+  // Sync here installs the approved version outside the guide, and a check sees it in place.
+  const preview = await a.sync.call('cloudSync.syncPreview', { itemIds: [id] }) as { token: string | null };
+  await a.sync.call('cloudSync.syncApply', { token: preview.token, confirm: true });
+  assert.match(content(), /Second edition/);
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+  // History installs the first edition. Installing the second one again needs its own confirmation.
+  const agents = a.sync.view().targets.find(x => x.location === 'agents')!.targetId;
+  const plan = await a.router.call('deploy.plan', { itemId: id, revision: first, targetId: agents }) as { id: string; expectedState: string };
+  await a.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true });
+  assert.doesNotMatch(content(), /Second edition/);
+  await a.choose([], true, { updates: true });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(content(), /Second edition/);
 });
 
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
