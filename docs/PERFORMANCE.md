@@ -13,7 +13,7 @@ The default is one warmup and five measured iterations, written to `artifacts/be
 
 On a machine shared with other work, measure the two commits in turn (A B B A …) rather than one after the other. `--merge` pools the samples of several runs of one commit into one file, keeping the first run's warmup.
 
-The benchmark builds the desktop worker from source. Before importing Kiln it redirects the home, library, private files and test storage to a new temporary directory, removes client overrides and restricts Git to local files. The directory is removed on exit, including after Ctrl-C. If the process is killed outright, delete the leftover `kiln-bench-*` folder in the temporary directory. No account, credentials, real library or running desktop are needed.
+The benchmark builds the desktop worker from source. Before importing Kiln it redirects the home, library, private files and test storage to a new temporary directory, removes client overrides and restricts Git to local files. The directory is removed on exit, and normally after Ctrl-C too. If an interrupted or killed run leaves a `kiln-bench-*` folder in the temporary directory, delete it. No account, credentials, real library or running desktop are needed.
 
 ## Workload
 
