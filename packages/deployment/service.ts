@@ -400,8 +400,8 @@ export class DeploymentService {
    * under all four skill locations of each target's root. Existence comes from one listing per folder (`folders`), not a probe
    * per path. Null when the item's revision cannot be read or gives no folder name, as the installations list always skipped those.
    */
-  private present(item: Item, targets: Target[], folders: FolderIndex) {
-    let revision: RevisionFacts; try { revision = this.facts.get(item); } catch { return null; }
+  private present(item: Item, targets: Target[], folders: FolderIndex, revision = this.revisionFacts(item)) {
+    if (!revision) return null;
     const name = this.nameOf(item, revision); if (!name) return null;
     if (revision.kind === 'agent' && revision.problems.length) return null;
     const candidates = targets.filter(target => revision.kind !== 'agent' || (revision.provider === target.provider && !target.skillFolder)).map(target => ({ target, location: skillLocation(target), destination: this.destinationOf(target, name, revision) }));
@@ -420,6 +420,7 @@ export class DeploymentService {
     }
     return { revision, copies };
   }
+  private revisionFacts(item: Item) { try { return this.facts.get(item); } catch { return null; } }
   private scanned(itemId?: string | string[]) {
     return (Array.isArray(itemId) ? itemId.map(id => this.wb.getItem(id)) : itemId ? [this.wb.getItem(itemId)] : this.wb.listItems()).filter(item => ['skill', 'agent'].includes(item.kind));
   }
@@ -446,21 +447,23 @@ export class DeploymentService {
    * approved, and finally to the lowest item ID: never to whichever item the library happens to list first.
    */
   cloudInventory(): LocalInventory {
-    const approvals = this.wb.approvals(), items = new Map<string, { item: Item; name: string; title: string; approved: string | null }>();
-    for (const item of this.wb.listItems().filter(i => i.kind === 'skill')) {
-      let facts: RevisionFacts; try { facts = this.facts.get(item); } catch { continue; }
+    const { approvals, skills, copies: installed, digests, current } = this.cloudCopies();
+    const items = new Map<string, { item: Item; name: string; title: string; approved: string | null }>();
+    for (const item of skills) {
+      const facts = current.get(item.id); if (!facts || item.deletedAt) continue;
       const name = this.nameOf(item, facts); if (!name || name.length > 100) continue;
-      const approved = this.approvedFacts(item, approvals);
+      const approved = this.approvedFacts(item, approvals, facts);
       items.set(item.id, { item, name, title: approved?.hash === item.revision ? item.title.slice(0, 200) : '', approved: approved?.facts.rendered ?? null });
     }
+    this.facts.save();
     const locations = new Set<SkillLocation>(this.wb.targets().filter(t => t.scope === 'personal').map(t => skillLocation(t)));
     const folders = new Map<string, { copy: Installation & { location: typeof SKILL_LOCATIONS[number] }; name: string; digest: string | null; score: number }[]>();
-    for (const copy of this.installations()) {
+    for (const copy of installed) {
       const entry = items.get(copy.itemId), location = copy.location;
       if (!entry || copy.scope !== 'personal' || !location || location === 'custom') continue;
       const name = path.basename(copy.destination);
       if (!NAME.test(name) || name.length > 100) continue;
-      const digest = this.states.hash(copy.destination, copy.linked);
+      const digest = digests.get(copy)!;
       const score = (copy.receiptId !== null ? 8 : 0) + (digest !== null && digest === entry.approved ? 4 : 0) + (copy.matches ? 2 : 0) + (entry.approved !== null ? 1 : 0);
       const key = `${location}/${name}`;
       folders.set(key, [...(folders.get(key) ?? []), { copy: { ...copy, location }, name, digest, score }]);
@@ -489,12 +492,23 @@ export class DeploymentService {
     };
   }
   installations(itemId?: string | string[]): Installation[] {
-    const result: Installation[] = [];
-    const items = this.scanned(itemId), latest = this.receiptState().latest, targets = this.wb.targets();
-    const approvals = this.wb.approvals(), folders = new FolderIndex(), hashed = new Set<string>();
+    return this.scanCopies(this.scanned(itemId), this.wb.approvals(), itemId === undefined);
+  }
+  /** One consistent observation per copy: Cloud uses both the installation state and the digest that established it. */
+  cloudCopies() {
+    const items = this.wb.listItems(true).filter(i => i.kind === 'skill' || i.kind === 'agent'), approvals = this.wb.approvals();
+    const current = new Map<string, RevisionFacts>(), digests = new Map<Installation, string | null>();
+    const copies = this.scanCopies(items, approvals, true, { current, digests });
+    return { skills: items.filter(i => i.kind === 'skill'), approvals, copies, current, digests };
+  }
+  private scanCopies(items: Item[], approvals: Approval[], all: boolean, cloud?: { current: Map<string, RevisionFacts>; digests: Map<Installation, string | null> }) {
+    const result: Installation[] = [], latest = this.receiptState().latest, targets = this.wb.targets();
+    const folders = new FolderIndex(), hashed = new Set<string>();
     for (const item of items) {
-      const found = this.present(item, targets, folders); if (!found) continue;
-      const { revision, copies } = found;
+      const revision = this.revisionFacts(item); if (!revision) continue;
+      if (cloud) { cloud.current.set(item.id, revision); if (item.deletedAt) continue; }
+      const found = this.present(item, targets, folders, revision); if (!found) continue;
+      const { copies } = found;
       let approved: { hash: string; facts: RevisionFacts } | null | undefined;
       for (const { target, location, destination, linked } of copies) {
         const last = latest.get(destination);
@@ -503,11 +517,12 @@ export class DeploymentService {
         const current = this.states.hash(destination, linked); hashed.add(destination);
         if (owned && !linked && current !== null && current !== this.wrote(owned, current)) owned = this.settle(item, target, destination, owned, current, approvals) ?? owned;
         const state: Installation['state'] = owned ? (current === this.wrote(owned, current) ? 'installed' : 'drifted') : 'external';
-        const outdated = owned && state === 'installed' && this.behindFacts(item, target, destination, owned, approved === undefined ? approved = this.approvedFacts(item, approvals) : approved);
-        result.push({ itemId: item.id, targetId: target.id, provider: target.provider, location: revision.kind === 'skill' ? location : undefined, scope: target.scope, destination, state, linked, matches: current !== null && current === revision.rendered, receiptId: owned?.id ?? null, ...(outdated ? { outdated: true as const } : {}) });
+        const outdated = owned && state === 'installed' && this.behindFacts(item, target, destination, owned, approved === undefined ? approved = this.approvedFacts(item, approvals, revision) : approved);
+        const copy: Installation = { itemId: item.id, targetId: target.id, provider: target.provider, location: revision.kind === 'skill' ? location : undefined, scope: target.scope, destination, state, linked, matches: current !== null && current === revision.rendered, receiptId: owned?.id ?? null, ...(outdated ? { outdated: true as const } : {}) };
+        result.push(copy); cloud?.digests.set(copy, current);
       }
     }
-    this.facts.save(); this.states.save(itemId === undefined ? hashed : undefined);
+    this.facts.save(); this.states.save(all ? hashed : undefined);
     return result;
   }
   /**
@@ -965,11 +980,11 @@ export class DeploymentService {
     try { return this.wb.getRevision(itemId, hash); } catch { return null; }
   }
   /** `approvedRevision` as facts: what the installations list needs to tell an outdated copy, without reading the revision. */
-  private approvedFacts(item: Item, approvals: Approval[]): { hash: string; facts: RevisionFacts } | null {
+  private approvedFacts(item: Item, approvals: Approval[], current: RevisionFacts): { hash: string; facts: RevisionFacts } | null {
     const local = approvals.filter(a => a.itemId === item.id && a.trust === 'local');
     const hash = local.some(a => a.revision === item.revision) ? item.revision : local.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.revision;
     if (!hash) return null;
-    try { return { hash, facts: this.facts.get(item, hash) }; } catch { return null; }
+    try { return { hash, facts: hash === item.revision ? current : this.facts.get(item, hash) }; } catch { return null; }
   }
   /** Whether a copy Kiln wrote holds something other than the approved revision, which would be written to this same place. */
   private behindFacts(item: Item, target: Target, destination: string, owned: Receipt, approved: { hash: string; facts: RevisionFacts } | null) {
