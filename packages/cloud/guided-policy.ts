@@ -125,8 +125,10 @@ export function stepFor(row: SyncRow, action: GuideStep['action'], detail: strin
 /** An explicit choice of no places is also an override. Never fall back from a missing target to a default.
  * Kiln never writes through a link: a linked folder that already holds the version (the approved one, when
  * publishing) is left as it is, and counted in `linked`. */
+/** The folders a skill syncs to here: its own choice when it has one (even none), otherwise the defaults. */
+export const chosenTargets = (row: SyncRow, defaults: string[]) => row.placesChosen ? row.places.flatMap(p => p.targetId ? [p.targetId] : []) : defaults;
 export function destinations(row: SyncRow, defaults: string[], outgoing = false) {
-  const chosen = row.placesChosen ? row.places.flatMap(p => p.targetId ? [p.targetId] : []) : defaults;
+  const chosen = chosenTargets(row, defaults);
   const holds = (id: string) => row.copies.some(c => c.targetId === id && c.linked && ((outgoing ? c.matchesApproved : c.matchesCurrent)
     // A link to the copy in another chosen place gets the version when that copy does.
     || Boolean(c.via) && c.via !== id && chosen.includes(c.via!)));
