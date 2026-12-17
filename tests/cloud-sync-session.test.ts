@@ -124,3 +124,73 @@ test('one failed preview and one failed install leave the other target installab
   assert.equal(installed?.state, 'installed');
   assert.equal((await d.call<{ verified: boolean }>('cloudSync.verify', { receiptId: installed?.receiptId })).verified, true);
 });
+
+test('the local-change fallback waits for a matching catalog read, retries failure and covers later changes separately', async t => {
+  const { d } = await fixture(t);
+  let changed!: () => void, reads = 0, hold: Promise<void> | undefined;
+  const sync = new CloudSync({
+    folder: d.m.folder, library: () => d.wb.canonical, entitlement: () => 'active',
+    cloud: { state: () => d.m.service.state(), libraryAccess: () => d.m.service.libraryAccess(), ownerSession: () => d.m.service.ownerSession(),
+      onLocalChange(listener) { changed = listener; return () => {}; } },
+    rpc: async (method, args) => {
+      assert.equal(method, 'cloudLocal.catalog');
+      reads++;
+      const catalog = d.router.call(method, args);
+      await hold;
+      return catalog;
+    },
+  });
+  t.after(() => sync.close());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const block = () => {
+    changed();
+    let release!: () => void, reject!: (error: Error) => void;
+    hold = new Promise<void>((resolve, fail) => { release = resolve; reject = fail; });
+    const done = sync.refreshLocal();
+    hold = undefined;
+    t.mock.timers.tick(750);
+    return { done, release, reject };
+  };
+  const first = block();
+  assert.equal(reads, 1);
+  first.release(); await first.done;
+  const failed = block();
+  assert.equal(reads, 2);
+  failed.reject(new Error('read failed'));
+  await assert.rejects(failed.done, /read failed/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 3);
+  const last = block();
+  assert.equal(reads, 4);
+  d.wb.create({ kind: 'skill', title: 'New', content: skill('later', 'After the read began.') });
+  changed(); last.release(); await last.done;
+  t.mock.timers.tick(750);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 5);
+  assert.equal(sync.catalogSnapshot()?.skills.length, 2);
+});
+
+test('a fresh guided read absorbs a pending wake but a change during the read schedules another', async t => {
+  const { d } = await fixture(t);
+  const { GuidedSync } = await import('../packages/cloud/guided');
+  const guide = new GuidedSync({
+    sync: d.sync, folder: d.m.folder, cloud: d.m.service, library: () => d.wb.canonical,
+    entitlement: () => 'active', rpc: async (method, args) => d.router.call(method, args),
+    writeTrust: () => false, report: () => {},
+  });
+  t.after(() => guide.close());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(d.sync, 'refresh', async () => {});
+  const refresh = () => guide.call('cloudGuide.refresh', {});
+  const calls = t.mock.method(guide, 'call');
+  guide.cloudChanged();
+  await refresh();
+  t.mock.timers.tick(200);
+  assert.equal(calls.mock.callCount(), 1);
+  const running = refresh();
+  guide.localChanged();
+  await running;
+  t.mock.timers.tick(200);
+  assert.equal(calls.mock.callCount(), 3);
+  await calls.mock.calls[2].result;
+});

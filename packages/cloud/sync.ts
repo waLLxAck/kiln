@@ -369,15 +369,24 @@ export class CloudSync {
   /** Local changes so far, and how many of them the last completed catalog read began after. */
   private localSeq = 0;
   private readSeq = 0;
+  private reading?: { epoch: number; seq: number; done: Promise<unknown> };
   /** Cloud notices no longer reread the library, so local changes do: once things are quiet, and only if no read began since
    * (a guided batch installs many skills, then reads once). */
   private localChanged() {
     if (this.closed) return;
     this.localSeq++;
     if (this.localTimer) clearTimeout(this.localTimer);
-    this.localTimer = setTimeout(() => {
+    this.localTimer = setTimeout(async () => {
       this.localTimer = null;
       if (this.closed || !this.session() || this.readSeq >= this.localSeq) return;
+      // A guided refresh starts after 200 ms but a large scan can still be running at 750 ms.
+      // Only this fallback waits. Explicit reviews and checks before writes always get a fresh read.
+      const pending = this.reading;
+      if (pending?.epoch === this.epoch && pending.seq === this.localSeq) {
+        this.log('catalog.wait');
+        await pending.done.catch(() => {});
+        if (this.epoch !== pending.epoch || this.localSeq !== pending.seq || this.readSeq >= pending.seq) return;
+      }
       void this.refreshLocal().catch(() => {});
     }, 750);
     this.localTimer.unref?.();
@@ -535,9 +544,13 @@ export class CloudSync {
    * The library's catalog, cached only while the work that read it is current: a late one never describes the next library or
    * session. Without `work`, the read is bound to what is current when it starts.
    */
-  private async readCatalog(work: Work | LocalWork = this.live ? this.begin(this.live) : this.local()) {
+  private async readCatalog(work: Work | LocalWork = this.live ? this.begin(this.live) : this.local(), reason: 'refresh' | 'local' | 'publishPreview' | 'action' = 'action') {
     const seq = this.localSeq, previous = this.catalog;
-    const catalog = await this.deps.rpc('cloudLocal.catalog', {}) as Catalog;
+    this.log('catalog', { reason, localChanged: seq > this.readSeq });
+    const reading = this.reading = { seq, epoch: this.epoch, done: this.deps.rpc('cloudLocal.catalog', {}) };
+    let catalog: Catalog;
+    try { catalog = await reading.done as Catalog; }
+    finally { if (this.reading === reading) this.reading = undefined; }
     this.check(work);
     this.catalog = catalog;
     this.readSeq = Math.max(this.readSeq, seq);
@@ -620,7 +633,7 @@ export class CloudSync {
     if (!live) { this.changed(); return; }
     const work = this.begin(live);
     try {
-      const catalog = await this.readCatalog(work), libraryId = this.libraryIdOf(live, catalog);
+      const catalog = await this.readCatalog(work, 'refresh'), libraryId = this.libraryIdOf(live, catalog);
       if (['unknown', 'closed'].includes(this.access())) {
         this.choices = [];
         live.stopWatch?.(); live.stopWatch = null; live.watching = null;
@@ -851,7 +864,7 @@ export class CloudSync {
    */
   async publishPreview(itemId: string, { cached = false }: { cached?: boolean } = {}) {
     const live = this.require(), work = this.begin(live);
-    const catalog = cached && this.catalog ? this.catalog : await this.readCatalog(work);
+    const catalog = cached && this.catalog ? this.catalog : await this.readCatalog(work, 'publishPreview');
     const skill = catalog.skills.find(s => s.itemId === itemId) ?? refuse('ITEM_NOT_FOUND', 'This skill isn’t in this library.');
     const approved = skill.approved ?? refuse('APPROVAL_REQUIRED', 'Approve a revision of this skill on this machine first.');
     const preview = await this.deps.rpc('cloudLocal.previewFreeze', { itemId, revision: approved.revision }) as FreezePreview;
@@ -1284,7 +1297,7 @@ export class CloudSync {
   }
   /** Refresh the local side without triggering unrelated publication retries during a batch. */
   async refreshLocal() {
-    await this.readCatalog(this.begin(this.require()));
+    await this.readCatalog(this.begin(this.require()), 'local');
     this.changed();
   }
 
