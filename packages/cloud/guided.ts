@@ -872,12 +872,27 @@ export class GuidedSync {
     await this.reconcile(live, this.deps.sync.view());
   }
 
-  /** Whether this machine's approval covers a transfer: a receive of that exact revision into folders synced when it was given. */
-  private approvedTransfer(live: Live, request: TransferRequest) {
+  /** Whether this machine's approval covers writing a revision into a folder: one synced when it was given, not yet written, and
+   * where its saved mapping still holds (checked against a fresh catalog just before writing). */
+  private covers(live: Live, itemId: string, revision: string, targetId: string) {
+    const here = live.approvedHere.get(itemId);
+    return Boolean(here && here.revision === revision && here.targets[targetId] !== undefined && here.targets[targetId] === live.local.mappings[targetId]);
+  }
+  /** Whether this machine's approval may cover a transfer: a receive of that exact revision, each folder either covered or (as the
+   * view shows) holding it already. The transfer's preview then names the folders it writes, and each of those must be covered. */
+  private approvedTransfer(live: Live, request: TransferRequest, row: SyncRow) {
     const here = live.approvedHere.get(request.itemId);
     return Boolean(here && this.deps.approvalTrust?.() && request.action === 'receive' && request.revision === here.revision
-      // Writes go only where the saved mapping still holds (checked against a fresh catalog just before writing).
-      && request.targetIds.every(id => here.targets[id] !== undefined && here.targets[id] === live.local.mappings[id]));
+      && request.targetIds.every(id => this.covers(live, request.itemId, request.revision, id) || (row.cloud.current?.revision === here.revision
+        && row.copies.some(c => c.targetId === id && (c.current || c.matchesCurrent)))));
+  }
+  /** That revision is in place in these folders, however it got there: an approval here no longer covers them. */
+  private usedUp(live: Live, itemId: string, revision: string, targetIds: string[]) {
+    const here = live.approvedHere.get(itemId);
+    if (!here || here.revision !== revision || !targetIds.some(id => id in here.targets)) return;
+    const targets = Object.fromEntries(Object.entries(here.targets).filter(([id]) => !targetIds.includes(id)));
+    if (Object.keys(targets).length) live.approvedHere.set(itemId, { revision, targets });
+    else live.approvedHere.delete(itemId);
   }
 
   private async reconcile(live: Live, view: SyncView) {
@@ -885,18 +900,18 @@ export class GuidedSync {
     const review: GuideStep[] = [], outcomes: GuideOutcome[] = [];
     const { version } = live.distribution, rules = this.rules(live);
     const trusted = this.deps.writeTrust();
-    const ready: (Task & { key: string })[] = [];
+    const ready: (Task & { key: string; row: SyncRow })[] = [];
     for (const row of view.rows) {
       const { itemId } = row, rule = rules[itemId];
       if (!rule) continue;
-      // A stale view (a failed read) can show an older Cloud version, so only a new approval here retires this one, or that
-      // version shown in place in every folder it covers, however it got there (whatever another folder still waits for).
+      // A stale view (a failed read) can show an older Cloud version, so only a new approval here retires this one. That version
+      // shown in place in a folder it covers, however it got there, uses up that folder (whatever another still waits for).
       const here = live.approvedHere.get(itemId);
-      if (here && (row.local?.approved !== here.revision || (row.cloud.current?.revision === here.revision
-        && Object.keys(here.targets).every(id => row.copies.some(c => c.targetId === id && (c.current || c.matchesCurrent))))))
-        live.approvedHere.delete(itemId);
+      if (here && row.local?.approved !== here.revision) live.approvedHere.delete(itemId);
+      else if (here && row.cloud.current?.revision === here.revision)
+        this.usedUp(live, itemId, here.revision, row.copies.filter(c => c.current || c.matchesCurrent).map(c => c.targetId));
       let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
-      if (task && !trusted && this.approvedTransfer(live, task.request)) task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
+      if (task && !trusted && this.approvedTransfer(live, task.request, row)) task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
       if (!task) {
         // Nothing to write: the approved version is already in place here, however it got there. That used up the approval.
         if (here && row.cloud.current?.revision === here.revision) live.approvedHere.delete(itemId);
@@ -909,7 +924,7 @@ export class GuidedSync {
       if (failure?.key === key && !step.problem) Object.assign(step, { problem: failure.problem }, failure.review ? { review: failure.review } : {});
       if (view.readOnly) step.problem ||= 'Check your Kiln Cloud access before syncing.';
       if (step.problem) review.push(step);
-      else ready.push({ ...task, key });
+      else ready.push({ ...task, key, row });
     }
     for (const [itemId, refused] of live.refused) {
       const row = view.rows.find(r => r.itemId === itemId);
@@ -920,10 +935,10 @@ export class GuidedSync {
     // Collect all review items even if a live change interrupts the first transfer.
     live.review = review;
     if (ready.length > maxAutomaticBatch) this.schedule();
-    for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
+    for (const { step, request, key, row } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
       const changes = live.changed, places = live.places, uploads = this.deps.uploadsSince?.() ?? null;
-      const approvedHere = this.approvedTransfer(live, request);
+      const approvedHere = this.approvedTransfer(live, request, row);
       const allowed = () => this.deps.writeTrust() || (approvedHere && Boolean(this.deps.approvalTrust?.()));
       // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too, and so
       // do a folder choice made since the view was read and uploads paused and resumed meanwhile (the transfer's scope check).
@@ -938,6 +953,10 @@ export class GuidedSync {
         const ticket = await this.transfers.preview(request, guard);
         guard();
         if (ticket.step.problem) outcome = result(ticket.step, false);
+        // Writes on an approval here go only into folders it still covers: not one it already updated, which may hold another
+        // version by now (History, say).
+        else if (!this.deps.writeTrust() && !this.transfers.writes(ticket).every(id => this.covers(live, itemId, request.revision, id)))
+          outcome = result({ ...step, problem: 'This build requires local review. Review and confirm the changes here.' }, false);
         else {
           // Re-read the signed assignment just before writing. A live invalidation during apply also trips the guard.
           await this.read(live, version);
@@ -947,7 +966,7 @@ export class GuidedSync {
             guard();
             if (request.targetIds.some(id => catalog.targets.find(t => t.targetId === id)?.mapping !== live.local.mappings[id])) throw stale();
           }
-          outcome = await this.transfers.apply(ticket, guard, { batch: true });
+          outcome = await this.transfers.apply(ticket, guard, { batch: true, written: id => this.usedUp(live, itemId, request.revision, [id]) });
         }
       } catch (error) {
         this.guard(live);
