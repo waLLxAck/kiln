@@ -31,7 +31,7 @@ import { electronSecretBox } from '../../packages/cloud/vault';
 import { chooseRecoveryFile, confirmFreshStart, saveRecoveryFile } from './recovery-dialogs';
 import { reportTriggers } from '../../packages/fleet/triggers';
 import { inventoryRpc, paletteMayCall } from './call-policy';
-import { confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from './guided-policy';
+import { approvedWritesAllowed, confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from './guided-policy';
 import { Sharing, SharingError, carriesShareLink, convexGuestApi } from './sharing';
 import { CloudSync, SyncError, type SyncDeps } from '../../packages/cloud/sync';
 import { GuidedSync } from '../../packages/cloud/guided';
@@ -558,8 +558,11 @@ if (singleInstance) void app.whenReady().then(async () => {
   const server = connection.view();
   let trustedBuild = false, checkingBuild = false;
   // Never open RemoteWriteController for sync. Unattended work also requires the current operator's permission.
-  const writeTrust = () => !quitting && !suspended && !switchingLibrary && !connection.changing && guidedWritesAllowed(
+  const settled = () => !quitting && !suspended && !switchingLibrary && !connection.changing;
+  const writeTrust = () => settled() && guidedWritesAllowed(
     trustedBuild, !!server?.hostedPilot, cloudAccess?.entitlement() ?? 'unknown', cloudAccess?.currentAccess() ?? null);
+  // What an approval made on this machine may write without that trust (guided.ts approvedHere).
+  const approvalTrust = () => settled() && approvedWritesAllowed(cloudAccess?.entitlement() ?? 'unknown', cloudAccess?.currentAccess() ?? null);
   let lastBinding = '';
   const wakeGuide = () => {
     const state = cloud?.state();
@@ -645,7 +648,7 @@ if (singleInstance) void app.whenReady().then(async () => {
   };
   cloudSync = new CloudSync(syncDeps);
   guidedSync = new GuidedSync({
-    ...syncDeps, sync: cloudSync, writeTrust, notify: notifySynced,
+    ...syncDeps, sync: cloudSync, writeTrust, approvalTrust, notify: notifySynced,
     report: ids => cloud!.reportGuided(ids, ids?.length ? cloudSync!.libraryId() : null),
   });
   cloudConflicts = new CloudConflicts({ ...syncDeps, sync: cloudSync, guide: guidedSync });

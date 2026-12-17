@@ -20,10 +20,12 @@ async function pair(t: TestContext) {
   const desktop = (d: Desk) => {
     const { wb, sync, m, home } = d, folder = m.folder;
     const notices: string[] = [], reports: (string[] | null)[] = [], writes: string[] = [];
-    const controls = { signed: true, now: Date.now(), before: async (_method: string) => {} };
+    // `allowed`: live access and operator pauses, which bind an approval made here too. `signed`: build trust.
+    const controls = { signed: true, allowed: true, now: Date.now(), before: async (_method: string) => {} };
     const start = () => new GuidedSync({
       sync, cloud: m.service, folder, library: () => wb.canonical, entitlement: () => 'active',
-      writeTrust: () => controls.signed, notify: text => notices.push(text), now: () => controls.now,
+      writeTrust: () => controls.signed && controls.allowed, approvalTrust: () => controls.allowed,
+      notify: text => notices.push(text), now: () => controls.now,
       report: ids => { reports.push(ids); m.service.reportGuided(ids); },
       rpc: async (method, args) => {
         if (['cloudLocal.applyInstall', 'cloudLocal.guidedRemove'].includes(method)) writes.push(method);
@@ -813,6 +815,81 @@ test('on an unsigned build, an approval here covers only the folders synced when
   const added = await a.refresh();
   assert.match(added.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
   assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'synced-here', 'SKILL.md')));
+});
+
+test('on an unsigned build, an operator’s pause during an approved install stops it, and the approval waits for access to return', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('paused-here');
+  // Commands are paused while the destinations are checked, just before writing.
+  let paused = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog' && !paused) { paused = true; a.controls.allowed = false; } };
+  const state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await until(cloud, () => paused, 'the pause');
+  a.guide.localChanged();
+  await until(cloud, async () => Boolean((await a.refresh()).needsReview.some(s => s.itemId === id)), 'the held install');
+  assert.ok(!a.writes.includes('cloudLocal.applyInstall'));
+  assert.ok(!fs.existsSync(a.copy('paused-here')));
+  a.controls.allowed = true;
+  a.guide.localChanged();
+  await until(cloud, () => fs.existsSync(a.copy('paused-here')), 'the install once access returns');
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
+test('on an unsigned build, an approval here covers the folders as they were when it was given, even if one moves while it publishes', async t => {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  const claude = where('claude');
+  await a.choose([{ itemId: a.create('shared-first'), action: 'core' }], true, { targetIds: [where('agents'), claude] });
+  const record = path.join(a.wb.local, 'targets', claude + '.json'), original = fs.readFileSync(record, 'utf8');
+  let at = Date.now() / 1000;
+  const touch = () => { at += 10; fs.utimesSync(path.dirname(record), at, at); };
+  const point = async (text: string) => {
+    fs.rmSync(record); touch(); a.wb.targets();
+    fs.writeFileSync(record, text); touch();
+    await a.sync.refresh();
+  };
+  const moved = path.join(a.home, 'moved');
+  fs.mkdirSync(moved);
+  await point(JSON.stringify({ ...JSON.parse(original), root: moved }));
+  a.controls.signed = false;
+  const id = a.create('moved-while-publishing');
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: claude, wanted: true });
+  // Approved while Claude points to the moved folder. It returns to the folder confirmed at setup during publication.
+  let returned = false;
+  cloud.gate = async name => { if (name === 'releases:publish' && !returned) { returned = true; await point(original); } };
+  await a.approved(id, 'core');
+  cloud.gate = null;
+  assert.ok(returned);
+  await a.sync.call('cloudSync.place', { itemId: id, targetId: claude, wanted: true });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.ok(!fs.existsSync(path.join(a.home, '.claude', 'skills', 'moved-while-publishing', 'SKILL.md')));
+});
+
+test('on an unsigned build, approving the same version again keeps the approval here when there is nothing to publish', async t => {
+  const { a, cloud } = await pair(t);
+  await a.choose([], true);
+  a.controls.signed = false;
+  const id = a.create('approved-twice');
+  // The first install fails on a busy library, so the approval waits for a retry.
+  let failed = false;
+  a.controls.before = async method => { if (method === 'cloudLocal.catalog' && !failed) { failed = true; throw new Error('The library is busy.'); } };
+  let state = await a.call('state');
+  await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'core', confirm: true });
+  await until(cloud, () => failed, 'the failed destination check');
+  assert.ok(!fs.existsSync(a.copy('approved-twice')));
+  // The same version, approved again, has nothing to publish.
+  state = await a.call('state');
+  const again = await a.call('afterApproval', { itemId: id, revision: a.wb.getItem(id).revision, version: state.version, action: 'publish', confirm: true });
+  assert.match(again.outcomes.find(o => o.itemId === id && !o.ok)?.detail ?? '', /Already current/);
+  a.guide.localChanged();
+  await until(cloud, () => fs.existsSync(a.copy('approved-twice')), 'the retried install');
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
 });
 
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
