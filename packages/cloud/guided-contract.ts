@@ -77,7 +77,10 @@ export type TransferRequest = {
 export type TransferTicket = { step: GuideStep; opaque: unknown };
 export interface GuideTransfers {
   preview(request: TransferRequest, guard: () => void): Promise<TransferTicket>;
-  /** A `batch` transfer leaves the per-skill rereads to its caller, which reads the library and its heads once afterwards. */
-  apply(ticket: TransferTicket, guard: () => void, options?: { batch?: boolean }): Promise<GuideOutcome>;
+  /** The targets a previewed transfer will write, from the destinations it saw (apply checks they are unchanged first). */
+  writes(ticket: TransferTicket): string[];
+  /** A `batch` transfer leaves the per-skill rereads to its caller, which reads the library and its heads once afterwards.
+   * `written` hears of each folder as it is written, so a transfer that stops partway still tells which ones changed. */
+  apply(ticket: TransferTicket, guard: () => void, options?: { batch?: boolean; written?: (targetId: string) => void }): Promise<GuideOutcome>;
 }
 export type { DistributionMap, DistributionRule };

@@ -212,7 +212,9 @@ export class GuidedTransfer implements GuideTransfers {
     return ticket;
   }
 
-  async apply(ticket: TransferTicket, guard: () => void, { batch = false }: { batch?: boolean } = {}): Promise<GuideOutcome> {
+  writes(ticket: TransferTicket) { return this.plans.get(ticket)?.writes.map(copy => copy.targetId) ?? []; }
+
+  async apply(ticket: TransferTicket, guard: () => void, { batch = false, written }: { batch?: boolean; written?: (targetId: string) => void } = {}): Promise<GuideOutcome> {
     const plan = this.plans.get(ticket);
     this.plans.delete(ticket);
     const { itemId, title } = ticket.step;
@@ -273,6 +275,7 @@ export class GuidedTransfer implements GuideTransfers {
           check(applied.check.verified && applied.check.actual === rendered && applied.check.revision === revision);
         }
         completed++;
+        written?.(copy.targetId);
       }
       authorize();
       // Reading the library costs over a second on Windows, so a batch reads it once at the end.

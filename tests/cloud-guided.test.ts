@@ -1051,6 +1051,56 @@ test('on an unsigned build, an approval here is used up once its version is in e
   assert.doesNotMatch(content(), /Second edition/);
 });
 
+/** Unsigned, syncing to Agents and Claude: the first edition is in both, and the second, approved here, reaches Agents alone. */
+async function partly(t: TestContext) {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([], true, { targetIds: [where('agents'), where('claude')] });
+  a.controls.signed = false;
+  const id = a.create('partly-written'), first = a.wb.getItem(id).revision;
+  const agents = () => fs.readFileSync(a.copy('partly-written'), 'utf8');
+  const claude = () => fs.readFileSync(path.join(a.home, '.claude', 'skills', 'partly-written', 'SKILL.md'), 'utf8');
+  await a.approved(id, 'core');
+  await until(cloud, () => fs.existsSync(a.copy('partly-written')) && fs.existsSync(path.join(a.home, '.claude', 'skills', 'partly-written', 'SKILL.md')), 'the first install');
+  // Writing Claude fails once, after Agents was written.
+  const route = a.router.call.bind(a.router);
+  let failed = false;
+  a.router.call = (async (method: string, args: unknown) => {
+    if (method === 'cloudLocal.applyInstall' && !failed && (args as { targetId?: string }).targetId === where('claude')) {
+      failed = true; throw new Error('The folder is busy.');
+    }
+    return route(method, args);
+  }) as typeof a.router.call;
+  a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  await until(cloud, () => failed, 'the failed Claude write');
+  a.router.call = route;
+  assert.match(agents(), /Second edition/);
+  assert.doesNotMatch(claude(), /Second edition/);
+  return { a, cloud, id, first, agents, claude, where };
+}
+
+test('on an unsigned build, an approval here retries a folder its transfer did not reach', async t => {
+  const { a, cloud, id, claude } = await partly(t);
+  a.guide.localChanged();
+  await until(cloud, () => claude().includes('Second edition.'), 'the retried Claude install');
+  assert.deepEqual((await a.refresh()).needsReview.filter(s => s.itemId === id), []);
+});
+
+test('on an unsigned build, an approval here never writes again into a folder it already updated', async t => {
+  const { a, id, first, agents, claude, where } = await partly(t);
+  // History installs the first edition into Agents before the retry.
+  const plan = await a.router.call('deploy.plan', { itemId: id, revision: first, targetId: where('agents') }) as { id: string; expectedState: string };
+  await a.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true });
+  a.guide.localChanged();
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(agents(), /Second edition/);
+  assert.doesNotMatch(claude(), /Second edition/);
+});
+
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
   const { a } = await pair(t);
   await a.choose([], true);
