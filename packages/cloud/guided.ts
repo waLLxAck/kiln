@@ -889,9 +889,12 @@ export class GuidedSync {
     for (const row of view.rows) {
       const { itemId } = row, rule = rules[itemId];
       if (!rule) continue;
-      // A stale view (a failed read) can show an older Cloud version. Only a new approval here retires this one.
+      // A stale view (a failed read) can show an older Cloud version, so only a new approval here retires this one, or that
+      // version shown in place in every folder it covers, however it got there (whatever another folder still waits for).
       const here = live.approvedHere.get(itemId);
-      if (here && row.local?.approved !== here.revision) live.approvedHere.delete(itemId);
+      if (here && (row.local?.approved !== here.revision || (row.cloud.current?.revision === here.revision
+        && Object.keys(here.targets).every(id => row.copies.some(c => c.targetId === id && (c.current || c.matchesCurrent))))))
+        live.approvedHere.delete(itemId);
       let task = proposedTask(row, rule, live.device, live.local, live.mappings, trusted);
       if (task && !trusted && this.approvedTransfer(live, task.request)) task = proposedTask(row, rule, live.device, live.local, live.mappings, true);
       if (!task) {

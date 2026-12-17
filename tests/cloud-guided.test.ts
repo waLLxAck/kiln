@@ -1021,6 +1021,36 @@ test('on an unsigned build, an approval here is used up once its version is in p
   assert.doesNotMatch(content(), /Second edition/);
 });
 
+test('on an unsigned build, an approval here is used up once its version is in every folder it covers, while another folder still waits', async t => {
+  const { a, cloud } = await pair(t);
+  a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
+  await a.sync.refresh();
+  const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
+  await a.choose([], true, { updates: false, targetIds: [where('agents')] });
+  a.controls.signed = false;
+  const id = a.create('covered-folders'), first = a.wb.getItem(id).revision;
+  const content = () => fs.readFileSync(a.copy('covered-folders'), 'utf8');
+  await a.approved(id, 'core');
+  await until(cloud, () => fs.existsSync(a.copy('covered-folders')), 'the first install');
+  a.change(id, 'Second edition.');
+  assert.match((await a.approved(id, 'publish')).needsReview.find(s => s.itemId === id)?.problem ?? '', /Automatic updates are off/);
+  // Claude becomes a default folder, so the skill has a folder still waiting for review.
+  await a.choose([], true, { updates: false, targetIds: [where('agents'), where('claude')] });
+  // Sync here installs the approved version into Agents, and a check sees it there.
+  const preview = await a.sync.call('cloudSync.syncPreview', { itemIds: [id] }) as { token: string | null };
+  await a.sync.call('cloudSync.syncApply', { token: preview.token, confirm: true });
+  assert.match(content(), /Second edition/);
+  assert.ok((await a.refresh()).needsReview.some(s => s.itemId === id));
+  // History installs the first edition into Agents. Claude stops being a default and updates are turned on.
+  const plan = await a.router.call('deploy.plan', { itemId: id, revision: first, targetId: where('agents') }) as { id: string; expectedState: string };
+  await a.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true });
+  assert.doesNotMatch(content(), /Second edition/);
+  await a.choose([], true, { updates: true, targetIds: [where('agents')] });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(content(), /Second edition/);
+});
+
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {
   const { a } = await pair(t);
   await a.choose([], true);
