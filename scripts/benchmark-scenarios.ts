@@ -146,6 +146,12 @@ async function guided(rpc: SyncDeps['rpc'], root: string, fixture: Run['fixture'
     const approved = await call('cloudGuide.afterApproval', { itemId: next.id, revision: next.revision, version: applied.version, action: 'core', confirm: true });
     assert.deepEqual(approved.outcomes.map(o => o.ok), [true]);
     assert.equal(sync.view().rows.filter(r => r.relation === 'same').length, 2);
+    if (index === 0) {
+      // The warmup approves it first, so its install here is checked once (unmeasured). Later rounds find that copy in place.
+      const settled = await guide.call('cloudGuide.refresh', {}) as GuideState;
+      assert.deepEqual(settled.needsReview.filter(s => s.itemId === next.id), []);
+      assert.match(fs.readFileSync(path.join(process.env.HOME!, '.agents', 'skills', next.title, 'SKILL.md'), 'utf8'), /Check the evidence for example/);
+    }
     console.log('Catalog reads across guided actions', reads);
   } finally { guide.close(); sync.close(); await m.service.close(); }
 }
