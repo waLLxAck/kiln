@@ -1051,35 +1051,44 @@ test('on an unsigned build, an approval here is used up once its version is in e
   assert.doesNotMatch(content(), /Second edition/);
 });
 
-/** Unsigned, syncing to Agents and Claude: the first edition is in both, and the second, approved here, reaches Agents alone. */
-async function partly(t: TestContext) {
+/** Unsigned, syncing to Agents and Claude: the first edition is in both, and the second, approved here, reaches Agents alone.
+ * `landed`: Agents' install call fails after its files are written. `reviewed`: Confirm and sync runs it, not the guide. */
+async function partly(t: TestContext, { landed = false, reviewed = false } = {}) {
   const { a, cloud } = await pair(t);
   a.wb.enroll({ name: 'Claude', provider: 'claude', profile: 'Local', root: a.home, scope: 'personal' });
   await a.sync.refresh();
   const where = (location: string) => a.sync.view().targets.find(x => x.location === location)!.targetId;
-  await a.choose([], true, { targetIds: [where('agents'), where('claude')] });
+  const both = [where('agents'), where('claude')];
+  await a.choose([], true, { targetIds: both });
   a.controls.signed = false;
   const id = a.create('partly-written'), first = a.wb.getItem(id).revision;
   const agents = () => fs.readFileSync(a.copy('partly-written'), 'utf8');
   const claude = () => fs.readFileSync(path.join(a.home, '.claude', 'skills', 'partly-written', 'SKILL.md'), 'utf8');
   await a.approved(id, 'core');
   await until(cloud, () => fs.existsSync(a.copy('partly-written')) && fs.existsSync(path.join(a.home, '.claude', 'skills', 'partly-written', 'SKILL.md')), 'the first install');
-  // Writing Claude fails once, after Agents was written.
+  if (reviewed) await a.choose([], true, { targetIds: both, updates: false });
   const route = a.router.call.bind(a.router);
   let failed = false;
   a.router.call = (async (method: string, args: unknown) => {
-    if (method === 'cloudLocal.applyInstall' && !failed && (args as { targetId?: string }).targetId === where('claude')) {
-      failed = true; throw new Error('The folder is busy.');
+    const target = (args as { targetId?: string }).targetId;
+    if (method === 'cloudLocal.applyInstall' && !failed && target === where(landed ? 'agents' : 'claude')) {
+      failed = true;
+      if (landed) await route(method, args);
+      throw new Error('The folder is busy.');
     }
     return route(method, args);
   }) as typeof a.router.call;
   a.change(id, 'Second edition.');
   await a.approved(id, 'publish');
-  await until(cloud, () => failed, 'the failed Claude write');
+  if (reviewed) {
+    const plan = await a.preview([{ itemId: id, action: 'receive' }]);
+    await a.apply(plan);
+  }
+  await until(cloud, () => failed, 'the failed write');
   a.router.call = route;
   assert.match(agents(), /Second edition/);
   assert.doesNotMatch(claude(), /Second edition/);
-  return { a, cloud, id, first, agents, claude, where };
+  return { a, cloud, id, first, agents, claude, where, both };
 }
 
 test('on an unsigned build, an approval here retries a folder its transfer did not reach', async t => {
@@ -1099,6 +1108,26 @@ test('on an unsigned build, an approval here never writes again into a folder it
   assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
   assert.doesNotMatch(agents(), /Second edition/);
   assert.doesNotMatch(claude(), /Second edition/);
+});
+
+test('on an unsigned build, an approval here never writes again into a folder whose install call failed after writing it', async t => {
+  const { a, id, first, agents, where } = await partly(t, { landed: true });
+  const plan = await a.router.call('deploy.plan', { itemId: id, revision: first, targetId: where('agents') }) as { id: string; expectedState: string };
+  await a.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true });
+  a.guide.localChanged();
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(agents(), /Second edition/);
+});
+
+test('on an unsigned build, a reviewed transfer that stops partway uses up the approval in the folders it wrote', async t => {
+  const { a, id, first, agents, where, both } = await partly(t, { reviewed: true });
+  const plan = await a.router.call('deploy.plan', { itemId: id, revision: first, targetId: where('agents') }) as { id: string; expectedState: string };
+  await a.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true });
+  await a.choose([], true, { targetIds: both, updates: true });
+  const held = await a.refresh();
+  assert.match(held.needsReview.find(s => s.itemId === id)?.problem ?? '', /local review/);
+  assert.doesNotMatch(agents(), /Second edition/);
 });
 
 test('a linked folder that already holds the approved version stays synced after approval, without a review item', async t => {

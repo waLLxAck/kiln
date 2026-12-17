@@ -10,7 +10,8 @@ export function guidedWritesAllowed(trusted: boolean, pilot: boolean, entitlemen
 }
 /**
  * A person's approval on this machine is the local confirmation an unsigned build or the hosted pilot asks for, so it may
- * stand in for those, and for the pilot's standing pause of remote requests. Live access and an operator's pause still hold.
+ * stand in for those, and for the pilot's pause of remote requests. The pilot reports its standing pause and an operator's pause of
+ * remote requests alike, so there both give way to an approval. Live access and paused uploads still hold everywhere.
  */
 export function approvedWritesAllowed(entitlement: SyncEntitlement, access: CloudAccess | null) {
   return entitlement === 'active' && !!access && !access.closing && access.can.request && access.can.publish
