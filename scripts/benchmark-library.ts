@@ -43,6 +43,14 @@ if (values.compare) {
   // Each round installs a different one of 17 setup skills, the warmup included. Pool several runs (--merge) for more samples.
   assert(Number.isInteger(iterations) && iterations >= 1 && iterations <= 16, 'Use 1 to 16 iterations');
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-bench-')));
+  // `finally` does not run when the run is stopped, so remove the fixture here too. `npm run bench` starts this with
+  // `node --import tsx`: the tsx command kills a script that doesn't answer a signal within 30 ms, as during the seed.
+  const stopped = (signal: NodeJS.Signals) => {
+    try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); } catch { console.error(`Remove ${temp} by hand.`); }
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  // Keep listening: npm passes the signal on as well, and with no listener left the second one would end the process mid-removal.
+  process.on('SIGINT', stopped).on('SIGTERM', stopped);
   try {
     // Set these before importing any application or test code, including the worker's inherited environment.
     for (const key of Object.keys(process.env)) if (/^(KILN_|GIT_|GH_|GITHUB_|CODEX_|CLAUDE_|COPILOT_|XDG_)/i.test(key)) delete process.env[key];

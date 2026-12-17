@@ -668,9 +668,10 @@ export class GuidedSync {
     const guard = () => this.guard(live, true);
     if (item.step.problem) return result(item.step, false);
     if (!item.ticket) return result(item.step, true);
+    const { itemId, revision } = item.step;
     try {
       guard();
-      return await this.transfers.apply(item.ticket, guard, { batch: true });
+      return await this.transfers.apply(item.ticket, guard, { batch: true, written: id => this.usedUp(live, itemId, revision ?? '', [id]) });
     } catch (error) {
       guard();
       return result(item.step, false, publicError(error).message);
@@ -718,6 +719,7 @@ export class GuidedSync {
       outcomes[index] = await this.perform(live, item);
       // A transfer confirmed in a review uses up an approval here, even if a later item stops the batch.
       if (item.ticket && outcomes[index].ok) live.approvedHere.delete(item.choice.itemId);
+      else if (item.ticket && live.approvedHere.has(item.choice.itemId)) await this.inPlace(live, item.choice.itemId, step.revision ?? '');
       this.guard(live, true);
       if (item.ticket && !step.problem) this.progress(live, ++done, transfers);
     };
@@ -894,6 +896,15 @@ export class GuidedSync {
     if (Object.keys(targets).length) live.approvedHere.set(itemId, { revision, targets });
     else live.approvedHere.delete(itemId);
   }
+  /** After a failed transfer: a folder can hold the new version though its call failed (a later step of that call did). Read
+   * the library again, so folders it is in now no longer count as approved for another write. */
+  private async inPlace(live: Live, itemId: string, revision: string) {
+    await this.deps.sync.refreshLocal().catch(() => {});
+    this.guard(live);
+    const row = this.deps.sync.view().rows.find(r => r.itemId === itemId);
+    if (row && row.cloud.current?.revision === revision)
+      this.usedUp(live, itemId, revision, row.copies.filter(c => c.current || c.matchesCurrent).map(c => c.targetId));
+  }
 
   private async reconcile(live: Live, view: SyncView) {
     if (live.local.setup !== 'complete' || !live.libraryId) return;
@@ -970,6 +981,7 @@ export class GuidedSync {
         }
       } catch (error) {
         this.guard(live);
+        if (approvedHere) await this.inPlace(live, itemId, request.revision);
         // Run again on what changed. Lost permission isn't this transfer failing: it waits for review, without a stored failure,
         // until the permission returns (which wakes the guide).
         if (moved() || live.distribution.version !== version || !allowed()) {
@@ -987,6 +999,7 @@ export class GuidedSync {
         this.save(live, local);
         live.failed.delete(itemId);
       } else {
+        if (approvedHere) await this.inPlace(live, itemId, request.revision);
         live.failed.set(itemId, { key, problem: outcome.detail, review: outcome.review });
         review.push({ ...step, problem: outcome.detail, ...(outcome.review ? { review: outcome.review } : {}) });
       }

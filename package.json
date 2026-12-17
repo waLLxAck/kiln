@@ -27,7 +27,7 @@
     "start": "npm run build && electron .",
     "build": "tsc --noEmit && node scripts/build.mjs && vite build",
     "check": "tsc --noEmit",
-    "bench": "tsx scripts/benchmark-library.ts",
+    "bench": "node --import tsx scripts/benchmark-library.ts",
     "test": "tsx --test --test-timeout=300000 tests/*.test.ts",
     "test:desktop": "npm run build && playwright test",
     "cli": "tsx apps/cli/main.ts",
