@@ -24,6 +24,9 @@ import type {
 
 type Deps = SyncDeps & {
   sync: CloudSync; writeTrust(): boolean; report(ids: string[] | null): void | Promise<void>; notify?(message: string): void;
+  /** Whether an approval made here may write without writeTrust: build trust and the pilot's local confirmation aside, the
+   * same live access and operator pauses. Without it, an approval installs nothing on its own. */
+  approvalTrust?(): boolean;
 };
 type Binding = {
   key: string; scope: string; device: string; transport: NonNullable<ReturnType<SyncDeps['cloud']['ownerSession']>>['transport'];
@@ -813,7 +816,9 @@ export class GuidedSync {
       return;
     }
     if (action === 'publish' && (!old || old.scope === 'removed')) throw stale();
-    live.approvedHere.delete(itemId);
+    // The skill's folders here and where each is (the latest catalog), as the person approves: publishing can't change them.
+    const now = { ...live.mappings, ...Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])) };
+    const folders = Object.fromEntries(chosenTargets(row, live.local.settings.targetIds).flatMap(id => now[id] ? [[id, now[id]]] : []));
     const choice: GuideChoice = action === 'publish'
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
@@ -834,13 +839,10 @@ export class GuidedSync {
     live.outcomes = [outcome];
     if (!outcome.ok || !item.rule) return;
     await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
-    // Only a publication that installs here confirms it: this machine is assigned and syncs the skill, into its folders now.
-    if (assigned(item.rule, live.device) && row.included) {
-      const folders = chosenTargets(row, live.local.settings.targetIds);
-      // Where each folder is now (the latest catalog), not where setup last saw it.
-      const now = { ...live.mappings, ...Object.fromEntries((this.deps.sync.catalogSnapshot()?.targets ?? []).map(t => [t.targetId, t.mapping])) };
-      live.approvedHere.set(itemId, { revision, targets: Object.fromEntries(folders.flatMap(id => now[id] ? [[id, now[id]]] : [])) });
-    }
+    // Only a publication that installs here confirms it: this machine is assigned and syncs the skill. One that doesn't
+    // withdraws an earlier approval; a failed one above changes nothing.
+    if (assigned(item.rule, live.device) && row.included) live.approvedHere.set(itemId, { revision, targets: folders });
+    else live.approvedHere.delete(itemId);
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
     this.save(live, local);
@@ -852,7 +854,7 @@ export class GuidedSync {
   /** Whether this machine's approval covers a transfer: a receive of that exact revision into folders synced when it was given. */
   private approvedTransfer(live: Live, request: TransferRequest) {
     const here = live.approvedHere.get(request.itemId);
-    return Boolean(here && request.action === 'receive' && request.revision === here.revision
+    return Boolean(here && this.deps.approvalTrust?.() && request.action === 'receive' && request.revision === here.revision
       // Writes go only where the saved mapping still holds (checked against a fresh catalog just before writing).
       && request.targetIds.every(id => here.targets[id] !== undefined && here.targets[id] === live.local.mappings[id]));
   }
@@ -892,9 +894,10 @@ export class GuidedSync {
     for (const { step, request, key } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
       const changes = live.changed, approvedHere = this.approvedTransfer(live, request);
+      // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too.
       const guard = () => {
         this.guard(live, true);
-        if ((!approvedHere && !this.deps.writeTrust()) || changes !== live.changed) throw stale();
+        if (!(this.deps.writeTrust() || (approvedHere && this.deps.approvalTrust?.())) || changes !== live.changed) throw stale();
       };
       let outcome: GuideOutcome;
       try {

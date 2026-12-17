@@ -103,7 +103,7 @@ installs, updates and removals locally, even with automation enabled. On the des
 Review changes** or **Manage sync**, check the wanted actions under **Waiting for your review** and continue
 through **Confirm and sync**. Check **Last results** there. Approving and sharing a version with the
 machine you're on confirms installing that exact version into the folders the skill syncs to there. Other machines'
-versions, and folders added later, still wait for this review.
+versions, and folders added later, still wait for this review. An operator's pause or closed account access still stops that install.
 
 **Manage machines… → Saved assignments on other machines** shows saved choices and the latest usable
 [reports](KILN_CLOUD_INVENTORY.md#reports-and-comparison). **Pending · Waiting for Sync all machines**

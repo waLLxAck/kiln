@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PALETTE_METHODS, changesInventory, inventoryRpc, paletteMayCall } from '../apps/desktop/call-policy';
-import { confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from '../apps/desktop/guided-policy';
+import { approvedWritesAllowed, confirmSuggestion, DestinationChoices, guideBinding, guidedWritesAllowed } from '../apps/desktop/guided-policy';
 import type { CloudAccess } from '../packages/cloud/access';
 import type { CloudState } from '../packages/cloud/view';
 import { inventorySchema, localInventorySchema, locationSchema } from '../packages/cloud/schemas';
@@ -132,6 +132,17 @@ test('unattended guided writes require release trust and current operator approv
     { ...access, paused: ['commands'] }, { ...access, paused: ['uploads'] },
     { ...access, can: { ...access.can, request: false } }, { ...access, can: { ...access.can, publish: false } }]) {
     assert.equal(guidedWritesAllowed(true, false, 'active', blocked), false);
+  }
+  // An approval made on the machine stands in for build trust and the pilot's local confirmation, never for live access or an
+  // operator's pause. The hosted pilot never relays remote requests, so that standing pause is not one.
+  const pilot = { ...access, reason: 'pilot', paused: ['commands'] };
+  assert.equal(guidedWritesAllowed(true, true, 'active', pilot), false);
+  assert.equal(approvedWritesAllowed('active', pilot), true);
+  assert.equal(approvedWritesAllowed('active', access), true);
+  for (const state of ['unknown', 'readOnly', 'paused', 'closed'] as const) assert.equal(approvedWritesAllowed(state, pilot), false);
+  for (const blocked of [null, { ...access, paused: ['commands'] }, { ...pilot, paused: ['commands', 'uploads'] }, { ...pilot, closing: true },
+    { ...pilot, can: { ...access.can, request: false } }, { ...pilot, can: { ...access.can, publish: false } }]) {
+    assert.equal(approvedWritesAllowed('active', blocked), false);
   }
 });
 

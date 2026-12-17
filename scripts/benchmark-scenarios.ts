@@ -125,7 +125,8 @@ async function guided(rpc: SyncDeps['rpc'], root: string, fixture: Run['fixture'
     },
   };
   const sync = new CloudSync(deps);
-  const guide = new GuidedSync({ ...deps, sync, writeTrust: () => false, report: ids => m.service.reportGuided(ids) });
+  // An unsigned build: an approval made here still installs (guided.ts approvedHere).
+  const guide = new GuidedSync({ ...deps, sync, writeTrust: () => false, approvalTrust: () => true, report: ids => m.service.reportGuided(ids) });
   const call = <T = GuideState>(name: string, args = {}) => measure(name, () => guide.call(name, args) as Promise<T>);
   try {
     await add(cloud, db, m, 'Benchmark', 'user_bench');

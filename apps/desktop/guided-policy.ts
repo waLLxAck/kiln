@@ -6,8 +6,15 @@ import { destinationPresets } from '../../packages/providers/skill-locations';
 
 /** A trusted build is necessary but cannot override a hosted pilot, an operator pause or missing live access. */
 export function guidedWritesAllowed(trusted: boolean, pilot: boolean, entitlement: SyncEntitlement, access: CloudAccess | null) {
-  return trusted && !pilot && entitlement === 'active' && !!access && !access.closing && access.reason !== 'pilot'
-    && access.can.request && access.can.publish && !access.paused.includes('commands') && !access.paused.includes('uploads');
+  return trusted && !pilot && !!access && access.reason !== 'pilot' && !access.paused.includes('commands') && approvedWritesAllowed(entitlement, access);
+}
+/**
+ * A person's approval on this machine is the local confirmation an unsigned build or the hosted pilot asks for, so it may
+ * stand in for those, and for the pilot's standing pause of remote requests. Live access and an operator's pause still hold.
+ */
+export function approvedWritesAllowed(entitlement: SyncEntitlement, access: CloudAccess | null) {
+  return entitlement === 'active' && !!access && !access.closing && access.can.request && access.can.publish
+    && !(access.paused.includes('commands') && access.reason !== 'pilot') && !access.paused.includes('uploads');
 }
 
 /** Inventory reads, heartbeats and usage reservations refresh the display. Only a changed connection,
