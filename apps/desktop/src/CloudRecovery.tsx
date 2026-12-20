@@ -17,7 +17,7 @@ export function recoveryHint(key: CloudRecoveryKey) {
   switch (key.state) {
     case 'none': return 'None yet: without one, losing every machine loses the library';
     case 'saving': return 'Saved here; Kiln Cloud doesn’t have it yet';
-    case 'unverified': return 'Made by a machine this one can’t verify';
+    case 'unverified': return 'Made by a machine this one doesn’t know';
     case 'updating': return `${key.recoveryId} · bringing it up to date`;
     case 'ready': return key.removedSince ? `${key.recoveryId} · a removed machine may know it: make a new one` : `${key.recoveryId} · made ${day(key.createdAt)}`;
   }
@@ -28,7 +28,7 @@ export const recoveryNeedsAttention = (key: CloudRecoveryKey | undefined) => Boo
 /** A short note under the machines when the recovery key needs the person. */
 export function RecoveryNote({ recoveryKey, onOpen }: { recoveryKey: CloudRecoveryKey; onOpen: () => void }) {
   const text = recoveryKey.problem ?? (recoveryKey.state === 'none' ? 'No recovery key yet. If every machine is lost, the library can’t be recovered without one.'
-    : recoveryKey.state === 'unverified' ? 'The recovery key was made by a machine this one can’t verify, so no new library key is sealed to it from here.'
+    : recoveryKey.state === 'unverified' ? 'The recovery key was made by a machine this one doesn’t know, so no new library key is sealed to it from here.'
       : 'A machine was removed since the recovery key was made. Make a new one and delete the old file.');
   return <p className={`fleet-note ${recoveryKey.state === 'none' ? '' : 'warn'} cloud-notice cloud-recovery-note`} role="status">
     <KeyRound size={13} aria-hidden /> {text} <button className="text-button" onClick={onOpen}>Recovery key…</button>
@@ -49,7 +49,7 @@ export function RecoveryKeyDialog({ recoveryKey, onClose, perform, onMessage }: 
   const state = {
     none: 'This account has no recovery key.',
     saving: 'Saved on this machine. Kiln Cloud doesn’t have it yet; Kiln keeps trying.',
-    unverified: 'Another machine made the account’s recovery key, and this machine can’t verify that machine. Make a new one here, or verify that machine first.',
+    unverified: 'Another machine made the account’s recovery key, and this one doesn’t know that machine. Make a new one here, or check that machine first.',
     updating: 'The newest library key is being sealed to it.',
     ready: 'The newest library key is sealed to it.',
   }[recoveryKey.state];
@@ -67,7 +67,7 @@ export function RecoveryKeyDialog({ recoveryKey, onClose, perform, onMessage }: 
 }
 
 /**
- * A waiting machine in an account whose library is locked (no trusted machine holds its key). Recovering or starting over needs
+ * A waiting machine in an account whose library is locked (no linked machine holds its key). Recovering or starting over needs
  * the person's permission on the account site first; then the recovery file, or the last warning, in a native dialog.
  */
 export function LockedLibrary({ library, keyId, perform, onMessage }: { library: CloudLibraryLock; keyId: string; perform: Busy; onMessage: (message: string) => void }) {
@@ -85,8 +85,8 @@ export function LockedLibrary({ library, keyId, perform, onMessage }: { library:
     <span className="fleet-machine-text">
       <b>{library.working ? 'Working…' : 'Your library is locked'}</b>
       <small>{library.recoverable
-        ? library.allowed === 'recover' ? `Allowed. Choose the recovery key file (${library.recoveryId}).` : library.allowed === 'reset' ? 'Allowed to start a new library. The current one can’t be read again after that.' : `No trusted machine holds its key. Recover it with your recovery key (${library.recoveryId}) · this machine is ${keyId}`
-        : library.allowed === 'reset' ? 'Allowed to start a new library.' : `No trusted machine holds its key, and the account has no recovery key · this machine is ${keyId}`}</small>
+        ? library.allowed === 'recover' ? `Allowed. Choose the recovery key file (${library.recoveryId}).` : library.allowed === 'reset' ? 'Allowed to start a new library. The current one can’t be read again after that.' : `No linked machine holds its key. Recover it with your recovery key (${library.recoveryId}) · this machine is ${keyId}`
+        : library.allowed === 'reset' ? 'Allowed to start a new library.' : `No linked machine holds its key, and the account has no recovery key · this machine is ${keyId}`}</small>
     </span>
     {library.recoverable && library.allowed !== 'recover' && <button className="button primary cloud-trust" disabled={library.working} title="Opens the account site, where you confirm it’s you" onClick={() => allow('recover')}><ExternalLink size={14} />Allow recovery…</button>}
     {library.recoverable && library.allowed === 'recover' && <button className="button primary cloud-trust" disabled={library.working} onClick={recover}><FileKey size={14} />Choose recovery key…</button>}

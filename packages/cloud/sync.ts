@@ -34,6 +34,7 @@
  * library). What was already done stays done. Signing out, or removal, discards the queued publications and opt-ins of that
  * account on that deployment, nothing else; a queued publication also belongs to the enrollment (device) that confirmed it.
  */
+import type { MachineAccess } from './machine-access';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -90,6 +91,8 @@ export type SyncDeps = {
     onLocalChange?(listener: () => void): () => void;
     /** Shares this machine's facts again soon, without telling the local-change listeners. */
     reportSoon?(): void;
+    /** What another machine may do to this one (machine-access.ts). */
+    accessOf?(deviceId: string): MachineAccess;
   };
   /** This machine's private Kiln Cloud folder (beside the device keys). */
   folder: string;
@@ -232,7 +235,7 @@ export type CopyView = { targetId: string; location: SyncLocation; folder: strin
 export type SyncTarget = { targetId: string; location: SyncLocation; label: string; name: string; profile: string; place: string; shared: boolean };
 /** Where a skill is wanted, resolved now: `targetId` when it names exactly one target, otherwise `problem`, `reason` and the targets to choose from. */
 export type SyncPlace = { location: SyncLocation; targetId: string | null; problem: PlaceProblem | null; reason: string | null; choices: string[] };
-export type ReleaseView = { releaseId: string; prior?: string | null; revision: string | null; name: string | null; title: string | null; rendered: string | null; publishedAt: number; byThisMachine: boolean; readable: boolean };
+export type ReleaseView = { releaseId: string; prior?: string | null; revision: string | null; name: string | null; title: string | null; rendered: string | null; publishedAt: number; byThisMachine: boolean; /** The machine that published it, when this one can tell. */ by?: string; readable: boolean };
 export type SyncRelation = 'same' | 'metadata' | 'cloud-newer' | 'local-newer' | 'diverged' | 'account-only' | 'local-only' | 'withdrawn' | 'unreadable';
 export type SyncRow = {
   itemId: string; itemKey: string | null; title: string; name: string;
@@ -732,7 +735,7 @@ export class CloudSync {
   private releaseView(live: Live, release: VerifiedRelease | null): ReleaseView | null {
     if (!release) return null;
     const r = release.revision;
-    return { releaseId: release.releaseId, prior: release.manifest.prior, revision: r?.revision ?? null, name: r?.name ?? null, title: r?.title ?? null, rendered: r?.rendered ?? null, publishedAt: release.publishedAt, byThisMachine: release.manifest.author === live.deviceId, readable: Boolean(r) };
+    return { releaseId: release.releaseId, prior: release.manifest.prior, revision: r?.revision ?? null, name: r?.name ?? null, title: r?.title ?? null, rendered: r?.rendered ?? null, publishedAt: release.publishedAt, byThisMachine: release.manifest.author === live.deviceId, by: release.manifest.author, readable: Boolean(r) };
   }
   private rows(live: Live, catalog: Catalog, libraryId: string | null, store: LibraryStore): SyncRow[] {
     const rows: SyncRow[] = [], seen = new Set<string>(), access = this.access(), readOnly = access !== 'active';

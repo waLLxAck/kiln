@@ -113,11 +113,11 @@ export type Statements = {
   'session.request': { deviceId: string; issuedAt: number; audience: string };
   /** A device exchanges a single-use server challenge for a short session. */
   'session.open': { challengeId: string; nonce: string; deviceId: string; audience: string };
-  /** A trusted device admits a pending one after the person compared its fingerprint on both screens. */
+  /** A trusted device admits a pending one: by itself, or after the person compared its code when the account requires approval. */
   'device.admit': { accountId: string; deviceId: string; signingKey: string; encryptionKey: string; keyGeneration: number; envelope: string; by: string };
   /**
-   * A trusted device states that another trusted device, with exactly these keys, is the person's: it compared that device's
-   * fingerprint itself, or accepted it through such statements. Devices admitted by someone else accept the founder and the
+   * A trusted device states that another trusted device, with exactly these keys, is the person's: it linked that
+   * device itself, or accepted it through such statements. Devices admitted by someone else accept the founder and the
    * rest of the fleet through these (packages/cloud/trust.ts).
    */
   'device.vouch': { accountId: string; deviceId: string; signingKey: string; encryptionKey: string; by: string };
@@ -157,7 +157,7 @@ function base32(bytes: Uint8Array, chars: number) {
   return out;
 }
 const groups = (text: string) => text.match(/.{1,4}/g)!.join('-');
-/** A device's key fingerprint, shown on both screens before a trusted device admits it: 80 bits as four groups of four. */
+/** A device's key fingerprint: 80 bits as four groups of four. People compare its first half (`joinCode`, packages/cloud). */
 export function keyFingerprint(signingKey: string, encryptionKey: string) {
   const bytes = new Uint8Array([...utf8('kiln-device-key/1'), ...fromBase64Url(signingKey), ...fromBase64Url(encryptionKey)]);
   return groups(base32(sha256(bytes), 16));

@@ -88,7 +88,7 @@ export function recoveryFileText(file: RecoveryFile) {
     `Made: ${new Date(file.createdAt).toISOString().slice(0, 10)}`,
     '',
     'Keep this file private and offline. With it and your account sign-in, a new machine can',
-    'recover your Kiln Cloud library after every trusted machine is gone. Kiln never uploads it.',
+    'recover your Kiln Cloud library after every linked machine is gone. Kiln never uploads it.',
     'Making a new recovery key in Kiln replaces this one.',
     '',
     BEGIN, ...lines, `Check: ${check(body)}`, END, '',

@@ -38,9 +38,9 @@ test('Resolve opens an edited or deleted copy from Kiln Cloud and from setup, an
   const state = guideState();
   state.setup = 'complete'; state.devices = state.devices.filter(d => d.id === self);
   const cloud: CloudState = {
-    status: 'connected', name: 'Work laptop', keyId: 'local-key', account: 'w•••@example.com', ready: true, online: true,
+    status: 'connected', name: 'Work laptop', keyId: 'local-key', account: 'w•••@example.com', ready: true, approval: false, online: true,
     machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', appVersion: '0.27.1', keyId: d.id,
-      lastSeenAt: 1, addedAt: 1, permission: 'view', sharing: null, status: 'trusted' })),
+      lastSeenAt: 1, addedAt: 1, access: 'view', code: '0000-0000', sharing: null, status: 'trusted' })),
     sharing: { enabled: true, guided: true, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false },
     comparison: { rows: [], totals: { rows: 0, drift: 0, matching: 0, incomplete: 0, accountOnly: 0 } },
   };

@@ -7,7 +7,7 @@ import type { CloudState } from '../../packages/cloud/view';
 import { offlineEnv } from './offline';
 
 // Real renderer and local library. The test stands in for the Cloud IPC methods, never for a web sign-in.
-test('hosted Cloud starts only on Connect, survives delayed replies and retries, and hands off to machine trust', async () => {
+test('hosted Cloud starts only on Connect, survives delayed replies and retries, and shows this machine linking by itself', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-connect-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), KILN_TEST_WELCOME: '1',
@@ -87,7 +87,7 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     await dialog.getByRole('button', { name: 'Try again' }).click();
     const fallback = dialog.getByRole('button', { name: 'Use a code instead' });
     await expect(fallback).toBeVisible();
-    await expect(dialog).toContainText(/Google account.*this computer.*confirm/i);
+    await expect(dialog).toContainText(/Google account.*this computer.*comes back to the front/i);
     await expect(dialog).not.toContainText(/ABCD|one-time code|fingerprint|https:|Approve|Name this machine/);
     expect(calls).not.toContain('cloud.useCode');
     await fallback.evaluate(twice);
@@ -96,7 +96,7 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     await expect(dialog).toContainText(/rename.*invited Google account.*one-time code.*Approve.*ABCD-EFGH-JKMN-PQRS.*non-sensitive test data/);
     await expect(dialog).not.toContainText(/https:|Continue in browser|Name this machine/);
     await dialog.getByText('What connecting shares').click();
-    await expect(dialog).toContainText(/public keys.*encrypted account library.*Remote requests and email delivery are unavailable/);
+    await expect(dialog).toContainText(/public keys.*links to your other machines by itself.*encrypted library and synced settings.*can’t change another machine until you allow that there.*Remote requests and email delivery are unavailable/);
     await dialog.getByRole('button', { name: 'Open the page again' }).click();
     await expect.poll(() => calls.filter(m => m === 'cloud.reopen')).toHaveLength(1);
     expect(starts).toHaveLength(3);
@@ -138,12 +138,28 @@ test('hosted Cloud starts only on Connect, survives delayed replies and retries,
     await changed();
     await expect(dialog).toContainText('Adding this machine');
     await expect(dialog).not.toContainText(/code|ABCD/);
-    cloud = { status: 'pending', name, keyId, account: 'i•••@example.com', online: true,
+    await expect(dialog).not.toContainText(/confirm/i);
+    cloud = { status: 'pending', code: 'ABCD-EFGH', name, keyId, account: 'i•••@example.com', online: true,
       sharing: { enabled: false, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false } };
+    await changed();
+    // Nothing left to confirm: it says which account, what it waits for and that there is nothing to do here.
+    await expect(dialog).toContainText('Linking this machine');
+    await expect(dialog).toContainText('i•••@example.com');
+    await expect(dialog).toContainText(/Open Kiln on one of your other machines.*links by itself.*nothing to do here/);
+    await expect(dialog).toContainText('ABCD-EFGH');
+    await expect(dialog.getByRole('button', { name: 'Use another account' })).toBeVisible();
+    await expect(dialog).not.toContainText(/Trust|Confirm/);
+    await page.screenshot({ path: info.outputPath('linking.png'), animations: 'disabled' });
+    await dialog.getByRole('button', { name: 'Continue in the background' }).click();
     await changed();
     await expect(dialog).toHaveCount(0);
     await expect(connect).toHaveCount(0);
-    await expect(page.getByText('Waiting for a trusted machine')).toBeVisible();
+    await expect(page.locator('.cloud-linking')).toContainText('This one links by itself');
+    await page.getByRole('button', { name: 'Kiln Cloud sync status' }).click();
+    await expect(dialog).toContainText('Linking this machine…');
+    await expect(dialog).toContainText('Open Kiln on one of your other machines');
+    await page.screenshot({ path: info.outputPath('linking-status.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
     cloud = { ...cloud, status: 'connecting' };
     await changed();
     await expect(page.locator('.fleet-share-state')).toContainText('Connecting');

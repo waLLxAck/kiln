@@ -13,13 +13,14 @@ import { SyncError, type CloudSync, type SyncDeps, type SyncRow, type SyncView }
 import { DistributionClient, type DistributionSnapshot } from './distribution';
 import { GuidedTransfer } from './guided-transfer';
 import { guidedDelivery } from './guided-delivery';
+import { leastAccess, offersChanges, type MachineAccess } from './machine-access';
 import {
-  assigned, bulkProblem, changeRule, chosenTargets, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
-  type SavedGuide, type Task,
+  assigned, attribute, bulkProblem, changedBy, changeRule, chosenTargets, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
+  type Assignments, type SavedGuide, type Task,
 } from './guided-policy';
 import type {
   DistributionMap, DistributionRule, GuideApprovalInput, GuideBulkInput, GuideBulkPreview, GuideChoice, GuideOutcome, GuidePreview, GuidePreviewInput,
-  GuideScopeInput, GuideState, GuideStep, GuideTransfers, TransferRequest, TransferTicket,
+  GuideScopeInput, GuideState, GuideStep, GuideTransfers, GuideWithheld, TransferRequest, TransferTicket,
 } from './guided-contract';
 
 type Deps = SyncDeps & {
@@ -39,9 +40,11 @@ type Plan = {
 type Wake = 'periodic' | 'connection' | 'local' | 'subscription' | 'reconcile';
 type Live = Binding & {
   libraryId: string | null; initialized: boolean; creating: boolean; local: SavedGuide; mappings: SavedGuide['mappings'];
-  distribution: DistributionSnapshot; changed: number; stops: (() => void)[]; reported?: string; plan?: Plan;
+  distribution: DistributionSnapshot; withheld: GuideWithheld[]; changed: number;
+  /** Who last changed each assignment here. Kept beside `local`, which an action copies, edits and saves as a whole. */
+  assignments: { saved?: Assignments; now?: Assignments }; stops: (() => void)[]; reported?: string; plan?: Plan;
   /** Announced assignment changes this session has not read yet. Publications alone don't count. */
-  assignments: number;
+  announced: number;
   approvals: Map<string, ReturnType<CloudLocal['catalog']>['skills'][number]['approved']>;
   problem: string; outcomes: GuideOutcome[]; review: GuideStep[]; failed: Map<string, { key: string; problem: string; review?: GuideStep['review'] }>;
   /** Skills chosen in setup or a batch that were refused and have no assignment, with what they were refused for.
@@ -79,7 +82,7 @@ function publicError(error: unknown) {
 }
 const result = (step: GuideStep, ok: boolean, detail = step.problem || step.detail): GuideOutcome =>
   ({ itemId: step.itemId, title: step.title, ok, detail, ...(!ok && step.review ? { review: step.review } : {}) });
-const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {} });
+const emptySnapshot = (): DistributionSnapshot => ({ version: 0, rules: {}, by: null });
 const released = (rules: DistributionMap): DistributionMap =>
   Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.pending ? { ...rule, pending: false } : rule]));
 const joinRequired = (view: SyncView) => !view.library.identity && Boolean(view.library.adoptable.length || view.library.unavailable);
@@ -119,7 +122,7 @@ export class GuidedSync {
     if (!this.live) {
       this.live = {
         ...binding, libraryId: null, initialized: false, creating: false, local: initialGuide(), mappings: {},
-        distribution: emptySnapshot(), approvals: new Map(), changed: 0, assignments: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(), approvedHere: new Map(), places: 0,
+        distribution: emptySnapshot(), withheld: [], assignments: {}, approvals: new Map(), changed: 0, announced: 0, stops: [], problem: '', outcomes: [], review: [], failed: new Map(), refused: new Map(), approvedHere: new Map(), places: 0,
         client: new DistributionClient(this.deps),
       };
       this.periodic = setInterval(() => this.schedule('periodic'), interval);
@@ -170,9 +173,12 @@ export class GuidedSync {
     const file = this.file(live);
     try {
       noLinks(file);
-      return savedGuide.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+      const { assignments, ...local } = savedGuide.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+      live.assignments = { saved: assignments, now: assignments };
+      return local;
     } catch (error) {
       const local = initialGuide();
+      live.assignments = {};
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         live.problem = 'Review setup again. Kiln could not read the saved sync choices on this machine.';
       } else if (live.libraryId) {
@@ -193,9 +199,16 @@ export class GuidedSync {
     this.guard(live);
     const file = this.file(live);
     fs.mkdirSync(this.deps.folder, { recursive: true, mode: 0o700 });
-    atomicWrite(file, JSON.stringify(savedGuide.parse(local)));
+    const assignments = live.assignments.now;
+    atomicWrite(file, JSON.stringify(savedGuide.parse({ ...local, ...(assignments ? { assignments } : {}) })));
     fs.chmodSync(file, 0o600);
     live.local = local;
+    live.assignments.saved = assignments;
+  }
+  /** Every version of the assignments this machine reads or writes passes here, so it knows who changed what. */
+  private assign(live: Live, snapshot: DistributionSnapshot) {
+    live.distribution = snapshot;
+    live.assignments.now = attribute(live.assignments.now, snapshot, live.device);
   }
   private async report(live: Live) {
     this.guard(live);
@@ -225,7 +238,7 @@ export class GuidedSync {
     }
     live.stops.push(live.client.watch(live.libraryId, announced => {
       if (this.live !== live) return;
-      if (announced === undefined || announced !== live.distribution.version) live.assignments++;
+      if (announced === undefined || announced !== live.distribution.version) live.announced++;
       changed();
     }));
     // A publication to an existing skill need not change its assignment.
@@ -235,7 +248,7 @@ export class GuidedSync {
     this.guard(live);
     const snapshot = live.libraryId ? await live.client.read(live.libraryId) : emptySnapshot();
     this.guard(live);
-    live.distribution = snapshot;
+    this.assign(live, snapshot);
     if (expected !== undefined && snapshot.version !== expected) throw stale();
   }
   private async write(live: Live, rules: DistributionMap) {
@@ -245,7 +258,7 @@ export class GuidedSync {
     if (!live.libraryId) throw stale();
     const updated = await live.client.write(live.libraryId, live.distribution.version, rules);
     this.guard(live);
-    live.distribution = updated;
+    this.assign(live, updated);
   }
   private async prepare(live: Live) {
     this.guard(live);
@@ -291,7 +304,7 @@ export class GuidedSync {
   private devices() {
     const state = this.deps.cloud.state();
     return state.status !== 'connected' ? [] : state.machines.filter(m => m.status === 'trusted')
-      .map(m => ({ id: m.id, label: m.name, online: m.online }));
+      .map(m => ({ id: m.id, label: m.name, online: m.online, ...(m.sharing?.hidden ? { hidden: true as const } : {}) }));
   }
   private state(live = this.live): GuideState {
     const local = live?.local ?? initialGuide();
@@ -317,7 +330,7 @@ export class GuidedSync {
         return row.relation === 'diverged' || Boolean(current && row.local && row.local.revision !== current &&
           row.local.approved !== row.local.revision);
       }).map(row => row.itemId),
-      needsReview: live?.review ?? [], outcomes: live?.outcomes ?? [],
+      needsReview: live?.review ?? [], withheld: live?.withheld ?? [], outcomes: live?.outcomes ?? [],
     });
   }
 
@@ -460,7 +473,7 @@ export class GuidedSync {
   }
   private checkDevices(ids: string[]) {
     const known = new Set(this.devices().map(m => m.id));
-    if (ids.some(id => !known.has(id))) invalid('Choose only trusted machines in this account.');
+    if (ids.some(id => !known.has(id))) invalid('Choose only linked machines in this account.');
   }
   /** Check Library choices against the same snapshot that supplies the before/after review.
    * A review never opts into setup, edits destinations or approves an incoming revision. */
@@ -710,7 +723,7 @@ export class GuidedSync {
     const rules = { ...live.distribution.rules };
     // By item index. An interrupted batch leaves the items it never started without an outcome.
     const outcomes: GuideOutcome[] = [];
-    const changes = live.assignments, transfers = items.filter(item => item.ticket && !item.step.problem).length;
+    const changes = live.announced, transfers = items.filter(item => item.ticket && !item.step.problem).length;
     const failures: unknown[] = [];
     let interrupted = '', done = 0, next = 0;
     this.progress(live, 0, transfers);
@@ -718,7 +731,7 @@ export class GuidedSync {
       const item = items[index], { step } = item;
       // Receiving or removing acts on the shared assignment, so re-read it first. Publishing this machine's own approval does
       // not depend on it: read it only if the live subscription reported a change. The final write is compare-and-set.
-      if (item.ticket && !step.problem && (step.action !== 'publish' || live.assignments !== changes)) {
+      if (item.ticket && !step.problem && (step.action !== 'publish' || live.announced !== changes)) {
         try { await this.read(live, input.version); }
         catch (error) {
           if (!plan.bulk) throw error;
@@ -934,9 +947,24 @@ export class GuidedSync {
       this.usedUp(live, itemId, revision, row.copies.filter(c => c.current || c.matchesCurrent).map(c => c.targetId));
   }
 
+  /** What the machines behind a task may do here, the least of them, and which one that is. */
+  private allowed(live: Live, task: Task, row: SyncRow): { access: MachineAccess; by: string } {
+    const linked = this.devices().filter(d => d.id !== live.device).map(d => d.id), levels = (ids: string[]) => ids.map(id => this.deps.cloud.accessOf?.(id) ?? 'change');
+    const { itemId } = row, makers = changedBy(task, row, live.local.managed[itemId], live.assignments.now?.rules[itemId]?.by ?? null);
+    const found = makers.map((id): { access: MachineAccess; by: string } => {
+      if (id === live.device) return { access: 'change', by: id };
+      if (id) return { access: levels([id])[0], by: id };
+      // Nobody can say who made this one. Every linked machine may change this one, or the person decides.
+      return { access: levels(linked).every(level => level === 'change') ? 'change' : 'ask', by: '' };
+    });
+    const access = leastAccess(found.map(f => f.access));
+    return found.find(f => f.access === access) ?? { access, by: live.device };
+  }
+
   private async reconcile(live: Live, view: SyncView) {
     if (live.local.setup !== 'complete' || !live.libraryId) return;
-    const review: GuideStep[] = [], outcomes: GuideOutcome[] = [];
+    if (live.assignments.saved !== live.assignments.now) this.save(live, live.local);
+    const review: GuideStep[] = [], outcomes: GuideOutcome[] = [], withheld: GuideWithheld[] = [];
     const { version } = live.distribution, rules = this.rules(live);
     const trusted = this.deps.writeTrust();
     const ready: (Task & { key: string; row: SyncRow })[] = [];
@@ -957,7 +985,15 @@ export class GuidedSync {
         live.failed.delete(itemId);
         continue;
       }
-      const { step, request } = task;
+      const { step, request } = task, { access, by } = this.allowed(live, task, row);
+      // What is newer here is this machine's own to share, whoever published the older version.
+      if (!offersChanges(access) && step.review !== 'publish') {
+        withheld.push({ itemId, title: row.title, action: step.action, by });
+        live.failed.delete(itemId);
+        continue;
+      }
+      if (access === 'ask') step.problem ||= by ? `${this.devices().find(d => d.id === by)?.label ?? 'Another machine'} changed this. Review it before it changes this machine.`
+        : 'Another machine changed this while this one was offline. Review it here.';
       const key = hash([request, row, rule, live.local.settings, live.mappings]);
       const failure = live.failed.get(itemId);
       if (failure?.key === key && !step.problem) Object.assign(step, { problem: failure.problem }, failure.review ? { review: failure.review } : {});
@@ -972,19 +1008,21 @@ export class GuidedSync {
       else if (!review.some(step => step.itemId === itemId)) review.push(refused.step);
     }
     // Collect all review items even if a live change interrupts the first transfer.
-    live.review = review;
+    live.review = review; live.withheld = withheld;
     if (ready.length > maxAutomaticBatch) this.schedule();
     for (const { step, request, key, row } of ready.slice(0, maxAutomaticBatch)) {
       const { itemId } = request;
       const changes = live.changed, places = live.places, uploads = this.deps.uploadsSince?.() ?? null;
       const approvedHere = this.approvedTransfer(live, request, row), reached: string[] = [];
       const allowed = () => this.deps.writeTrust() || (approvedHere && Boolean(this.deps.approvalTrust?.()));
+      // The person may take away what the other machine can do here at any moment, also while its change is being prepared.
+      const permitted = () => this.allowed(live, { request, step }, row).access === 'change';
       // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too, and so
       // do a folder choice made since the view was read and uploads paused and resumed meanwhile (the transfer's scope check).
       const moved = () => changes !== live.changed || places !== this.deps.sync.placesVersion() || uploads !== (this.deps.uploadsSince?.() ?? null);
       const guard = () => {
         this.guard(live, true);
-        if (!allowed() || moved()) throw stale();
+        if (!allowed() || !permitted() || moved()) throw stale();
       };
       let outcome: GuideOutcome;
       try {
@@ -1014,7 +1052,7 @@ export class GuidedSync {
         if (approvedHere) await this.inPlace(live, itemId, request.revision, reached);
         // Run again on what changed. Lost permission isn't this transfer failing: it waits for review, without a stored failure,
         // until the permission returns (which wakes the guide).
-        if (moved() || live.distribution.version !== version || !allowed()) {
+        if (moved() || live.distribution.version !== version || !allowed() || !permitted()) {
           this.schedule(); break;
         }
         outcome = result(step, false, publicError(error).message);

@@ -6,7 +6,8 @@ import path from 'node:path';
 import { CloudConflicts } from '../packages/cloud/conflicts';
 import type { ConflictDecision, ConflictPreview } from '../packages/cloud/conflict-contract';
 import { GuidedSync } from '../packages/cloud/guided';
-import { destinations } from '../packages/cloud/guided-policy';
+import { attribute, destinations } from '../packages/cloud/guided-policy';
+import type { MachineAccess } from '../packages/cloud/machine-access';
 import type { GuideApprovalInput, GuideBulkPreview, GuideChoice, GuidePreview, GuideSettings, GuideState } from '../packages/cloud/guided-contract';
 import { backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
@@ -90,6 +91,9 @@ async function pair(t: TestContext) {
   };
   const a = desktop(await desk(() => {}, db, cloud));
   const b = desktop(await desk(() => {}, db, cloud, a.m));
+  // Linked machines can't change each other until the person allows it. Most of these tests are about what happens once they may.
+  a.m.service.setAccess({ deviceId: b.id(), access: 'change' });
+  b.m.service.setAccess({ deviceId: a.id(), access: 'change' });
   return { a, b, cloud };
 }
 
@@ -1456,4 +1460,106 @@ test('taking Kiln Cloud’s version turns paused updates back on, and one approv
   await b.choose([{ itemId: custom, action: 'returnCore' }]);
   assert.deepEqual([(await look(custom)).status, (await look(custom)).variant], ['Synced', undefined]);
   assert.match(fs.readFileSync(b.copy('custom'), 'utf8'), /Theirs/);
+});
+
+test('a machine that may only view this one can’t update, install or remove anything here; “ask” waits for review, “change” syncs', async t => {
+  const { a, b } = await pair(t);
+  const level = (access: MachineAccess) => { b.m.service.setAccess({ deviceId: a.id(), access }); return b.refresh(); };
+  const id = a.create('shared-skill'), later = a.create('assigned-later');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  const first = fs.readFileSync(b.copy('shared-skill'), 'utf8');
+
+  // An update and a new assignment, both from the other machine.
+  await level('view');
+  a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  const second = a.wb.getRevision(id).content;
+  await a.approved(later, 'selected', [a.id(), b.id()]);
+  const viewing = await b.refresh();
+  assert.deepEqual(viewing.withheld?.map(w => [w.itemId, w.action, w.by]).sort(), [[id, 'receive', a.id()], [later, 'receive', a.id()]].sort());
+  assert.deepEqual([viewing.needsReview, viewing.conflicts], [[], []]);
+  assert.equal(fs.readFileSync(b.copy('shared-skill'), 'utf8'), first);
+  assert.equal(b.row(later).local, null, 'not even added to the library here');
+  b.restart();
+  assert.equal((await b.refresh()).withheld?.length, 2, 'who assigned it is remembered across a restart');
+
+  const asking = await level('ask');
+  assert.deepEqual(asking.withheld, []);
+  assert.equal(asking.needsReview.length, 2);
+  for (const step of asking.needsReview) assert.match(step.problem, /^Desk changed this\. Review it/);
+  // Confirming one here is enough for that one.
+  await b.choose([{ itemId: id, action: 'receive' }]);
+  assert.equal(fs.readFileSync(b.copy('shared-skill'), 'utf8'), second);
+
+  await level('change');
+  await b.refresh();
+  assert.ok(fs.existsSync(b.copy('assigned-later')));
+
+  // Unassigning is a change too.
+  await level('view');
+  const { version } = await a.refresh();
+  await a.call('scope', { version, itemId: later, scope: 'selected', deviceIds: [a.id()], confirm: true });
+  assert.deepEqual((await b.refresh()).withheld?.map(w => [w.itemId, w.action]), [[later, 'remove']]);
+  assert.ok(fs.existsSync(b.copy('assigned-later')));
+  await level('change');
+  await b.refresh();
+  assert.ok(!fs.existsSync(b.copy('assigned-later')));
+});
+
+test('taking away “change” while an update is being prepared stops it before anything is written here', async t => {
+  const { a, b, cloud } = await pair(t);
+  const id = a.create('taken-away');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  const first = fs.readFileSync(b.copy('taken-away'), 'utf8'), writes = b.writes.length;
+  // The person lowers the other machine's access while the destinations are checked, just before writing.
+  let lowered = false;
+  b.controls.before = async method => {
+    if (method === 'cloudLocal.catalog' && !lowered && b.row(id).cloud.current?.revision === next) { lowered = true; b.m.service.setAccess({ deviceId: a.id(), access: 'view' }); }
+  };
+  const next = a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  await until(cloud, async () => { await b.refresh(); return lowered; }, 'the update to be prepared', 8000);
+  await until(cloud, async () => Boolean((await b.refresh()).withheld?.some(w => w.itemId === id)), 'the update to be held back', 8000);
+  assert.equal(fs.readFileSync(b.copy('taken-away'), 'utf8'), first);
+  assert.equal(b.writes.length, writes);
+  assert.deepEqual((await b.refresh()).needsReview, []);
+});
+
+test('what this machine does itself needs no access, and a version the other one published stays out of reach of “view” after its turn', async t => {
+  const { a, b } = await pair(t);
+  a.m.service.setAccess({ deviceId: b.id(), access: 'none' });
+  const id = a.create('own-skill');
+  await a.choose([{ itemId: id, action: 'core' }], true);
+  assert.ok(fs.existsSync(a.copy('own-skill')));
+  a.change(id, 'My own second edition.');
+  const state = await a.approved(id, 'publish');
+  assert.deepEqual([state.withheld, state.needsReview], [[], []]);
+  await a.refresh();
+  assert.match(fs.readFileSync(a.copy('own-skill'), 'utf8'), /My own second edition/);
+  await a.call('dispatch', { version: (await a.refresh()).version, confirm: true });
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  // The other machine publishes over it, then this one publishes again: only the version in between is its.
+  b.change(id, 'From the laptop.');
+  await b.approved(id, 'publish');
+  const held = await a.refresh();
+  assert.deepEqual(held.withheld?.map(w => w.by), [b.id()]);
+  assert.match(fs.readFileSync(a.copy('own-skill'), 'utf8'), /My own second edition/);
+});
+
+test('a change nobody can be named for counts as every linked machine’s: attribution follows one version at a time', () => {
+  const rule = (included: string[]) => ({ scope: 'selected' as const, included, excluded: [], pending: false, variants: {} });
+  const one = attribute(undefined, { version: 4, by: 'desk', rules: { x: rule(['me']) } }, 'me');
+  assert.equal(one.rules.x.by, null, 'assigned before this machine kept track');
+  const two = attribute(one, { version: 5, by: 'laptop', rules: { x: rule(['me', 'desk']), y: rule(['me']) } }, 'me');
+  assert.deepEqual([two.rules.x.by, two.rules.y.by], [null, 'laptop'], 'a change for another machine isn’t one here');
+  const three = attribute(two, { version: 7, by: 'desk', rules: { x: rule([]), y: rule(['me']) } }, 'me');
+  assert.deepEqual([three.rules.x.by, three.rules.y.by], [null, 'laptop'], 'version 6 was never read');
+  assert.equal(attribute(three, { version: 7, by: 'desk', rules: {} }, 'me'), three);
 });

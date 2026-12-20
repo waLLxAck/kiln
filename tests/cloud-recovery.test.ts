@@ -528,7 +528,9 @@ test('a new library only when the person allows it and confirms the warning; the
   const w = world(), dir = tmp();
   const desk = await founder(w);
   const { file } = await withRecoveryKey(w, desk, dir);
-  // While a trusted machine exists, nobody can allow a reset or a recovery: that machine trusts new ones instead.
+  // While a linked machine exists, nobody can allow a reset or a recovery: that machine lets new ones in instead. Here it asks first,
+  // so the new one is still waiting when the last linked machine is removed.
+  await desk.service.setApproval({ required: true });
   const early = machine(w.cloud, laptopLocal());
   await add(w.cloud, w.t, early, 'Early', 'alice');
   await rejects(allow(w.t, 'alice', recordOf(early).deviceId, 'reset'), 'CONFLICT');

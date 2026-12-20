@@ -122,7 +122,7 @@ export function ShareDialog({ itemId, revision, newerDraft, onClose, onMachines 
         <ul className="share-facts">
           <li>Works until <strong>{when(made.expiresAt)}</strong>, unless you revoke it.</li>
           <li>{made.restricted ? <>Only <strong>{made.recipient}</strong> can open it, with a code Kiln Cloud emails them.</> : 'Anyone with the link can open it. Send it only to the people it’s for.'}</li>
-          <li>It belongs to the Kiln Cloud account <strong>{made.account}</strong>: any trusted machine of that account can see and revoke it.</li>
+          <li>It belongs to the Kiln Cloud account <strong>{made.account}</strong>: any linked machine of that account can see and revoke it.</li>
           <li>Kiln keeps the link in memory only while this machine stays signed in to that account with this library, and never on disk.</li>
         </ul>
         {note && <p className="share-note" role="status">{note}</p>}
@@ -159,7 +159,7 @@ export function ShareDialog({ itemId, revision, newerDraft, onClose, onMachines 
             {who === 'email' && <Field label="Their email address" hint="Kiln Cloud briefly processes the address and one-time code, queues them encrypted and keeps a keyed address fingerprint. Resend, the email provider, receives the address and code for delivery and may keep delivery logs. It gets no link, key or skill."><input type="email" value={email} autoComplete="off" spellCheck={false} onChange={event => setEmail(event.target.value)} required /></Field>}
           </div>
         </fieldset>
-        {preview.owner && <p className="share-owner"><UserRound size={14} aria-hidden="true" /><span>The link will belong to the Kiln Cloud account <strong>{preview.owner.account}</strong>. Any trusted machine of that account can see and revoke it.</span></p>}
+        {preview.owner && <p className="share-owner"><UserRound size={14} aria-hidden="true" /><span>The link will belong to the Kiln Cloud account <strong>{preview.owner.account}</strong>. Any linked machine of that account can see and revoke it.</span></p>}
         <div className="share-explain" role="note">
           <p><strong>Before you send it:</strong> {who === 'email' ? 'only that address can open the link, after typing a code.' : 'anyone who gets the link can open it until it expires or you revoke it.'} Revoking stops it at once, but copies people already saved stay with them. Later changes to this skill are not shared.</p>
         </div>

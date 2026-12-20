@@ -28,7 +28,7 @@ function Review({ plan, action, result }: { plan: GuideBulkPreview; action: Prop
     {action === 'local' ? <p>Keep files on this machine. Stop incoming sync, automatic Cloud publishing and queued uploads here.
       Existing Cloud versions and other machines’ assignments and files stay in place. GitHub settings stay unchanged.</p>
       : <>
-        <p>{action === 'core' ? 'Include current and future trusted machines. Existing Core exclusions stay in place.'
+        <p>{action === 'core' ? 'Include your machines, and ones you add later. Existing Core exclusions stay in place.'
           : 'Replace the assignments for each eligible skill. Machines no longer assigned may remove unchanged managed copies after checking local permissions.'}
           {' '}Customizations stay on their machines. Offline machines check when they reconnect.</p>
         {pending && <p className="notice">New Core installs on other machines wait for <b>Sync all machines</b>.</p>}

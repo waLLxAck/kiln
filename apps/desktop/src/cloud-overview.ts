@@ -67,6 +67,8 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
     const issues = copyIssues(row);
     if (issues.length) return status('attention', 'Check copies', issues.map(issue => issue.text).join(' '), installed);
     if (waiting) return status('attention', 'Review', waiting.problem || waiting.detail, installed);
+    const withheld = guide.withheld?.find(s => s.itemId === itemId);
+    if (withheld) return status('excluded', 'Not applied', `${guide.devices.find(d => d.id === withheld.by)?.label ?? 'Another machine'} changed this, and it can’t change this machine. Change its access to install it here.`, installed);
     if (!row.included) return status('excluded', 'Paused', 'Sync is paused for this skill here.', installed);
     if (copies.length && copies.every(c => c.current || c.matchesCurrent))
       return status('current', 'Synced', 'Installed files match the shared version.', installed);
@@ -75,6 +77,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
     return status('pending', copies.length ? 'Update' : 'Pending', copies.length ? 'Installed version differs from Cloud.' : 'No matching installation confirmed here.', installed);
   }
   if (rule.pending) return status('pending', 'Pending sync', 'Waiting for Sync all machines.');
+  if (guide.devices.find(d => d.id === id)?.hidden) return status('unknown', 'Hidden', 'That machine doesn’t let this one see what’s installed there.');
   const evidence = guide.reports?.[itemId];
   const observed = evidence?.seq === cloud.seq ? evidence.devices[id] : undefined;
   const hashes = evidence?.seq === cloud.seq ? evidence.revisions?.[id] ?? [] : [];
@@ -82,7 +85,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
   const note = hashes.length > 1 ? ' Versions ' + hashes.map(h => h.slice(0, 8)).join(', ') + '.' : '';
   if (observed === 'current') return status('current', 'Synced', 'Reported files match the shared version.' + note, revision);
   if (observed === 'attention') return status('attention', 'Check copies', 'Review the edited or unmanaged copies on this machine.');
-  if (observed === 'different') return status('pending', 'Update', 'The reported version differs from Cloud.' + note, revision);
+  if (observed === 'different') return status('pending', 'Update', 'The reported version differs from Cloud. It may be waiting for review there, or that machine doesn’t take changes from here.' + note, revision);
   return status('pending', 'Pending', 'Waiting for a current report. Custom folders are private.');
 }
 

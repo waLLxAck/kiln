@@ -1,21 +1,18 @@
-import type { BrowserWindow, MessageBoxOptions, MessageBoxReturnValue } from 'electron';
+import type { BrowserWindow } from 'electron';
 import { CloudError, type AccountConfirmation, type CloudService } from '../../packages/cloud/service';
 import { invariant } from '../../packages/domain/errors';
 
-type Dialog = { showMessageBox(window: BrowserWindow, options: MessageBoxOptions): Promise<MessageBoxReturnValue> };
-
-/** Only the native, window-owned dialog can approve the account. Expiry or cancellation dismisses it. */
-export async function confirmEnrollment(dialog: Dialog, window: BrowserWindow, accountHint: string, signal: AbortSignal) {
+/**
+ * The person started this from Kiln and signed in, so there is nothing left to ask: bring Kiln back and connect. Kiln then says
+ * which account it connected to. Nothing is published or installed before Cloud sync setup. A cancelled or expired sign-in
+ * never connects.
+ */
+export async function returnToKiln(window: BrowserWindow, signal: AbortSignal) {
   if (signal.aborted || window.isDestroyed()) return false;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
-  const answer = await dialog.showMessageBox(window, {
-    type: 'question', title: 'Kiln Cloud', message: 'Add this machine to Kiln Cloud?',
-    detail: `Signed in as ${accountHint}. Continue only if this is your account.`,
-    buttons: ['Cancel', 'Add this machine'], defaultId: 0, cancelId: 0, noLink: true, signal,
-  });
-  return answer.response === 1 && !signal.aborted && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  return true;
 }
 
 /** Before the server returns a request the service still reports signedOut. Cover that interval too,

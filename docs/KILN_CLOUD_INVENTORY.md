@@ -84,6 +84,9 @@ with no items checked.
 - Guided rows use the account-scoped release item digest. Manual rows use a UUID for a shared library or
   `item: null` for an anonymous one. Filtering uses local UUIDs before encoding. Current desktops compare
   both identifiers in the shared library. Older clients expecting only UUIDs may show guided reports as unreadable.
+- Every linked machine can open a report unless this machine set it to **No access**. While any machine is set that way,
+  the report is sealed again for the others only ([version 3](../packages/cloud/machine-access.ts)), so the closed machine
+  sees that a report exists and nothing in it. Kiln 0.31 and earlier show such a report as unreadable.
 - A separately authorized [remote refresh](KILN_CLOUD_REQUESTS.md) respects the current selection. Only manual
   reports with a shared identity and install permission can include approved revisions, ownership, wanted
   locations and removals. Future sharing can include an explicitly wanted first install before a copy exists.

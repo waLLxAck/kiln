@@ -1,7 +1,7 @@
 # Kiln Cloud synced preferences
 
 This is the settings sync slice of Kiln Cloud phase 2 (docs/KILN_CLOUD_PLAN.md, "Preferences"). It syncs exactly two settings
-between a person's trusted machines: the **theme** and the **distillation types** (`distillOff`). Each one syncs only after the
+between a person's linked machines: the **theme** and the **distillation types** (`distillOff`). Each one syncs only after the
 person turns it on for that setting, on that machine, for the library in use. Every other setting stays on the machine.
 
 | Part | File |

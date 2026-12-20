@@ -60,7 +60,7 @@ export function DeleteView({ status, busy = false, error, onDelete }: { status: 
       <div className="actions"><button className="button danger" onClick={() => setOpen(true)}>Delete my Kiln Cloud data…</button></div>
     </> : <form onSubmit={submit} className="approve">
       <ul className="facts">{DELETION_FACTS.map(fact => <li key={fact}>{fact}</li>)}</ul>
-      <p className="muted small">While you have export access, use a trusted machine to save the skills you want to keep before deleting. Deleted data may remain in backups until they expire.</p>
+      <p className="muted small">While you have export access, use a linked machine to save the skills you want to keep before deleting. Deleted data may remain in backups until they expire.</p>
       <label htmlFor="delete-confirm">Type <code>{status.confirmation}</code> to confirm</label>
       <input id="delete-confirm" value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" spellCheck={false} maxLength={20} />
       <p className="muted small">You’ll be asked to verify it’s you again.</p>

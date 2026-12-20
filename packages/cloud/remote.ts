@@ -1108,7 +1108,7 @@ export class CloudRemote {
     if (live.store.enabled) return this.view();
     const round = this.round, client = live.client;
     if (!client || !this.current(live, client, round)) return refuse('NOT_CONNECTED', 'Connect to Kiln Cloud to start receiving.');
-    const ok = await this.ask({ kind: 'enable', title: 'Allow remote requests', message: 'Allow requests on this machine?', detail: 'Only verified machines you give permission to can ask. Each refresh or install needs your confirmation here. Enabling resumes any permissions that are still valid. You can disable requests even while offline.', button: 'Allow' });
+    const ok = await this.ask({ kind: 'enable', title: 'Allow remote requests', message: 'Allow requests on this machine?', detail: 'Only linked machines you give permission to can ask. Each refresh or install needs your confirmation here. Enabling resumes any permissions that are still valid. You can disable requests even while offline.', button: 'Allow' });
     if (!ok || !this.current(live, client, round)) return this.view();
     live.store.setEnabled(true);
     await client.setDisabled(false);

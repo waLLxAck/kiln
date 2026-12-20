@@ -28,7 +28,7 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
   state.setup = 'complete';
   state.devices = state.devices.slice(0, 1);
   const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
-    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', access: 'change', code: '0000-0000', sharing: null })),
     sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
   const view: SyncView = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows: [], queue: [],
     library: { identity: 'library', adoptable: [], unavailable: 0 }, usage: null, github: false, holdWarnings: 0, targets: [], refreshedAt: 1 };
@@ -192,7 +192,7 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
   state.setup = 'complete';
   state.devices = state.devices.slice(0, 1);
   const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
-    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    machines: state.devices.map(d => ({ ...d, self: true, name: d.label, platform: 'linux', status: 'trusted', access: 'change', code: '0000-0000', sharing: null })),
     sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
   const row = skill('videobreakdown', 'Video breakdown', 'cloud'), revision = row.cloud.current!.revision;
   const view: SyncView = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows: [row], queue: [],

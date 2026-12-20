@@ -122,28 +122,28 @@ async function enroll(d: Desktop, cloud: LocalCloud, subject: string) {
   return state.keyId;
 }
 
-/** Click the renderer control, but accept the native question only if it names both endpoints in the correct roles. */
-async function confirmPeer(d: Desktop, button: 'Trust' | 'Confirm', own: string, peer: string) {
-  const prompt = await d.app.evaluateHandle(({ dialog }, expected) => {
-    const result = { accepted: false };
-    dialog.showMessageBox = async (...args: [Electron.BaseWindow, Electron.MessageBoxOptions] | [Electron.MessageBoxOptions]) => {
-      const options = args.length === 2 ? args[1] : args[0];
-      result.accepted = options.buttons?.[1] === expected.button && options.message.includes(expected.peer)
-        && !!options.detail?.includes(expected.own) && options.cancelId === 0;
-      return { response: result.accepted ? 1 : 0, checkboxChecked: false };
-    };
+/** The second machine signs in to the same account: it links by itself, and neither machine asks a native question. */
+async function linkLaptop(desk: Desktop, deskKey: string, laptop: Desktop, cloud: LocalCloud, subject: string) {
+  const asked = (d: Desktop) => d.app.evaluateHandle(({ dialog }) => {
+    const result = { questions: 0 };
+    dialog.showMessageBox = async () => { result.questions++; return { response: 0, checkboxChecked: false }; };
     return result;
-  }, { button, own, peer });
-  await d.click(button + '…');
-  await check.poll(async () => (await prompt.jsonValue()).accepted, { message: button + ' showed matching fingerprints' }).toBe(true);
-}
-
-async function trustLaptop(desk: Desktop, deskKey: string, laptop: Desktop, cloud: LocalCloud, subject: string) {
-  const laptopKey = await enroll(laptop, cloud, subject);
+  });
+  const onDesk = await asked(desk);
+  const laptopKey = await enroll(laptop, cloud, subject), onLaptop = await asked(laptop);
   assert.notEqual(laptopKey, deskKey);
-  await confirmPeer(desk, 'Trust', deskKey, laptopKey);
-  await confirmPeer(laptop, 'Confirm', laptopKey, deskKey);
   await laptop.ready(laptopKey);
+  for (const [d, own, peer] of [[desk, deskKey, laptopKey], [laptop, laptopKey, deskKey]] as const) {
+    await check.poll(async () => {
+      const state = await d.state();
+      return state.status === 'connected' ? state.machines.map(m => [m.keyId, m.status]).sort() : state.status;
+    }, { message: d.label + ' lists both machines as linked' }).toEqual([[own, 'trusted'], [peer, 'trusted']].sort());
+  }
+  // The new one can be seen but can't change anything on the machine that was here first.
+  const state = await desk.state();
+  assert.ok(state.status === 'connected');
+  assert.equal(state.machines.find(m => m.keyId === laptopKey)?.access, 'view');
+  assert.deepEqual([await onDesk.jsonValue(), await onLaptop.jsonValue()], [{ questions: 0 }, { questions: 0 }]);
   return laptopKey;
 }
 
@@ -282,9 +282,9 @@ async function manualSync(t: TestContext, cwd: string, cloud: LocalCloud) {
     const deskKey = await enroll(desk, cloud, subject);
     await desk.ready(deskKey);
     await deferGuide(desk);
-    const laptopKey = await trustLaptop(desk, deskKey, laptop, cloud, subject);
+    const laptopKey = await linkLaptop(desk, deskKey, laptop, cloud, subject);
     await deferGuide(laptop);
-    t.diagnostic('Both machines enrolled and confirmed matching fingerprints.');
+    t.diagnostic('Both machines enrolled and linked by themselves.');
 
     await laptop.close();
     const item = await publish(desk);
@@ -377,7 +377,7 @@ async function setupGuide(d: Desktop, item: Item, role: 'publisher' | 'receiver'
     await dialog.getByRole('checkbox', { name: /Apply removals/ }).uncheck();
   }
   await check(dialog.getByRole('checkbox', { name: /Automatically update/ })).toBeChecked();
-  await check(dialog).toContainText('signed build');
+  await check(dialog).toContainText('you’ll confirm updates, installs and removals here');
   await check(dialog).toContainText('encrypted status report');
   await dialog.getByRole('button', { name: 'Review changes' }).click();
   const confirm = dialog.getByRole('button', { name: 'Confirm and sync' });
@@ -505,13 +505,11 @@ async function guidedSync(t: TestContext, cwd: string, cloud: LocalCloud) {
     await setupGuide(desk, item, 'publisher');
     const first = await checkSetup(desk, item, '.agents');
     assert.deepEqual(first.localOnly, [privateSkill.id]);
-    assert.deepEqual(first.pending, [item.id]);
-    await desk.click('Sync all machines');
-    await check.poll(async () => (await desk.guide()).pending).toEqual([]);
+    assert.deepEqual(first.pending, [], 'with one machine there is nothing to hold back');
     assert.equal(fs.existsSync(skillFile(desk, '.claude')), false);
-    t.diagnostic('Reopened setup after Later, kept an installed skill private and dispatched one approved Core skill.');
+    t.diagnostic('Reopened setup after Later, kept an installed skill private and shared one approved Core skill.');
 
-    const laptopKey = await trustLaptop(desk, deskKey, laptop, cloud, subject);
+    const laptopKey = await linkLaptop(desk, deskKey, laptop, cloud, subject);
     await setupGuide(laptop, item, 'receiver');
     const second = await checkSetup(laptop, item, '.claude');
     assert.notDeepEqual(second.settings.targetIds, first.settings.targetIds);

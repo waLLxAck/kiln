@@ -1,0 +1,27 @@
+/* Linked machines: what each may do to this one, and the notes around joining. */
+.access-list { list-style: none; margin: 0 0 14px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); }
+.access-list li { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; padding: 11px 12px; }
+.access-list li + li { border-top: 1px solid var(--line); }
+.access-list li.current { background: var(--accent-tint); }
+.access-list li > svg { flex-shrink: 0; color: var(--muted); margin: 0; }
+.access-who { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.access-who small, .access-approval small { color: var(--text-2); font-size: 12px; }
+.access-select { max-width: 100%; height: 30px; padding: 0 8px; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-sm); font-size: 12.5px; }
+.access-select:focus-visible { outline: 2px solid var(--ring); }
+.access-list .button { height: 30px; font-size: 12.5px; }
+.access-approval { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 10px; cursor: pointer; }
+.access-approval input { flex-shrink: 0; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+.access-approval span { display: flex; flex-direction: column; gap: 2px; }
+.joined-note, .cloud-linking { flex-basis: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; background: var(--subtle); border-radius: var(--r-md); font-size: 13px; overflow-wrap: anywhere; }
+.joined-note > span { flex: 1; min-width: 0; }
+.joined-note > svg, .cloud-linking > svg { flex-shrink: 0; color: var(--accent-text); }
+.joined-note .button { height: 28px; font-size: 12.5px; }
+.cloud-linking { align-items: flex-start; padding: 12px; }
+.cloud-linking p, .cloud-quick-body .cloud-linking p { display: block; margin: 2px 0 0; }
+.linking-account { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.linking-account svg { color: var(--ok); }
+.linking-account .text-button { margin-left: auto; }
+.join-code { white-space: nowrap; }
+/* There is nothing to open for these yet, but their code or problem is what the person has to read. */
+.fleet-machine:is(.cloud-waiting, .cloud-changed) .fleet-machine-button:disabled { opacity: 1; cursor: default; }
+.withheld-note { font-size: 12.5px; color: var(--text-2); }

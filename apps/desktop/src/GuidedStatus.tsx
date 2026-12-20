@@ -5,6 +5,7 @@ import { useCloudOverview } from './cloud-overview';
 import { readyBatch } from './cloud-activity';
 import { api } from './api';
 import { usesSkill } from './guided-model';
+import { WithheldNote } from './MachineAccess';
 
 export const openGuidedSetup = () => { window.dispatchEvent(new Event('kiln:guided-setup')); };
 export const guideChanged = () => { window.dispatchEvent(new Event('kiln:cloud-changed')); };
@@ -67,6 +68,7 @@ export function GuidedStatus({ guide, error, online, onMessage }: {
       <strong>{pending ? `${pending} new Core skill${pending === 1 ? '' : 's'} ready to sync` : managed ? 'Cloud sync' : 'Choose skills to sync with Kiln Cloud'}</strong>
       {pending > 0 && <Pending state={{ ...guide, pending: [...ready] }} />}
       {managed && needsReview > 0 && <button className="text-button" onClick={openGuidedSetup}>Review changes ({needsReview})</button>}
+      {managed && <WithheldNote guide={guide} />}
       {managed && guide.outcomes.length > 0 && <details><summary><ChevronDown size={14} />Last results</summary><GuideOutcomes state={guide} /></details>}
       {issue && <span className="guide-warning" role="alert">{issue}</span>}
     </div>

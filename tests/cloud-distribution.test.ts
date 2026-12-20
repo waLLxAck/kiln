@@ -21,7 +21,7 @@ const choices = (deviceId: string): DistributionMap => ({
   [uuid(2)]: { ...core, scope: 'selected', pending: false, included: [deviceId], variants: { [deviceId]: { base: digest('a'), revision: digest('b') } } },
   [uuid(3)]: { ...core, scope: 'removed', pending: false },
 });
-const empty = { version: 0, rules: {} };
+const empty = { version: 0, rules: {}, by: null };
 const client = (m: Machine) => new DistributionClient({ cloud: m.service, folder: m.folder });
 const rows = (db: Backend) => db.run(ctx => ctx.db.query('distributions').collect()) as Promise<Doc<'distributions'>[]>;
 function request(row: Doc<'distributions'>) {
@@ -60,7 +60,7 @@ test('trusted machines share only the encrypted choices, watch one library and r
   await until(network, () => changes > 0, 'initial version');
   const before = changes;
   const first = await desk.write(libraryId, 0, rules);
-  assert.deepEqual(first, { version: 1, rules });
+  assert.deepEqual(first, { version: 1, rules, by: selfId(a) });
   await until(network, () => changes > before, 'another machine’s change');
   stop();
   const stopped = changes;
@@ -296,6 +296,8 @@ test('library limits, bounded fresh-start cleanup and account deletion are isola
 test('a confirmed library reset can reuse the same release library ID without restoring the previous choices', async t => {
   const { a, desk, db, network, libraryId, join } = await world(t);
   await desk.write(libraryId, 0, choices('otherdevice1'));
+  // Still waiting for approval when the only linked machine is removed.
+  await a.service.setApproval({ required: true });
   const waiting = await join('Replacement');
   const vault = new Vault(waiting.folder, waiting.box, CONFIG).load();
   assert.equal(vault.kind, 'ok');
@@ -317,5 +319,5 @@ test('a confirmed library reset can reuse the same release library ID without re
   assert.equal((await reset.write(libraryId, 0, {})).version, 1);
   await db.finishAllScheduledFunctions(() => {});
   assert.deepEqual((await rows(db)).map(row => row.write.libraryFrom), [2]);
-  assert.deepEqual(await reset.read(libraryId), { version: 1, rules: {} });
+  assert.deepEqual(await reset.read(libraryId), { version: 1, rules: {}, by: selfId(waiting) });
 });

@@ -1,8 +1,8 @@
 # Kiln Cloud setup
 
-**Testing the hosted pilot?** Use the regular [0.31.4 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running to confirm the account after browser sign-in. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
+**Testing the hosted pilot?** Use the regular [0.31.4 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running while you sign in in the browser. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
 
-After trust, [review guided setup](GUIDE.md#set-up-cloud-sync) or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The hosted pilot requires local confirmation for installs, updates and removals. Local libraries, the CLI and GitHub workflows need no Cloud account.
+Once linked, [review guided setup](GUIDE.md#set-up-cloud-sync) or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The hosted pilot requires local confirmation for installs, updates and removals. Local libraries, the CLI and GitHub workflows need no Cloud account.
 
 Start with the [self-managed deployment template](KILN_SELF_HOST.md) or try the [local integration fixture](KILN_CLOUD_LOCAL_TEST.md) without provider accounts. You can run the public server and sites without a Kiln subscription. You supply Clerk, Convex and hosting and cover any provider costs. Managed deployment tools and payment processing are private. The [guide](GUIDE.md#kiln-cloud) and [support notes](KILN_CLOUD_SUPPORT.md) describe what users see. The [original plan](KILN_CLOUD_PLAN.md) is design history.
 
@@ -10,10 +10,10 @@ Machines integrates [inventory consent](KILN_CLOUD_INVENTORY.md), [guided and ma
 
 | Piece | Location | Role |
 | --- | --- | --- |
-| Backend | `convex/` | Accounts, enrollment, devices, trust, encrypted profiles and inventories, device sessions, releases, encrypted skill assignments, preferences, share links, remote-request relay, access policy, deletion |
+| Backend | `convex/` | Accounts, enrollment, devices, linking, encrypted profiles and inventories, device sessions, releases, encrypted skill assignments, preferences, share links, remote-request relay, access policy, deletion |
 | Account site | `apps/account/` (`@kiln/account`) | Clerk sign-in, browser return to Kiln or manual code approval, machine removal, recovery permissions, access, deleting hosted data |
 | Guest share page | `apps/account/share/` (built into `dist/account/share/`) | Opens share links without an account; no Clerk and nothing third-party |
-| Desktop | `packages/cloud/`, `apps/desktop/main.ts` | Keys in the main process, enrollment, trust, sharing, comparison, sync, export, preferences, share links, remote requests |
+| Desktop | `packages/cloud/`, `apps/desktop/main.ts` | Keys in the main process, enrollment, linking, access between machines, sharing, comparison, sync, export, preferences, share links, remote requests |
 
 The person signs in only on the account site. A desktop never sees a Clerk session: it has its own Ed25519 signing key and X25519 encryption key, kept with Electron `safeStorage`, and gets short device sessions from the deployment by signing a single-use challenge (see "Device sessions" below).
 
@@ -112,7 +112,7 @@ Use one origin for the account site everywhere:
 How the site behaves:
 
 - Without either required account variable the main page shows configuration help and offers no sign-in. A separately configured guest page can still work without Clerk.
-- **Hosted sign-in.** Clerk returns to the full `/enroll?request=…&port=…&state=…` page. It may sort the parameters on the way back from Google. The page accepts them in any order and restores Kiln's. After verification, the browser [returns to the running desktop](#hosted-browser-return) on the same computer. The user reviews the account and confirms in Kiln. Signing in alone cannot add a machine.
+- **Hosted sign-in.** Clerk returns to the full `/enroll?request=…&port=…&state=…` page. It may sort the parameters on the way back from Google. The page accepts them in any order and restores Kiln's. After verification, the browser [returns to the running desktop](#hosted-browser-return) on the same computer. Kiln then shows which account it connected to, with **Use another account**. Only a sign-in started in Kiln can add that machine.
 - **Manual approval.** Kiln 0.26.0, self-managed servers and **Use a code instead** open `/enroll?request=…`. Check the account and fingerprint before entering the code from Kiln. **Use another account** signs out and returns to the same request. **Don't add it** dismisses the page. Cancel the request in Kiln.
 - Only manual requests are saved in the tab’s session storage, for at most ten minutes. **Continue** on the account page resumes a request while the server still accepts it from that person.
 - If Clerk signs the person in but the deployment refuses the token, check `CLERK_JWT_ISSUER_DOMAIN` and the Clerk integration.
@@ -141,7 +141,7 @@ Kiln separates device keys and consent by the exact combination of API, HTTP act
 
 | File | Contents |
 | --- | --- |
-| `device-<connection key>.bin` | The device record: account and device IDs, the private signing and encryption keys, the machines verified by fingerprint (pinned keys), removed machines and the newest library key generation seen. Encrypted with Electron `safeStorage` (Keychain on macOS, DPAPI on Windows, the Secret Service or KWallet on Linux), owner-only where permissions exist. |
+| `device-<connection key>.bin` | The device record: account and device IDs, the private signing and encryption keys, the machines it is linked to (pinned keys), removed machines and the newest library key generation seen. Encrypted with Electron `safeStorage` (Keychain on macOS, DPAPI on Windows, the Secret Service or KWallet on Linux), owner-only where permissions exist. |
 | `settings-<connection key>.json` | Local label, enrollment hash, manual reporting choices or a guided marker, inventory generation and pending removal state. Treat these settings as private. |
 | `guide-<digest>.json` | Setup status, permissions, default target IDs, mapping fingerprints, managed revisions and local exceptions for this enrollment and library |
 | `distribution-<deployment>-<account digest>.json` | Last verified assignment versions and fingerprints for rollback detection |
@@ -155,13 +155,13 @@ Kiln never deletes the keys because it can't read them:
 - **Keys unreadable.** Machines shows **Kiln Cloud keys can't be read**, again without a device session request. **Try again** reads them again. **Forget…** attempts to delete this deployment's keys and settings without decrypting the keys. Remove the machine on the account site too.
 - **Settings missing or damaged.** The keys still work. The label falls back to a default and manual sharing is off. Guided reporting requires the current managed IDs from a confirmed setup.
 
-Before signing out of the last trusted machine, use **Recovery key…** and wait for Kiln Cloud to confirm the file. Without a current file you may permanently lose access to the encrypted account library. If keys are locked or the machine is offline, try unlocking or reconnecting first. You can still leave immediately.
+Before signing out of the last linked machine, use **Recovery key…** and wait for Kiln Cloud to confirm the file. Without a current file you may permanently lose access to the encrypted account library. If keys are locked or the machine is offline, try unlocking or reconnecting first. You can still leave immediately.
 
 **Sign out on this machine…** stops access here immediately. Kiln tries to delete the device keys and sharing settings independently. An authenticated session also asks the server to remove this machine, even when local deletion fails. If removal isn't confirmed, use **Remove** on the account site. Server removal clears the machine report and permissions and disables guest links it created. Published skills, synced settings, downloaded copies and local work remain.
 
 If **Retry cleanup** appears, check file permissions and retry. Kiln won't reload credentials while a sign-out record remains. If Kiln couldn't save the sign-out, restarting can restore the previous enrollment and permissions. Remove the machine on the account site before restarting.
 
-Removing the last trusted machine locks the account library. To recover, authorize the waiting machine on the site and select the saved recovery file in Kiln. Starting over requires separate authorization and confirmation on the desktop, discards the old Cloud library and leaves local files intact. See [recovery](KILN_CLOUD_RECOVERY.md).
+Removing the last linked machine locks the account library. To recover, authorize the waiting machine on the site and select the saved recovery file in Kiln. Starting over requires separate authorization and confirmation on the desktop, discards the old Cloud library and leaves local files intact. See [recovery](KILN_CLOUD_RECOVERY.md).
 
 ### Device sessions
 
@@ -185,10 +185,10 @@ To run two desktops on one computer, give the second its own `KILN_LIBRARY`, `KI
 For this self-managed test, set `KILN_SELF_HOST_USERS` **before adding the first machine**. Check that an unlisted test identity cannot enroll and that an allowed identity sees **Self-managed access** without checkout. Use separate disposable profiles, libraries and personal skill locations. Choose **Start with a local library** to try this without GitHub. Before enrollment, approve three synthetic skills on Desktop and leave them uninstalled.
 
 1. **Enroll Desktop.** In **Machines → Add this machine to Kiln Cloud**, choose a label and **Continue in browser**. Check the account and fingerprint and enter the displayed code. If the page doesn't open, use **Open the page again** or the address shown. The first machine creates the library key. Choose **Later** when setup opens. Save an offline recovery file from **Kiln Cloud → Recovery key…**.
-2. **Enroll Laptop.** Use the same account. Confirm that the waiting machine has no account content. On Desktop choose **Trust…** and compare Laptop's fingerprint with its screen. On Laptop choose **Confirm…** and compare Desktop's fingerprint with its screen. Both confirmations use native dialogs. For devices trusted elsewhere use **Verify…**.
+2. **Enroll Laptop.** Use the same account. Confirm that the waiting machine has no account content. With Kiln open on Desktop, Laptop links by itself and Desktop shows that it joined. Check **Kiln Cloud → Access to this machine…** on both. Laptop starts at **Can view**. Then turn on **Require approval for new machines**, remove Laptop on the account site and add it again. Desktop must ask, show the same code as Laptop and link nothing until you choose **Approve…**.
 3. **Check manual sync.** Choose **Later** on Laptop too. On Desktop, open **Machines → Skills in Kiln Cloud** and choose **Publish to Kiln Cloud…** from the first skill’s menu. Inspect files and warnings. On Laptop, **Join** if prompted, **Review…**, **Approve here**, pick a personal folder and preview **Sync here…**. Check installation and undo. Test **Kiln Cloud → Share this machine’s skills…** before guided setup replaces manual choices. [GitHub publication](KILN_CLOUD_GITHUB_HOLD.md) requires a separate decision for received revisions.
 4. **Check guided sync.** Follow the [two-machine checks below](#guided-sync-checks). Use separate fresh profiles for manual remote install fixtures, which require manual report data.
-5. **Request a refresh on a self-managed service.** The hosted pilot blocks this operation. On Laptop open **Kiln Cloud → Remote requests…**, enable receiving and give verified Desktop time-limited permission to refresh the report. On Desktop choose Laptop and **Request inventory refresh**. Check that Laptop asks for confirmation and that the grant works only in that direction. Test decline, expiry, revocation and the local off switch. A refresh cannot widen the reporting choice.
+5. **Request a refresh on a self-managed service.** The hosted pilot blocks this operation. On Laptop open **Kiln Cloud → Remote requests…**, enable receiving and give linked Desktop time-limited permission to refresh the report. On Desktop choose Laptop and **Request inventory refresh**. Check that Laptop asks for confirmation and that the grant works only in that direction. Test decline, expiry, revocation and the local off switch. A refresh cannot widen the reporting choice.
 6. **Check the install restriction.** Ordinary builds must refuse remote installs. The [release checks](KILN_CLOUD_RELEASE_TRUST.md) on both machines require signed builds and verified updates. With synthetic trust fixtures only, exercise **Preview installs…**, skipped targets and a batch. Confirm each request separately at the receiver. An install requires that exact locally approved published revision, a wanted and permitted personal target, fresh online authorization and [worker checks](KILN_CLOUD_OPERATIONS.md). Check receipt verification, cancellation of waiting work and retry from a fresh preview. No unattended installs, commands, remote approval or forced overwrites.
 7. **Try optional settings and a guest link.** In **Settings → Sync settings** choose one field and leave the other off. From a skill's **Share** dialog inspect the snapshot and create a short-lived test link. Open it signed out, save as a draft in the configured desktop and revoke it. For restricted links use synthetic delivery fixtures. The deployment processes the address and code transiently, keeps keyed verifiers and queues them encrypted. The provider, Resend, receives the address and code without the link, decryption key or skill. Review its delivery logs and retention settings before use.
 8. **Export before removal.** Choose **Skills in Kiln Cloud → Export…**, check omissions and save all numbered JSON files privately. Restore each to a fresh library and check the drafts. Export while the account is still on the list. See [export and restore](KILN_CLOUD_EXPORT.md).
@@ -208,7 +208,7 @@ The [reporting choice](KILN_CLOUD_INVENTORY.md) belongs to one deployment and li
 
 - **Guided sync.** Confirmation replaces manual sharing with automatic encrypted reports for assigned, managed skill IDs. Reports include verified installed revision IDs when available and omit external copies. Assignments and approved releases travel separately. Each machine keeps its folder paths and permissions locally.
 - **Manual reporting.** A single-use preview binds the session, library, locations and items. Exclusions follow items through renames and updates. Future sharing can admit new items. With separate install permission, a shared library can also report approved revisions, wanted locations, removals and ownership. **Stop sharing** queues removal of a manual report, including offline.
-- **Inspect the report.** Trusted machines see folder names, standard location types, copy states, file and approval fingerprints and the title when the current revision is approved. Reports omit skill files, full paths, projects, nonstandard folders and exclusion lists. Kiln Cloud sees the encrypted payload, size, generation, device and times. Check the report age while changes wait.
+- **Inspect the report.** Linked machines see folder names, standard location types, copy states, file and approval fingerprints and the title when the current revision is approved. Reports omit skill files, full paths, projects, nonstandard folders and exclusion lists. Kiln Cloud sees the encrypted payload, size, generation, device and times. Check the report age while changes wait.
 
 ### Offline
 
@@ -218,7 +218,7 @@ Local work remains available. A live session that disconnects can show stale det
 
 | Limit | Value |
 | --- | --- |
-| Machines per account (waiting or trusted) | 20, including approved requests not yet redeemed |
+| Machines per account (waiting or linked) | 20, including approved requests not yet redeemed |
 | Enrollment request lifetime | 10 minutes |
 | Hosted return ticket | Single use, up to 2 minutes within the request lifetime, 20 tickets per person per hour |
 | Session challenges | 30 a minute per device, counted only with a valid, fresh proof; each challenge lives 60 seconds |
@@ -249,7 +249,7 @@ Separate MAC keys bind the request to either a browser return or manual approval
 1. Kiln opens a [temporary listener](../packages/cloud/enrollment-return.ts) on `127.0.0.1` and sends the system browser to the account site with the request, local port and random state. The desktop must stay running on that computer.
 2. After [recent Clerk verification](#1-clerk) and an access check, `enrollment:handoff` issues a single-use ticket for that account and device request. The server stores hashes of the ticket and request with the spent confirmation. The ticket expires after two minutes or with the request, whichever comes first. It doesn’t count against the machine limit.
 3. The account site returns the ticket in the fragment of a fixed loopback URL. The local page clears the fragment and posts the ticket to the same origin. Kiln signs `enroll.inspect` over the request and ticket hash to retrieve the masked account and fingerprint. The listener closes after successful inspection.
-4. When the user chooses **Add this machine** in Kiln’s native dialog, the desktop signs `enroll.confirm` separately. The server rechecks access and consumes the ticket on approval. Inspection alone cannot add a device.
+4. Kiln comes to the front and signs `enroll.confirm` separately, unless the attempt was cancelled or expired. The server rechecks access and consumes the ticket on approval. Inspection alone cannot add a device. Kiln then shows the account it connected to, with **Use another account**. Nothing is published or installed before Cloud sync setup.
 
 ### Manual approval
 
@@ -260,14 +260,14 @@ Kiln 0.26.0 and self-managed connections use codes. **Use a code instead** start
 
 ### Approval and redemption
 
-Approval reserves a place on the account until redemption or request expiry. Both methods require a device signature over the request for `enrollment:redeem`. Manual enrollment polls while waiting, and polls before approval write nothing. Hosted enrollment waits for confirmation in Kiln before redeeming. Cancel in Kiln to stop the attempt. The account site cannot cancel a machine’s request.
+Approval reserves a place on the account until redemption or request expiry. Both methods require a device signature over the request for `enrollment:redeem`. Manual enrollment polls while waiting, and polls before approval write nothing. Hosted enrollment redeems once the browser returns to Kiln. Cancel in Kiln to stop the attempt. The account site cannot cancel a machine’s request.
 
 ### Additional precautions for a networked preview
 
 - **Usage monitoring.** The deployment URL is public and every call counts, including refused calls and calls that store nothing. Watch the deployment's function calls, storage and `RATE_LIMITED` errors in the Convex dashboard, and set usage alerts or spending limits on the Convex team if your plan offers them.
 - **Clerk's attack protection.** Turn on bot protection for sign-up and failed-sign-in lockout. They bound how many accounts and verifications a guesser can get, and so how many approval attempts anyone can make.
 
-If the account shown in Kiln is wrong, cancel before confirming. If the machine already joined, sign out on that machine or remove it on the account site.
+If the account shown in Kiln is wrong, choose **Use another account**, sign out on that machine or remove it on the account site.
 
 ## Preview checks
 
@@ -287,11 +287,12 @@ Use an isolated deployment and test data. These checks cover the public template
 npm run test:cloud                   # all of the below
 npx tsx --test tests/cloud-server.test.ts    # Manual enrollment, verification, replay, expiry, sweeping, limits, trust, revocation, isolation
 npx tsx --test tests/cloud-enrollment-handoff.test.ts tests/cloud-return.test.ts  # Hosted tickets, device signatures and local return
-npx tsx --test tests/cloud-account-handoff.test.ts tests/cloud-desktop-enrollment.test.ts  # Browser links, native confirmation and code fallback
+npx tsx --test tests/cloud-account-handoff.test.ts tests/cloud-desktop-enrollment.test.ts  # Browser links, returning to Kiln and code fallback
 npx tsx --test tests/cloud-guards.test.ts    # signed session challenges (nothing counted or revealed without a valid, fresh proof; CLOCK_SKEW; the device's allowance), uploads under old keys, vouching
 npx tsx --test tests/cloud-account.test.ts tests/cloud-account-disclosure.test.ts   # the account site: unconfigured page, presence ageing, request kept across sign-in, approving account, "Don't add it", reverification retry
 npx tsx --test tests/cloud-service.test.ts   # two desktops end to end over a convex-test transport, with a test-only secret box: protected storage, reconnects, a clock far off, a browser that won't open
-npx tsx --test tests/cloud-trust.test.ts     # substituted keys, chains of trust, key renewal, sharing consent bound to the preview, and late answers (saves, session requests, sign-outs) against newer state
+npx tsx --test tests/cloud-linking.test.ts   # automatic linking, approval for new machines, access between machines, reports only some machines can open
+npx tsx --test tests/cloud-trust.test.ts     # with approval on: substituted keys, chains of trust, key renewal, sharing consent bound to the preview, and late answers (saves, session requests, sign-outs) against newer state
 npx tsx --test tests/cloud-sign-out.test.ts  # failed deletion, restart, stale cleanup retries and pending remote writes
 npx tsx --test tests/cloud-local.test.ts     # local inventory, comparison, local library mode, configuration
 node --import tsx --test tests/cloud-entitlements.test.ts tests/cloud-access-ui.test.ts tests/cloud-self-host.test.ts  # access lists, notices, server selection and isolation

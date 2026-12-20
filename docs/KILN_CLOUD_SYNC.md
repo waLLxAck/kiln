@@ -8,7 +8,7 @@ for the design.
 
 ## Guided setup
 
-**Set up Cloud sync** opens when a trusted machine is online with the library key and write access. Existing connections
+**Set up Cloud sync** opens when a linked machine is online with the library key and write access. Existing connections
 get the same offer. **Later** defers it for this machine and library. Reopen it from **Machines**. Previously
 authorized manual reports and publications can continue while setup is deferred.
 
@@ -85,10 +85,10 @@ When approving a new skill online, check the scope before confirming. Eligible s
 immediately. An approval can succeed locally even if publication fails. Check the result in **Machines**.
 Drafts stay local. A [guest link](KILN_CLOUD_SHARING.md) creates an independent draft requiring local approval.
 
-| Scope | What other trusted machines see and do |
+| Scope | What other linked machines see and do |
 | --- | --- |
 | Core | New machines follow by default with remembered exclusions. New Core publications wait for **Sync all machines** before guided installation on peers |
-| Selected machines | Only the chosen machines follow the shared version. Every trusted machine can inspect it and change assignments |
+| Selected machines | Only the chosen machines follow the shared version. Every linked machine can inspect it and change assignments |
 | Local only | The approval stays out of Cloud. The library’s GitHub rules still apply |
 
 In **Machines → Review batch**, check the new Core skills and the counts by machine, then choose
@@ -111,6 +111,12 @@ and folders added later, still wait for this review. Paused uploads or closed ac
 precedes dispatch. After dispatch a machine may still show **Pending · Offline** or **Pending · Waiting
 for a report**. **Assigned · Reported copies match** covers only reported copies. Check nonstandard folders
 and unconfirmed removals directly on the destination.
+
+Each machine decides [what every other machine can do to it](GUIDE.md#choose-what-each-machine-can-do). A change is
+attributed to the machine that signed it: the release author for a new version, the assignment author for an install or
+removal, and the less permitted of the two counts. **Can change** follows the local permissions below, **Can change, ask me
+first** waits for review, and changes from a machine set to **Can view** or **No access** stay in the account library and
+are listed as held back. New machines start at **Can view**. Kiln reads the setting again before writing.
 
 Automatic writes require a trusted signed build, active access, allowed server operations and the corresponding
 local permissions. Kiln checks the assignment, exact revision, folder mapping, approval, ownership and current
@@ -232,7 +238,7 @@ counter and verified details before writing. If anything changes, use **Check ag
 ## Safety rules
 
 - Guided previews last 10 minutes and are single-use. They bind the session, library, distribution version,
-  trusted devices, local choices, folder mappings and relevant rows. A change can require a new review.
+  linked devices and their access, local choices, folder mappings and relevant rows. A change can require a new review.
   Manual publish, install and incoming previews last 15 minutes. An incoming review can stay open while
   correcting refused approval. Exports allow multiple files with an idle timeout.
 - Guided transfers recheck authority between writes. An interrupted batch can leave completed folders, a

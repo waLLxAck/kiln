@@ -79,7 +79,7 @@ test('quick search reaches only its own calls: Kiln Cloud, share links, GitHub p
     await create(page, 'Searchable prompt', 'Find me.');
     const palette = await openPalette(app, page);
     expect(await ask(palette, 'items.search', { query: 'Searchable' })).toBe('ok');
-    for (const method of ['cloud.state', 'cloud.access', 'cloud.billing', 'cloud.trust', 'cloud.verify', 'cloud.share', 'cloud.signOut', 'cloud.recover', 'cloud.startFresh', 'cloudSync.view', 'cloudPrefs.view', 'share.list', 'approvals.publishGitHub', 'approvals.approve', 'items.update', 'skills.install', 'desktop.settings', 'desktop.attach', 'desktop.export']) {
+    for (const method of ['cloud.state', 'cloud.access', 'cloud.billing', 'cloud.trust', 'cloud.verify', 'cloud.setAccess', 'cloud.setApproval', 'cloud.share', 'cloud.signOut', 'cloud.recover', 'cloud.startFresh', 'cloudSync.view', 'cloudPrefs.view', 'share.list', 'approvals.publishGitHub', 'approvals.approve', 'items.update', 'skills.install', 'desktop.settings', 'desktop.attach', 'desktop.export']) {
       expect(await ask(palette, method), method).toBe('INVALID_SENDER');
     }
     // The main window still reaches Kiln Cloud, and quick search still finds and previews items.

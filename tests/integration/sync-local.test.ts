@@ -157,15 +157,10 @@ test('manual skill sync between two desktops on a disposable local Convex backen
   };
 
   try {
-    await step('two desktops join one account and trust each other', async () => {
+    await step('two desktops sign in to one account and link by themselves', async () => {
       await enroll(desk, 'Desk');
       await until(() => ready(desk), 'the desk to connect', 30_000, () => JSON.stringify(desk.service.state()).slice(0, 300));
       await enroll(laptop, 'Laptop');
-      await until(() => { const s = desk.service.state(); return s.status === 'connected' && s.machines.some(m => m.status === 'pending'); }, 'the desk to see the laptop waiting');
-      const waiting = (desk.service.state() as Extract<CloudState, { status: 'connected' }>).machines.find(m => m.status === 'pending')!;
-      await desk.service.trust({ deviceId: waiting.id });
-      await until(() => laptop.service.state().status === 'confirm', 'the laptop to ask for the desk’s fingerprint');
-      await laptop.service.verify({ deviceId: (laptop.service.state() as Extract<CloudState, { status: 'confirm' }>).admitter.id });
       await until(() => ready(laptop), 'the laptop to use the library key');
     });
 

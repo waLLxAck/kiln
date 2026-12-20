@@ -11,7 +11,7 @@ import { LockedLibraryCard, LoseMachines, askedFrom, type AccountRecovery, type 
 import { DeleteCard, EnrollAccessNotice, type EnrollAccess } from './Closing';
 
 /**
- * The Kiln Cloud account site (docs/KILN_CLOUD_PLAN.md, "Trust a machine separately from signing in"). People sign in here with
+ * The Kiln Cloud account site (docs/KILN_CLOUD_PLAN.md, "Linked machines and access"). People sign in here with
  * Clerk; machines never do. Three routes:
  *
  * - /enroll?request=… — manual approval needs the code Kiln shows and a fresh Clerk proof. With port and state on a
@@ -22,10 +22,10 @@ import { DeleteCard, EnrollAccessNotice, type EnrollAccess } from './Closing';
  * The site never sees keys or decrypted content. Machine names, reports, published skills and synced settings are encrypted on
  * the person's machines. `KeptData` lists everything the deployment stores, and is the account site's privacy disclosure.
  */
-/** `locked` (convex/enrollment.ts `forApproval`): the account has a library but no trusted machine holds its key. */
+/** `locked` (convex/enrollment.ts `forApproval`): the account has a library but no linked machine holds its key. */
 export type Approval = { keyId: string; createdAt: number; expiresAt: number; founder: boolean; locked?: boolean; devices: number; attemptsLeft: number; full: boolean; access?: EnrollAccess; handoff?: boolean } | null;
 export type Device = { id: string; keyId: string; status: 'pending' | 'trusted' | 'revoked'; createdAt: number; revokedAt: number | null; lastSeenAt: number | null; allowed?: Allowed };
-/** `locked`: the library exists but no trusted machine holds its key (Recovery.tsx). `recovery`: the account's recovery key, if any. */
+/** `locked`: the library exists but no linked machine holds its key (Recovery.tsx). `recovery`: the account's recovery key, if any. */
 type Overview = { account: { hint: string; createdAt: number; encrypted: boolean; rotationNeeded: boolean; locked?: boolean; recovery?: AccountRecovery } | null; devices: Device[]; offlineAfterMs: number };
 type Approved = { ok: true; role: 'founder' | 'member'; keyId: string; accountHint: string } | { ok: false; reason: 'gone' } | { ok: false; reason: 'code'; attemptsLeft: number };
 
@@ -203,10 +203,10 @@ export function NotAdded({ expiresAt }: { expiresAt: number | null }) {
 /** What approving means for this machine, by the account's state. Pure, so tests render it. */
 export function EnrollFacts({ details }: { details: Pick<NonNullable<Approval>, 'founder' | 'locked' | 'devices' | 'keyId' | 'expiresAt'> }) {
   return <ul className="facts">
-    <li>{details.founder ? 'It will be the first trusted machine, and it creates your library key.'
-      : details.locked ? 'Your library is locked because no trusted machine holds its key. This machine joins and waits until you recover the library with your recovery key file, or start a new, empty one.'
-      : `It joins your ${details.devices} machine${details.devices === 1 ? '' : 's'} and waits for trust. Check fingerprints on both machines before it can open your library.`}</li>
-    <li>With full access, a trusted machine can read your library, reports and synced settings, publish or withdraw skills, create or revoke guest links and trust other machines.</li>
+    <li>{details.founder ? 'It will be the first linked machine, and it creates your library key.'
+      : details.locked ? 'Your library is locked because no linked machine holds its key. This machine joins and waits until you recover the library with your recovery key file, or start a new, empty one.'
+      : `It joins your ${details.devices} machine${details.devices === 1 ? '' : 's'} and links by itself when Kiln is open on one of them. If you require approval for new machines, approve it there first.`}</li>
+    <li>With full access, a linked machine can read your library, reports and synced settings, publish or withdraw skills, create or revoke guest links and link other machines. It can’t change another machine until you allow that there.</li>
     <li>Kiln Cloud sees its public keys and activity times. Its name, platform and Kiln version are encrypted. You choose what to report, publish or sync separately.</li>
     <li>Remote requests are off by default. The receiving machine must give permission and confirm each request, even a report refresh. Remote installs are blocked in current builds.</li>
     <li>Check that the machine you’re adding shows <code>{details.keyId}</code>.</li>
@@ -223,10 +223,11 @@ export function ApprovedView({ approved, email }: { approved: ApprovedMachine; e
     <p>Go back to Kiln and keep it online to finish joining <b>{email ?? 'your account'}</b>. Check that Kiln shows {approved.accountHint}.</p>
     {approved.role === 'founder' ? <>
       <p>This first machine creates your library key. In <b>Machines → Kiln Cloud → Recovery key…</b>, save a recovery file and keep it offline.</p>
-      <p>To try sync, open <b>Skills in Kiln Cloud</b>, choose <b>Publish…</b> on an approved skill and review the files. On your next trusted machine, review and approve the same version before <b>Sync here…</b>.</p>
+      <p>To try sync, open <b>Skills in Kiln Cloud</b>, choose <b>Publish…</b> on an approved skill and review the files. On your next machine, review and approve the same version before <b>Sync here…</b>.</p>
     </>
       : approved.locked ? <p>Your library is locked. If you saved a key, choose <b>Allow recovery</b> for <code>{approved.keyId}</code> on the account page, then select your recovery key file in Kiln. Starting a new library permanently discards the old one.</p>
-      : <p>On a trusted machine, open <b>Machines</b> and choose <b>Trust…</b> only if the new machine shows <code>{approved.keyId}</code>. On the new machine, check the trusted machine’s fingerprint and choose <b>Confirm…</b>.</p>}
+      : <><p>Open Kiln on one of your other machines. The new one links by itself.</p>
+        <p className="muted small">If Kiln there asks, approve only a machine that shows <code>{approved.keyId.slice(0, 9)}</code>. Kiln 0.31 and earlier ask on both machines. Choose <b>Trust…</b> there and <b>Confirm…</b> on the new one after comparing fingerprints. This one is <code>{approved.keyId}</code>.</p></>}
     <a className="button" href="/">Your machines</a>
   </section>;
 }
@@ -307,18 +308,18 @@ export function KeptData({ hint }: { hint: string | null }) {
     <p>Your machines encrypt account content before upload. Kiln Cloud can’t open those files or read your reports or synced values.</p>
     <ul className="facts">
       <li><b>Account.</b> Clerk manages sign-in. Kiln Cloud keeps your account ID, masked email{hint && <> (<code>{hint}</code>)</>}, join date and a history of machine, key and recovery events. Events are scheduled for deletion after 180 days.</li>
-      <li><b>Machines.</b> Public keys, fingerprints, trust and removal records, connection times and encrypted names, platforms and Kiln versions. Private device keys stay on each machine.</li>
-      <li><b>Recovery.</b> Your library key is sealed to trusted machines. Older keys are encrypted. If you set up recovery, Kiln Cloud keeps the public key and a sealed copy of the library key. The recovery file stays with you. Support can’t unlock your library.</li>
-      <li><b>Optional reports.</b> Trusted machines can compare selected skills, personal locations, folder names, titles, file fingerprints and install status. Allowing installs can add wanted locations, approved revision IDs, ownership and removals. Reports are encrypted and contain no file contents or local paths. Sharing a report gives no permission to request changes.</li>
-      <li><b>Published skills.</b> Trusted machines can open the encrypted files you publish. Kiln Cloud sees IDs, sizes, fingerprints of encrypted data, publisher, times and version status. Withdrawn versions still count toward storage, as do waiting versions and up to three earlier versions per skill.</li>
+      <li><b>Machines.</b> Public keys, fingerprints, linking and removal records, connection times and encrypted names, platforms and Kiln versions. Private device keys stay on each machine.</li>
+      <li><b>Recovery.</b> Your library key is sealed to linked machines. Older keys are encrypted. If you set up recovery, Kiln Cloud keeps the public key and a sealed copy of the library key. The recovery file stays with you. Support can’t unlock your library.</li>
+      <li><b>Optional reports.</b> Linked machines can compare selected skills, personal locations, folder names, titles, file fingerprints and install status. Allowing installs can add wanted locations, approved revision IDs, ownership and removals. Reports are encrypted and contain no file contents or local paths. A machine you give no access can’t open them. Kiln Cloud doesn’t know what your machines allow each other. Sharing a report gives no permission to request changes.</li>
+      <li><b>Published skills.</b> Linked machines can open the encrypted files you publish. Kiln Cloud sees IDs, sizes, fingerprints of encrypted data, publisher, times and version status. Withdrawn versions still count toward storage, as do waiting versions and up to three earlier versions per skill.</li>
       <li><b>Optional settings.</b> You can sync theme and distillation choices separately. Kiln Cloud sees which setting changed and when. Its value is encrypted.</li>
       <li><b>Remote requests.</b> The receiver grants one machine time-limited, one-way permission and confirms each refresh or install. Installs require verified signed builds on both machines and an exact revision already approved at the destination. Configured preview builds allow only refresh requests. No unattended installs or arbitrary commands. Kiln Cloud sees the machines, permissions, action, times and outcome. Request history lasts seven days after completion. Request and result details are encrypted for the two machines.</li>
-      <li><b>Guest links.</b> A trusted machine can share a separate encrypted copy of one approved skill. Anyone with an unrestricted link can decrypt it without an account. The key stays in the link. Send it privately. Kiln Cloud keeps a link verifier, size, expiry and access counts. Revoking stops new downloads. Saved copies remain.</li>
+      <li><b>Guest links.</b> A linked machine can share a separate encrypted copy of one approved skill. Anyone with an unrestricted link can decrypt it without an account. The key stays in the link. Send it privately. Kiln Cloud keeps a link verifier, size, expiry and access counts. Revoking stops new downloads. Saved copies remain.</li>
       <li><b>Email restrictions.</b> A restricted link also requires an inbox code. Kiln Cloud briefly processes the address and code, queues them encrypted for delivery and keeps keyed checks for verification. Resend, the email provider, receives the address and code and may retain delivery logs. It gets no link, key or skill.</li>
       <li><b>Usage.</b> Kiln Cloud keeps temporary abuse counters and daily usage totals without account names.</li>
       <li><b>Paid services only.</b> Stripe handles card and bank details. Kiln Cloud keeps Stripe IDs for customers, subscriptions, prices and payments, plus status and dates.</li>
     </ul>
-    <p className="muted small">On self-managed and pilot services, export before the operator removes access. When a paid subscription ends, you have 30 days of read-only access to export before hosted content is due for deletion. On a connected, trusted machine use <b>Skills in Kiln Cloud → Export…</b>. Keep the readable files private. Deleting Cloud data early ends access immediately. If you pay for a subscription, check that Stripe confirms cancellation. Local files and GitHub stay intact. Billing records and backups can outlast deletion.</p>
+    <p className="muted small">On self-managed and pilot services, export before the operator removes access. When a paid subscription ends, you have 30 days of read-only access to export before hosted content is due for deletion. On a connected, linked machine use <b>Skills in Kiln Cloud → Export…</b>. Keep the readable files private. Deleting Cloud data early ends access immediately. If you pay for a subscription, check that Stripe confirms cancellation. Local files and GitHub stay intact. Billing records and backups can outlast deletion.</p>
   </>;
 }
 
@@ -326,7 +327,7 @@ export function KeptData({ hint }: { hint: string | null }) {
 export function FirstMachine() {
   return <>
     <h2>Add your first machine</h2>
-    <p>For the invite-only hosted pilot, open Kiln 0.26.1 or later and choose <b>Connect to Kiln Cloud</b> on the welcome screen or in the sidebar. Keep Kiln open and sign in with your invited Google account in the browser on this computer. Back in Kiln, check the account and choose <b>Add this machine</b>. No code needed.</p>
+    <p>For the invite-only hosted pilot, open Kiln 0.26.1 or later and choose <b>Connect to Kiln Cloud</b> on the welcome screen or in the sidebar. Keep Kiln open and sign in with your invited Google account in the browser on this computer. Kiln connects when you’re done and shows the account. No code needed.</p>
     <p>If the browser can’t return to Kiln, choose <b>Use a code instead</b> in Kiln to start a new request. Kiln 0.26.0 and self-managed servers also use codes. Check the fingerprint and enter the code from Kiln on the approval page.</p>
     <p className="muted small">No GitHub needed. If you use a self-managed server, first choose <b>Machines → Connect to your own server</b>, verify the addresses with your operator and restart Kiln. Then choose <b>Machines → Add this machine to Kiln Cloud</b> and <b>Continue in browser</b>.</p>
   </>;
@@ -336,9 +337,9 @@ export function removalPrompt(device: Device, overview: Overview) {
   const last = overview.account?.encrypted && device.status === 'trusted' && !overview.devices.some(d => d.status === 'trusted' && d.id !== device.id);
   const recovery = overview.account?.recovery;
   const warning = !last ? '' : recovery?.current
-    ? 'This is your last trusted machine. Removing it locks the library. You’ll need your recovery key file and account verification to reopen it.'
-    : recovery ? 'This is your last trusted machine. Your recovery file may not cover the newest library key. Export first if you can.'
-    : 'This is your last trusted machine and you have no recovery key. Removing it makes the hosted library unrecoverable. Save a recovery key or export first if you can.';
+    ? 'This is your last linked machine. Removing it locks the library. You’ll need your recovery key file and account verification to reopen it.'
+    : recovery ? 'This is your last linked machine. Your recovery file may not cover the newest library key. Export first if you can.'
+    : 'This is your last linked machine and you have no recovery key. Removing it makes the hosted library unrecoverable. Save a recovery key or export first if you can.';
   return [
     `Remove the machine with fingerprint ${device.keyId}?`, warning,
     'It loses Cloud access immediately. Its report and permissions are removed and links it created stop working. Published skills, local files and downloaded copies remain. Work already underway may finish.',
@@ -350,7 +351,7 @@ export function DeviceTable({ devices, now, offlineAfterMs, busy, onRemove }: { 
   return <table className="devices"><thead><tr><th>Fingerprint</th><th>State</th><th>Added</th><th>Last seen</th><th /></tr></thead>
     <tbody>{devices.filter(d => d.status !== 'revoked').map(d => <tr key={d.id}>
       <td><code>{d.keyId}</code></td>
-      <td>{d.status === 'trusted' ? 'Trusted' : 'Waiting for trust'}</td>
+      <td>{d.status === 'trusted' ? 'Linked' : 'Waiting to link'}</td>
       <td>{when(d.createdAt)}</td>
       <td>{isOnline(d.lastSeenAt, now, offlineAfterMs) ? <span className="online">Online</span> : d.lastSeenAt ? when(d.lastSeenAt) : 'Never'}</td>
       <td><button className="button danger" disabled={busy === d.id} onClick={() => onRemove?.(d)}>Remove</button></td>
@@ -392,8 +393,8 @@ function Account({ convexUrl }: { convexUrl: string }) {
       {needsFirstMachine && <FirstMachine />}
       {!hasMachines && !needsFirstMachine && <p>No machines connected.</p>}
       {hasMachines && <>
-        {overview.account?.rotationNeeded && !overview.account.locked && <p className="notice">A removed machine held your library key. Your next trusted machine to come online renews it automatically.</p>}
-        {!overview.account?.locked && overview.devices.some(d => d.status === 'pending') && <p>Waiting for trust? Open <b>Machines</b> on a trusted computer and choose <b>Trust…</b>. Compare fingerprints on both screens and confirm on the new machine.</p>}
+        {overview.account?.rotationNeeded && !overview.account.locked && <p className="notice">A removed machine held your library key. Your next linked machine to come online renews it automatically.</p>}
+        {!overview.account?.locked && overview.devices.some(d => d.status === 'pending') && <p>Waiting to link? Open Kiln on one of your linked machines. If you require approval for new machines, approve it in <b>Machines</b> there. Remove a machine you don’t recognize.</p>}
         <DeviceTable devices={overview.devices} now={now} offlineAfterMs={overview.offlineAfterMs} busy={busy} onRemove={device => void remove(device)} />
         <p className="muted small">Compare fingerprints with Kiln’s Machines view. Signing out of this site leaves your machines connected.{(n => n ? ` ${n} removed machine${n === 1 ? '' : 's'} can no longer connect.` : '')(overview.devices.filter(d => d.status === 'revoked').length)}</p>
       </>}

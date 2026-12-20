@@ -6,21 +6,29 @@
  * be compared with what the other machine and the account site show.
  */
 import type { CloudComparison, SkillLocation } from '../fleet/cloud-compare';
+import type { MachineAccess } from './machine-access';
 
 export type CloudMachine = {
   id: string; self: boolean; name: string; platform: string; appVersion: string;
   /**
-   * trusted: verified by fingerprint here, or through statements of machines verified here; pending: waits for a trusted
-   * machine; unverified: trusted on the server, but nothing this machine verified leads to it; changed: listed with keys other
-   * than the ones verified here (never trusted, never given a key).
+   * trusted: linked, so it can read the account library; pending: signed in, not linked yet (on its way, or waiting for
+   * approval); unverified: linked on the account while this one requires approval, and nothing approved here leads to it;
+   * changed: listed with keys other than the ones it had here before (never linked, never given a key).
    */
   status: 'trusted' | 'pending' | 'unverified' | 'changed';
+  /** The short code the machine shows on its own screen while it waits (machine-access.ts `joinCode`). */
+  code: string;
+  /** Waiting, and the person chose not to approve it here. */
+  declined?: true;
+  /** Joined after this machine, and the person hasn't looked at its access yet. */
+  isNew?: true;
   /** This machine's fingerprint for it, to compare with its own screen and the account site's list. */
   keyId: string;
   online: boolean; lastSeenAt: number | null; addedAt: number;
-  /** What other machines may do to this one. Phase 1 has no remote requests: always view only. */
-  permission: 'view';
-  sharing: { locations: SkillLocation[]; reportedAt: number; complete: boolean; unreadable?: true } | null;
+  /** What that machine may do to this one: chosen and kept here only. This machine itself: change. */
+  access: MachineAccess;
+  /** `hidden`: that machine doesn't let this one read its report. */
+  sharing: { locations: SkillLocation[]; reportedAt: number; complete: boolean; unreadable?: true; hidden?: true } | null;
 };
 export type CloudSharing = {
   enabled: boolean;
@@ -76,10 +84,11 @@ export type CloudState =
   ))
   /** In an account, without a session yet: starting up, offline, or refused (see `error`). */
   | ({ status: 'connecting' } & Member)
-  | ({ status: 'pending'; library?: CloudLibraryLock } & Member)
-  /** Trusted on the account by another machine; the person confirms that machine's fingerprint before this one uses the key. */
+  /** Signed in, waiting for a linked machine to hand over the library key. `code`: what that machine shows if it asks first. */
+  | ({ status: 'pending'; code: string; library?: CloudLibraryLock } & Member)
+  /** This account requires approval, and a machine this one doesn't know renewed its key: the person checks its fingerprint. */
   | ({ status: 'confirm'; admitter: { id: string; keyId: string } } & Member)
-  | ({ status: 'connected'; /** Holds the current library key: it can trust machines and share. */ ready: boolean; machines: CloudMachine[]; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
+  | ({ status: 'connected'; /** Holds the current library key: it can link machines and share. */ ready: boolean; machines: CloudMachine[]; /** New machines join only after approval. */ approval: boolean; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
 /** Everything in this machine's personal skill locations, exactly as it would be sent, for the sharing dialog. */
 export type CloudPreview = {
   /**

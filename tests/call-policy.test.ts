@@ -57,7 +57,7 @@ test('every call quick search’s code makes is one it may make', () => {
 
 test('Kiln Cloud, share links, GitHub publishing and changes answer the main window only', () => {
   for (const method of [
-    'cloud.state', 'cloud.configure', 'cloud.enroll', 'cloud.trust', 'cloud.verify', 'cloud.share', 'cloud.preview', 'cloud.signOut', 'cloud.access', 'cloud.billing', 'cloud.account',
+    'cloud.state', 'cloud.configure', 'cloud.enroll', 'cloud.trust', 'cloud.verify', 'cloud.dontApprove', 'cloud.setApproval', 'cloud.setAccess', 'cloud.machinesSeen', 'cloud.share', 'cloud.preview', 'cloud.signOut', 'cloud.access', 'cloud.billing', 'cloud.account',
     'cloud.recoveryKey', 'cloud.allowRecovery', 'cloud.recover', 'cloud.startFresh', 'cloud.refresh', 'cloud.rename',
     'cloudSync.syncApply', 'cloudSync.rollback', 'cloudSync.adopt', 'cloudSync.publish', 'cloudPrefs.set', 'cloudLocal.rollback', 'cloudLocal.inventory',
     'cloudGuide.state', 'cloudGuide.apply', 'cloudGuide.scope', 'cloudGuide.afterApproval', 'cloudGuide.keep', 'cloudConflict.preview', 'cloudConflict.suggest', 'cloudConflict.ask', 'cloudConflict.accept', 'cloudConflict.save',
@@ -167,9 +167,9 @@ test('an agent suggestion needs fresh confirmation of just one section and canno
 
 test('reporting and heartbeat notices do not wake guided sync, while a changed trust or connection does', () => {
   const state: Extract<CloudState, { status: 'connected' }> = {
-    status: 'connected', ready: true, account: 'Test', name: 'Office', keyId: 'test', online: true,
+    status: 'connected', ready: true, approval: false, account: 'Test', name: 'Office', keyId: 'test', online: true,
     machines: [{ id: 'test-device', self: true, keyId: 'test', name: 'Office', platform: 'linux', appVersion: '1',
-      online: true, permission: 'view', status: 'trusted', sharing: null, addedAt: 1, lastSeenAt: 1 }],
+      online: true, access: 'change', code: 'test', status: 'trusted', sharing: null, addedAt: 1, lastSeenAt: 1 }],
     sharing: { enabled: true, guided: true, status: 'waiting', locations: ['agents'], skills: [], excluded: [],
       sharedAt: null, later: false, removalPending: false },
     comparison: { rows: [], totals: { rows: 0, matching: 0, incomplete: 0, drift: 0, accountOnly: 0 } },
@@ -187,6 +187,10 @@ test('reporting and heartbeat notices do not wake guided sync, while a changed t
   assert.notEqual(guideBinding({ ...state, online: false }, 1, 1, 'active', true, true), first);
   // An approval here may install once an operator's pause lifts, even on a build that can't write on its own.
   assert.notEqual(guideBinding(state, 1, 1, 'active', true, false), first);
+  // Allowing another machine more or less here decides what is installed, so it has to be checked again at once.
+  state.machines[0].access = 'view';
+  assert.notEqual(guideBinding(state, 1, 1, 'active', true, true), first);
+  state.machines[0].access = 'change';
   state.machines[0].status = 'unverified';
   assert.notEqual(guideBinding(state, 1, 1, 'active', true, true), first);
 });

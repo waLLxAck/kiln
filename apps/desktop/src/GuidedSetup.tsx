@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronsRight, Cloud, Loader2, ShieldCheck } from 'lucide-react';
 import type { GuidePreview, GuidePreviewInput, GuideSettings, GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncTarget, SyncView } from '../../../packages/cloud/sync';
+import type { MachineAccess } from '../../../packages/cloud/machine-access';
 import type { Installation, Snapshot } from '../../../packages/protocol/schema';
 import type { Connected, useCloud } from './Cloud';
 import { api } from './api';
@@ -11,6 +12,7 @@ import { GuidedLocations, hasDestinations, initialDestinations, prepareDestinati
 import { GuidedSkills } from './GuidedSkills';
 import { guideChanged, guideError, GuideOutcomes } from './GuidedStatus';
 import { guideChoices, guideItems, initialPicks, type GuideItem, type Picks } from './guided-model';
+import { accessText, AccessSelect } from './MachineAccess';
 import './guided-setup.css';
 
 export { openGuidedSetup } from './GuidedStatus';
@@ -46,17 +48,23 @@ export function GuidedSetup(props: Props) {
   return <GuideDialog key={key} {...props} connection={connection} onClose={() => setOpened('')} />;
 }
 
-type Draft = { guide: GuideState; view: SyncView; items: GuideItem[]; picks: Picks; locations: DestinationSelection; settings: GuideSettings };
+type Draft = { guide: GuideState; view: SyncView; items: GuideItem[]; picks: Picks; locations: DestinationSelection; settings: GuideSettings; access: Record<string, MachineAccess> };
 type Stage = 'join' | 'skills' | 'settings' | 'review' | 'done';
 const stages = { skills: 'Skills', settings: 'This machine', review: 'Review' };
 const preferences = {
   updates: 'Automatically update approved skills',
-  installs: 'Install skills assigned by trusted machines',
-  removals: 'Apply removals requested by trusted machines',
+  installs: 'Install skills my other machines assign',
+  removals: 'Apply removals my other machines request',
   notifications: 'Notify me when changes are applied',
 };
 const applyingLabel = 'Applying confirmed changes…';
-const inventory = 'Kiln automatically shares an encrypted status report for Cloud-managed skills with your trusted machines. Local only skills and drafts stay private.';
+const inventory = 'Kiln automatically shares an encrypted status report for Cloud-managed skills with your linked machines, except ones you give no access. Local only skills and drafts stay private.';
+/**
+ * Setting up sync is when the person decides who may change this machine. The machines already there are why they sync, so those
+ * start at "Can change", shown and confirmed here. One that joined later keeps what it has until the person says otherwise.
+ */
+const initialAccess = (connection: Connected, setup: boolean) => Object.fromEntries(connection.machines.filter(m => !m.self && m.status === 'trusted')
+  .map(m => [m.id, setup && m.access === 'view' && !m.isNew ? 'change' : m.access]));
 
 function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOpenItem, onResolve, onClose }: Props & { connection: Connected; onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>();
@@ -102,7 +110,8 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     const fresh = initialPicks(items, guide), groups = new Map(previous?.items.map(item => [item.row.itemId, item.group]));
     const picks = Object.fromEntries(items.map(({ row, group }) => [row.itemId,
       groups.get(row.itemId) === group && previous?.picks[row.itemId] || fresh[row.itemId]]));
-    setDraft({ guide, view, items, settings, locations, picks });
+    const access = { ...initialAccess(connection, guide.setup !== 'complete'), ...previous?.access };
+    setDraft({ guide, view, items, settings, locations, picks, access });
     if (!previous || joining) {
       setJoin(view.library.adoptable.length === 1 ? view.library.adoptable[0].library : '');
       setStage(joining ? 'join' : 'skills');
@@ -187,12 +196,23 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     setDraft({ ...current, view, items: [...current.items, ...discovered], picks });
     setPreview(plan); setExpired(false); setStage('review');
   });
+  /** After the plan, so what was confirmed is applied first. Sync itself is set up by then, whatever happens here. */
+  const saveAccess = async () => {
+    const failed: string[] = [];
+    for (const m of connection.machines) {
+      const access = draft?.access[m.id];
+      if (m.self || !access || access === m.access) continue;
+      try { await api('cloud.setAccess', { deviceId: m.id, access }); } catch { failed.push(m.name); }
+    }
+    if (failed.length) throw new Error(`Cloud sync is set up, but Kiln couldn’t save what ${failed.join(' and ')} can do here. Choose it again under Machines, Access to this machine.`);
+  };
   const apply = (plan: GuidePreview) => void run(applyingLabel, async () => {
     // A token is single use, including after a failed or uncertain reply.
     setPreview(undefined); setApplying(plan);
     try {
       const result = await api<GuideState>('cloudGuide.apply', { token: plan.token, confirm: true });
       setOutcome(result); setStage('done');
+      await saveAccess();
     } finally {
       setApplying(undefined);
       guideChanged();
@@ -226,11 +246,12 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
           <h3>How should this machine sync?</h3>
           <div className="guide-options">{(Object.keys(preferences) as (keyof typeof preferences)[]).map(key =>
             <label key={key}><input type="checkbox" checked={draft.settings[key]} onChange={e => setDraft({ ...draft, settings: { ...draft.settings, [key]: e.target.checked } })} />{preferences[key]}</label>)}</div>
+          <PeerAccess connection={connection} value={draft.access} onChange={access => setDraft({ ...draft, access })} />
           <TrustNote guide={draft.guide} />
           <p className="guide-note"><ShieldCheck size={16} />{inventory}</p>
           <p className="guide-footnote">Review saves these folders in Kiln and may scan them locally, even if you finish later. Publishing, assignments and installs wait for confirmation.</p>
         </>}
-        {draft && stage === 'review' && (preview || applying) && <Review draft={draft} plan={(preview ?? applying)!} />}
+        {draft && stage === 'review' && (preview || applying) && <Review connection={connection} draft={draft} plan={(preview ?? applying)!} />}
         {stage === 'review' && !preview && error && <p>Check again to see which changes were saved before trying another sync.</p>}
       </div>
       {busy && !loading && <p role="status" className="guide-working"><Loader2 className="spin" size={14} /> {progress?.total
@@ -284,7 +305,21 @@ function InstalledOnly({ snapshot, installations, view }: Pick<Props, 'snapshot'
 
 function TrustNote({ guide }: { guide: GuideState }) {
   return guide.writeTrust ? <p className="guide-footnote">Kiln protects edited copies and asks before applying sensitive changes.</p>
-    : <p className="guide-note guide-warning"><ShieldCheck size={16} />Automatic changes require a trusted, signed build. Kiln saves your preferences, but you’ll confirm updates, installs and removals here on this build.</p>;
+    : <p className="guide-note guide-warning"><ShieldCheck size={16} />This build of Kiln can’t change this machine by itself yet. Kiln saves your preferences, but you’ll confirm updates, installs and removals here.</p>;
+}
+
+/** What each other machine may do to this one (MachineAccess.tsx), chosen as part of setting up sync. */
+function PeerAccess({ connection, value, onChange }: { connection: Connected; value: Draft['access']; onChange: (access: Draft['access']) => void }) {
+  const others = connection.machines.filter(m => !m.self && value[m.id]);
+  if (!others.length) return null;
+  return <>
+    <h3>Which machines can change this one?</h3>
+    <div className="guide-section" role="group" aria-label="What your other machines can do here">{others.map(m => <div key={m.id} className="guide-row">
+      <span className="guide-description"><strong><bdi>{m.name}</bdi></strong><small>{accessText[value[m.id]].hint}</small></span>
+      <AccessSelect name={m.name} value={value[m.id]} onChange={access => onChange({ ...value, [m.id]: access })} />
+    </div>)}</div>
+    <p className="guide-footnote">Only this machine keeps these choices. Machines you add later can view this one, not change it, until you allow more.</p>
+  </>;
 }
 
 const actionNames = { publish: 'Publish', receive: 'Receive', remove: 'Remove here', assign: 'Assign', skip: 'Skip here' };
@@ -294,12 +329,13 @@ function folders(ids: string[], targets: SyncTarget[]) {
     return target ? `${target.label} (${target.place})` : 'Unavailable folder';
   }).join(', ');
 }
-function Review({ draft, plan }: { draft: Draft; plan: GuidePreview }) {
+function Review({ connection, draft, plan }: { connection: Connected; draft: Draft; plan: GuidePreview }) {
   const { guide, view } = draft;
   const blocked = plan.steps.filter(step => step.problem);
   const changes = plan.steps.filter(step => !step.problem && step.action !== 'skip');
   const labels = { updates: 'Updates', installs: 'Installs', removals: 'Removals', notifications: 'Notifications' };
   const enabled = (Object.keys(labels) as (keyof typeof labels)[]).filter(key => plan.settings[key]).map(key => labels[key]);
+  const peers = connection.machines.filter(m => !m.self && draft.access[m.id]);
   const localDrafts = draft.items.filter(({ group }) => group === 'approval' || group === 'private');
   return <>
     <h3>Review changes on {guide.devices.find(device => device.id === guide.thisDeviceId)?.label ?? 'this machine'}</h3>
@@ -308,9 +344,10 @@ function Review({ draft, plan }: { draft: Draft; plan: GuidePreview }) {
     <div className="guide-summary">
       <strong>Default folders</strong><span>{folders(plan.settings.targetIds, view.targets)}</span>
       <strong>Enabled here</strong><span>{enabled.join(' · ') || 'Review each change here'}</span>
+      {peers.length > 0 && <><strong>Other machines</strong><span>{peers.map(m => `${m.name}: ${accessText[draft.access[m.id]].label}`).join(' · ')}</span></>}
     </div>
     {!guide.writeTrust && <p className="guide-warning guide-footnote">This build requires local confirmation for updates, installs and removals.</p>}
-    <p className="guide-footnote">Trusted machines automatically receive encrypted status reports for Cloud-managed skills only.</p>
+    <p className="guide-footnote">Machines that can view this one automatically receive encrypted status reports for Cloud-managed skills only.</p>
     <h4>{changes.length} ready · {blocked.length} blocked · {plan.steps.length - changes.length - blocked.length} skipped</h4>
     {!changes.length && <p>Confirm to save your preferences and any exclusions.</p>}
     {changes.some(step => plan.rules[step.itemId]?.pending) && <p className="guide-footnote">New Core skills wait for <b>Sync all machines</b> before other computers install them.</p>}

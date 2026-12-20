@@ -279,7 +279,8 @@ test('Kiln Cloud phase 1 between two desktops on a disposable local Convex backe
       assert.deepEqual(desk.wire.auth, [[desk.wire.transports, true]]);
     });
 
-    await step('enroll: a second, independent desktop joins the same account and waits to be trusted', async () => {
+    await step('enroll: with approval on, a second, independent desktop joins the same account and waits', async () => {
+      await desk.service.setApproval({ required: true });
       const enrolling = await laptop.service.enroll({ name: 'Integration Laptop' });
       const { code, keyId } = enrolling as Extract<CloudState, { status: 'enrolling' }>;
       assert.ok(code);
@@ -287,7 +288,7 @@ test('Kiln Cloud phase 1 between two desktops on a disposable local Convex backe
       assert.equal((await site.forApproval(request))?.founder, false);
       const approved = await site.approve(request, code);
       assert.deepEqual([approved.ok, approved.role, approved.keyId], [true, 'member', keyId]);
-      await until(() => status(laptop) === 'pending' && (state(laptop) as { online: boolean }).online, 'the laptop to wait for trust, online', 30_000, () => JSON.stringify(state(laptop)).slice(0, 300));
+      await until(() => status(laptop) === 'pending' && (state(laptop) as { online: boolean }).online, 'the laptop to wait for approval, online', 30_000, () => JSON.stringify(state(laptop)).slice(0, 300));
       assert.deepEqual([laptop.wire.calls.filter(c => c.name === 'sessions:open').length, laptop.wire.fetches], [1, [[laptop.wire.transports, true]]], 'one device session for the laptop too');
       const stored = (await cloud.tables()).enrollments as { status: string }[];
       assert.deepEqual(stored.map(r => r.status).sort(), ['redeemed', 'redeemed'], 'only approved requests were ever stored, one each');
@@ -301,22 +302,19 @@ test('Kiln Cloud phase 1 between two desktops on a disposable local Convex backe
       laptopDeviceId = overview.devices.find(d => d.status === 'pending')!.id;
     });
 
-    await step('confirmation by both peers: the desk trusts the laptop’s fingerprint and the laptop confirms the desk’s', async () => {
+    await step('approval: the desk compares the laptop’s code once, and the laptop needs no step', async () => {
       const waiting = connected(desk).machines.find(m => m.status === 'pending')!;
+      assert.equal(waiting.code, (state(laptop) as Extract<CloudState, { status: 'pending' }>).code);
       await desk.service.trust({ deviceId: waiting.id });
-      assert.deepEqual(desk.checks.at(-1), { kind: 'admit', keyId: keyIdOf(laptop), addedAt: waiting.addedAt, selfKeyId: keyIdOf(desk) });
-      await until(() => status(laptop) === 'confirm', 'the laptop to ask for the desk’s fingerprint', 30_000, () => JSON.stringify(state(laptop)).slice(0, 300));
-      const asked = state(laptop) as Extract<CloudState, { status: 'confirm' }>;
-      assert.equal(asked.admitter.keyId, keyIdOf(desk), 'the laptop shows the desk’s fingerprint as the desk shows it');
-      assert.equal(laptop.wire.calls.some(c => c.name === 'devices:setProfile' || c.name.startsWith('inventories:')), false, 'nothing encrypted is sent before the confirmation');
-      await laptop.service.verify({ deviceId: asked.admitter.id });
-      assert.equal(laptop.checks.at(-1)!.kind, 'admitter');
+      assert.deepEqual(desk.checks.at(-1), { kind: 'admit', keyId: keyIdOf(laptop), code: waiting.code, addedAt: waiting.addedAt, selfKeyId: keyIdOf(desk) });
       await until(() => ready(laptop), 'the laptop to use the library key', 30_000, () => JSON.stringify(state(laptop)).slice(0, 300));
       await until(() => connected(desk).machines.find(m => !m.self)?.name === 'Integration Laptop' && connected(laptop).machines.find(m => !m.self)?.name === 'Integration Desk', 'each to decrypt the other’s name');
       for (const [d, other] of [[desk, laptop], [laptop, desk]] as const) {
         const seen = connected(d).machines.find(m => !m.self)!;
-        assert.deepEqual([seen.status, seen.keyId, seen.platform, seen.appVersion, seen.permission], ['trusted', keyIdOf(other), 'linux', '0.26.0-local', 'view']);
+        assert.deepEqual([seen.status, seen.keyId, seen.platform, seen.appVersion, seen.access], ['trusted', keyIdOf(other), 'linux', '0.26.0-local', 'view']);
       }
+      assert.equal(laptop.checks.length, 0);
+      await until(() => connected(laptop).approval, 'the laptop to follow the approval choice');
       assert.deepEqual((await site.overview()).devices.map(d => d.status).sort(), ['trusted', 'trusted']);
     });
 

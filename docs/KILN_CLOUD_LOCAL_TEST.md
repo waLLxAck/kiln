@@ -24,7 +24,7 @@ Both this test and the [Linux desktop integration](#linux-desktop-integration) b
 | Start | A configured but signed-out desktop makes no Cloud call and doesn't even read the keyring |
 | Signed human approval | The link names the desktop's own keys and doesn't contain the code; nothing about the request is stored before a person approves it, nor after a wrong code; the account site sees the fingerprint the desktop shows; a wrong code is counted; a stale `fva`, an impersonation (`act`) and a replayed token are refused; a fresh token approves; the desktop redeems, gets an ES256 device session from the deployment's own issuer with exactly one challenge and one (forced) session request, and establishes the library key |
 | Enroll | A second desktop joins as a member with one session and waits; the account site lists both with the fingerprints each desktop shows; both requests are spent |
-| Confirmation by both peers | The first trusts the second after a fingerprint check; the second confirms the first's fingerprint before using the key; each decrypts the other's name, platform and version; nothing encrypted is sent before |
+| Approval | In an account that requires approval, the first compares the second's short code once and the second confirms nothing; each starts by giving the other **Can view**; each decrypts the other's name, platform and version; nothing encrypted is sent before |
 | One encrypted inventory per machine | Each shares after a preview (passing the preview's consent `token` when `cloud.preview` returns one); the server holds exactly one complete inventory per machine, under the current key, and no machine or skill name, title, email, library ID, path or file content in any table |
 | Same displayed drift and remote-only item | Both machines show the same rows, states and drift (an edit outside Kiln shows as `edited`; a skill only the other machine has shows as `missing` here, account-only in this library); apart from `inLibrary`, the two comparisons are deep-equal |
 | Start again | A restarted desktop picks up its stored keys and reconnects with exactly one new device session and challenge, no new enrollment, the same comparison |
@@ -78,13 +78,13 @@ The runner starts with an empty environment plus its own settings and the execut
 
 The test builds the normal desktop main, preload, worker and renderer in a disposable copy. Playwright launches the installed Electron executable directly with `--password-store=gnome-libsecret` and checks the selected backend and encryption availability on every launch. Each profile starts with a local library and one personal Codex target. The test uses Library, Machines, Settings and the same `window.kiln.call` bridge the renderer uses for skill operations.
 
-Both journeys enroll machines through Machines. Playwright captures the external browser handoff and submits the displayed code to local Convex using the stand-in Clerk issuer. It answers each native fingerprint question only when the displayed key IDs match both machines. Billing uses the deployment's free development mode.
+Both journeys enroll machines through Machines. Playwright captures the external browser handoff and submits the displayed code to local Convex using the stand-in Clerk issuer. The second machine links by itself: the test checks that both list each other as linked, that the new one starts with **Can view** and that neither showed a native question. Billing uses the deployment's free development mode.
 
 ### Manual sync
 
 1. Choose **Later** on both machines to keep using manual sync and inventory sharing.
 2. Close the receiver, approve and publish a skill, then close the sender. Reopen the receiver, join the account library, review and approve the revision locally, and install it with explicit consent. Compare the installed file byte for byte with the original.
-3. Share the inventory and restart the receiver. Check the original fingerprint, verify the receipt, undo the installation and wait for the inventory to update without a manual refresh. Restart the sender and verify that both profiles remember **Later** after publishing or joining the library for the first time.
+3. Share the inventory and restart the receiver. Check that it keeps its keys, verify the receipt, undo the installation and wait for the inventory to update without a manual refresh. Restart the sender and verify that both profiles remember **Later** after publishing or joining the library for the first time.
 4. Enable theme sync and observe a live change. Pause only the disposable backend, restart the receiver, edit the theme and choose **Stop syncing here** while offline. Resume the backend and check that the local and account values stay separate through a new change and a restart. Sign out and check that neither desktop called GitHub CLI.
 
 ### Guided sync

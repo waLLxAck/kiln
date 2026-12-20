@@ -27,7 +27,7 @@ export function GuidedSkills({ items, guide, picks, onChange, onFresh, onInspect
   const setup = guide.setup !== 'complete';
   return <>
     <h3>{setup ? 'Which skills should sync here?' : 'Skills on this machine'}</h3>
-    <p>Core follows you across trusted machines. Uncheck a shared skill to skip it here. Unchecked local skills stay private.</p>
+    <p>Core follows you across your linked machines. Uncheck a shared skill to skip it here. Unchecked local skills stay private.</p>
     <div className="guide-tools">
       <span>{matching} already matching · {waiting} to review</span>
       {setup && <>

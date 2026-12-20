@@ -233,7 +233,7 @@ function GrantDialog({ view, machines, onClose, onDone }: { view: RemoteView; ma
             </select></label> : <label key={l} className="share-check"><input type="checkbox" disabled={!options.length} checked={Boolean(options[0] && chosen[l] === options[0].targetId)} onChange={e => setChosen({ ...chosen, [l]: e.target.checked ? options[0]?.targetId : undefined })} />{options[0]?.name ?? LOCATION[l] + ' · not set up here'}</label>;
         })}
         <p className="muted small">Only locally approved revisions you mark as wanted can be installed. Kiln skips edited, removed or unmanaged copies.</p>
-        <p className="muted small">For skills you share, your encrypted inventory also includes approved revisions, wanted locations, removed copies and which copies Kiln manages. Other trusted machines in your account can read it.</p>
+        <p className="muted small">For skills you share, your encrypted inventory also includes approved revisions, wanted locations, removed copies and which copies Kiln manages. Other linked machines in your account can read it.</p>
       </fieldset>}
       <label className="field"><span>For</span><select value={lifetime} onChange={e => setLifetime(e.target.value as typeof lifetime)}><option value="1h">One hour</option><option value="1d">One day</option><option value="7d">Seven days</option><option value="30d">Thirty days</option></select></label>
       <InlineError error={error} />

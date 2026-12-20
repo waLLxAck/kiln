@@ -19,7 +19,7 @@ test('Library bulk assignment reviews removal and offline effects, discards stal
   const state = guideState();
   state.setup = 'complete';
   const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
-    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', access: 'change', code: '0000-0000', sharing: null })),
     sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
   const rows = [skill('review', 'Review notes', 'cloud'), skill('release', 'Release logs', 'cloud')];
   const view = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows, queue: [],

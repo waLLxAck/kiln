@@ -14,7 +14,7 @@ type Reply = { id?: number; ok: boolean; data?: unknown; error?: { code: string;
 
 // Real built renderer, library worker and destination enrollment, with deterministic local Cloud replies.
 // No credentials or deployment. renderer-host.cjs blocks requests outside the renderer.
-test('trusted setup, Later, joining, one batch review, local holds and pending Core dispatch', async ({}, info) => {
+test('linked setup, Later, who may change this machine, joining, one batch review, local holds and pending Core dispatch', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-guide-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
@@ -36,9 +36,9 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
 
   const state = guideState();
   const connected: Extract<CloudState, { status: 'connected' }> = {
-    status: 'connected', name: 'Work laptop', keyId: 'local-key', account: 'w•••@example.com', ready: true, online: true,
+    status: 'connected', name: 'Work laptop', keyId: 'local-key', account: 'w•••@example.com', ready: true, approval: false, online: true,
     machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', appVersion: '0.26.1', keyId: d.id,
-      lastSeenAt: 1, addedAt: 1, permission: 'view', sharing: null, status: 'trusted' })),
+      lastSeenAt: 1, addedAt: 1, access: 'view', code: '0000-0000', sharing: null, status: 'trusted' })),
     sharing: { enabled: false, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false },
     comparison: { rows: [], totals: { rows: 0, drift: 0, matching: 0, incomplete: 0, accountOnly: 0 } },
   };
@@ -46,8 +46,9 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     status: 'ready', reason: '', error: '', usage: null, access: 'active', readOnly: false, github: false, holdWarnings: 0, targets: [], rows: guideRows(), queue: [], refreshedAt: Date.now(),
     library: { identity: null, unavailable: 0, adoptable: [{ library: 'opaque-handle', code: 'fedcba98', examples: ['Careful review', 'Docker'], items: 3, updatedAt: Date.now() }] },
   };
+  const access: unknown[] = [];
   const calls: string[] = [], errors: string[] = [], applied: unknown[] = [], adopted: unknown[] = [], dispatched: unknown[] = [];
-  let cloud: CloudState = { ...connected, status: 'pending' }, input: GuidePreviewInput | undefined, plan: GuidePreview, failNext = false;
+  let cloud: CloudState = { ...connected, status: 'pending', code: '0000-0000' }, input: GuidePreviewInput | undefined, plan: GuidePreview, failNext = false;
   const ok = (data: unknown) => ({ ok: true, data });
   try {
     await ready;
@@ -62,6 +63,7 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
         case 'cloud.state': return ok(cloud);
         case 'cloud.access': case 'cloudRemote.view': return ok(null);
         case 'cloudSync.state': return ok(view);
+        case 'cloud.setAccess': access.push(args); connected.machines.find(m => m.id === args.deviceId)!.access = args.access; return ok(cloud);
         case 'cloudGuide.refresh':
           if (failNext) { failNext = false; return { ok: false, error: { code: 'UNAVAILABLE', message: 'Could not reach Kiln Cloud.' } }; }
           return ok(state);
@@ -115,7 +117,7 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     const dialog = page.getByRole('dialog'), button = (name: string) => dialog.getByRole('button', { name, exact: true });
     const skill = (name: string) => dialog.getByRole('checkbox', { name, exact: true });
     await machines.click();
-    await expect(page.getByText('Waiting for a trusted machine')).toBeVisible();
+    await expect(page.locator('.cloud-linking')).toContainText('This one links by itself');
     expect(calls).not.toContain('cloudGuide.state');
     cloud = connected; await changed();
     await expect(dialog).toContainText('Library fedcba98');
@@ -167,16 +169,23 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     await expect(skill('Claude Code')).toBeChecked();
     await expect(dialog).not.toContainText(path.basename(custom));
     await expect(dialog.getByRole('checkbox', { name: /^Codex/ })).toBeChecked();
-    await expect(dialog).toContainText('trusted, signed build');
+    await expect(dialog).toContainText('can’t change this machine by itself yet');
     await expect(dialog).toContainText('encrypted status report');
-    await skill('Apply removals requested by trusted machines').uncheck();
+    await skill('Apply removals my other machines request').uncheck();
+    // The machines already linked may change this one unless the person says otherwise, and nothing is saved before confirming.
+    const level = (name: string) => dialog.getByRole('combobox', { name: `What ${name} can do to this machine` });
+    await expect(level('Desktop')).toHaveValue('change');
+    await level('Mac mini').selectOption({ label: 'Can view' });
+    expect(access).toEqual([]);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1000, 650));
     await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
     await expect(button('Review changes')).toBeInViewport();
-    await page.screenshot({ path: info.outputPath('settings.png') });
+    await level('Mac mini').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath('settings.png'), animations: 'disabled' });
     await button('Review changes').click();
     await expect(dialog).toContainText('New script requires review');
     await expect(dialog).toContainText('~/.claude/skills');
+    await expect(dialog).toContainText('Desktop: Can change · Mac mini: Can view');
     await expect(dialog).toContainText('Mac mini (offline)');
     await expect(button('Confirm and sync')).toBeInViewport();
     expect(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
@@ -191,6 +200,7 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     await expect(dialog).toContainText('New script requires review');
     await button('Done').click();
     expect(applied).toEqual([{ token: 'one-time-token', confirm: true }]);
+    expect(access).toEqual([{ deviceId: desk, access: 'change' }]);
     await expect(page.getByRole('button', { name: 'Share…', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Kiln Cloud', exact: true }).click();
     await expect(page.getByRole('menuitem', { name: 'Share this machine’s skills…' })).toHaveCount(0);
@@ -221,7 +231,7 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     await expect(skill('Docker')).not.toBeChecked();
     await skill('Docker').check();
     await button('Continue').click();
-    await expect(skill('Apply removals requested by trusted machines')).not.toBeChecked();
+    await expect(skill('Apply removals my other machines request')).not.toBeChecked();
     await button('Review changes').click();
     await expect(button('Confirm and sync')).toBeVisible();
     expect(input?.choices).toEqual([{ itemId: 'docker', action: 'receive' }]);
@@ -248,7 +258,7 @@ test('trusted setup, Later, joining, one batch review, local holds and pending C
     await expect(dialog).toHaveCount(0);
     expect(adopted).toHaveLength(1);
 
-    // An existing trusted connection that has never answered setup gets the same offer at launch.
+    // An existing connection that has never answered setup gets the same offer at launch.
     view.library = { identity: 'adopted', unavailable: 0, adoptable: [] };
     state.setup = 'offer'; state.needsReview = []; await page.reload();
     await expect(skill('Plan first')).toBeVisible();

@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CloudState } from '../../packages/cloud/view';
+import type { CloudMachine, CloudState } from '../../packages/cloud/view';
 import type { SyncView } from '../../packages/cloud/sync';
 import type { GuideScopeInput } from '../../packages/cloud/guided-contract';
 import { desk, guideRows, guideState, mini, rule, self, skill } from '../guide-ui-fixture';
@@ -13,7 +13,7 @@ import { comparisonFingerprint } from '../../packages/agent/compare';
 import type { Comparison } from '../../packages/deployment/service';
 
 // Built renderer with the local worker in a fresh home. Only the Cloud snapshots and replies are simulated.
-test('guided Machines focuses trusted devices, manages offline exceptions and compares only local conflicts', async ({}, info) => {
+test('guided Machines focuses linked machines and what each may do here, manages offline exceptions and compares only local conflicts', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-machines-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
@@ -46,14 +46,15 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
     library: { identity: 'fixture', adoptable: [], unavailable: 0 }, rows: [...guideRows(), notes], queue: [], refreshedAt: Date.now(),
   };
   const connected: Extract<CloudState, { status: 'connected' }> = {
-    status: 'connected', name: 'Work laptop', account: 'fixture', keyId: self, ready: true, online: true,
+    status: 'connected', name: 'Work laptop', account: 'fixture', keyId: self, ready: true, approval: false, online: true,
     machines: guide.devices.map(d => ({ id: d.id, keyId: d.id, self: d.id === self, name: d.label, platform: d.id === mini ? 'darwin' : 'linux',
-      permission: 'view', appVersion: '0.27.0', status: 'trusted', online: d.online, lastSeenAt: Date.now() - (d.online ? 0 : 7200000), addedAt: 1, sharing: null })),
+      access: 'view', code: '0000-0000', appVersion: '0.27.0', status: 'trusted', online: d.online, lastSeenAt: Date.now() - (d.online ? 0 : 7200000), addedAt: 1, sharing: null })),
     sharing: { enabled: true, guided: true, locations: [], skills: [], excluded: [], later: false, sharedAt: Date.now(), status: 'shared', removalPending: false },
     comparison: { rows: [], totals: { rows: 0, drift: 0, matching: 0, incomplete: 0, accountOnly: 0 } },
     recoveryKey: { state: 'ready', recoveryId: 'recovery', createdAt: 1, removedSince: false, canMake: true },
   };
   let cloud: CloudState = connected;
+  const chosen: [string, unknown][] = [];
   const calls: string[] = [], saves: GuideScopeInput[] = [], errors: string[] = [];
   let local = 'b', previews = 0, turns: Record<string, unknown>[] | undefined;
   const asked: string[] = [], files = (installed: string) => [{ path: 'SKILL.md', status: 'changed', text: true, library: 'a', installed, librarySize: 1, installedSize: 1 }];
@@ -69,6 +70,13 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
       switch (method) {
         case 'cloud.state': return ok(cloud);
         case 'cloud.access': return ok(null);
+        case 'cloud.setAccess': {
+          const { deviceId, access } = args as unknown as { deviceId: string; access: CloudMachine['access'] };
+          connected.machines.find(m => m.id === deviceId)!.access = access; chosen.push([method, args]); return ok(cloud);
+        }
+        case 'cloud.machinesSeen': for (const m of connected.machines) delete m.isNew; return ok(cloud);
+        case 'cloud.setApproval': connected.approval = (args as unknown as { required: boolean }).required; chosen.push([method, args]); return ok(cloud);
+        case 'cloud.trust': case 'cloud.dontApprove': case 'cloud.account': chosen.push([method, args]); return ok(cloud);
         case 'cloudRemote.view': return ok({ status: 'ready', incoming: [], issued: [], held: [], batches: [] });
         case 'cloudSync.state': return ok(view);
         case 'cloudGuide.state': case 'cloudGuide.refresh': return ok(guide);
@@ -101,7 +109,7 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
     } };`);
     await page.goto('kiln://app/index.html');
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Machines' }).click();
-    const cards = page.getByRole('group', { name: 'Trusted machines' });
+    const cards = page.getByRole('group', { name: 'Linked machines' });
     const matrix = page.getByRole('table', { name: 'Skill assignments by machine' });
     const dialog = page.getByRole('dialog');
     const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -113,6 +121,38 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
     await expect(card(/Desktop/)).toContainText('3 assigned');
     await expect(card(/Desktop/)).toContainText('1 issue');
     await expect(card(/Mac mini/)).toContainText('macOS');
+
+    // A machine that joined is announced once, with what it may do. Each machine's access is chosen here, for this machine.
+    await expect(card(/Desktop/)).toContainText('Can view');
+    connected.machines.find(m => m.id === mini)!.isNew = true;
+    guide.withheld = [{ itemId: 'docker', title: 'Docker', action: 'receive', by: desk }];
+    await changed();
+    await expect(page.locator('.joined-note')).toContainText('Mac mini joined your account. It can view this machine but not change it.');
+    await expect(page.getByRole('region', { name: 'Cloud sync' })).toContainText('1 change from Desktop isn’t installed here');
+    await page.screenshot({ path: info.outputPath('joined.png') });
+    await page.locator('.joined-note').getByRole('button', { name: 'Access…' }).click();
+    await expect(dialog).toContainText('Access to this machine');
+    const access = (name: string) => dialog.getByRole('combobox', { name: `What ${name} can do to this machine` });
+    await expect(access('Desktop')).toHaveValue('view');
+    await expect(access('Work laptop')).toHaveCount(0);
+    await access('Desktop').selectOption({ label: 'Can change' });
+    await changed();
+    await expect(dialog).toContainText('Its changes are installed here by themselves');
+    await expect(dialog).toContainText('you confirm each one');
+    await access('Mac mini').selectOption({ label: 'No access' });
+    await changed();
+    await expect(dialog).toContainText('Can’t see what’s installed here');
+    await page.screenshot({ path: info.outputPath('access.png') });
+    await dialog.getByRole('switch', { name: /Require approval for new machines/ }).click();
+    await changed();
+    await expect(dialog.getByRole('switch')).toBeChecked();
+    await dialog.getByRole('button', { name: 'Remove…' }).first().click();
+    await button('Done').click();
+    expect(chosen.splice(0)).toEqual([['cloud.setAccess', { deviceId: desk, access: 'change' }], ['cloud.setAccess', { deviceId: mini, access: 'none' }],
+      ['cloud.setApproval', { required: true }], ['cloud.account', {}]]);
+    await expect(page.locator('.joined-note')).toHaveCount(0);
+    await expect(card(/Desktop/)).toContainText('Can change');
+    connected.approval = false; delete guide.withheld; await changed();
     await expect(card(/Mac mini/)).toContainText('Last seen 2 h ago');
     await expect(cell(/Careful review on Desktop, Update/)).toContainText('cccccccc');
     await expect(cell(/Release notes on Desktop, Customized/)).toBeVisible();
@@ -205,12 +245,23 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
 
     // If trust changes before a new guide arrives, the old assignment choices must disappear.
     connected.machines[2].status = 'unverified'; await changed();
-    await expect(button('Verify…')).toBeVisible();
+    await expect(button('Check…')).toBeVisible();
     await expect(matrix).toHaveCount(0);
     connected.machines[2].status = 'trusted';
     connected.machines.push({ ...connected.machines[1], id: 'newdevice001', status: 'pending', name: 'New machine' });
     await changed();
-    await expect(button('Trust…')).toBeVisible();
+    // It links by itself, so there is nothing to press. Only an account that requires approval asks, with the short code.
+    await expect(page.locator('.cloud-waiting')).toContainText('Linking…');
+    await expect(button('Approve…')).toHaveCount(0);
+    connected.approval = true; await changed();
+    await expect(page.locator('.cloud-waiting')).toContainText('shows 0000-0000');
+    await expect(page.getByRole('button', { name: 'Kiln Cloud sync status' })).toContainText('A machine wants to join');
+    await expect(page.locator('.cloud-waiting .fleet-machine-button')).toHaveCSS('opacity', '1');
+    await page.screenshot({ path: info.outputPath('approve.png'), animations: 'disabled' });
+    await button('Approve…').click();
+    await button('Don’t approve').click();
+    expect(chosen.splice(0).map(([m]) => m)).toEqual(['cloud.trust', 'cloud.dontApprove']);
+    connected.approval = false; await changed();
     await expect(cards.getByRole('button')).toHaveCount(3);
     await cell(/Careful review on Desktop/).click();
     await expect(dialog).toContainText('Manage machines');

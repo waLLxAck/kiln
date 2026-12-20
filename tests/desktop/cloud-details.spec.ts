@@ -55,9 +55,9 @@ function connected(sharing: CloudSharing): CloudState {
     { item: uuid(3), name: 'notes', title: 'Meeting notes', approved: NOTES }, { item: uuid(4), name: 'release-notes', title: 'Release notes', approved: RELEASE },
     { item: uuid(5), name: 'private-skill', title: 'Private skill', approved: PRIVATE },
   ] };
-  const machine = (m: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'name'>): CloudMachine => ({ self: false, platform: 'linux', appVersion: '0.26.0', status: 'trusted', keyId: '0000-0000-0000-0000', online: true, lastSeenAt: now, addedAt: now - 30 * day, permission: 'view', sharing: null, ...m });
+  const machine = (m: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'name'>): CloudMachine => ({ self: false, platform: 'linux', appVersion: '0.26.0', status: 'trusted', keyId: '0000-0000-0000-0000', online: true, lastSeenAt: now, addedAt: now - 30 * day, access: 'view', code: '0000-0000', sharing: null, ...m });
   return {
-    status: 'connected', account: 'p•••@example.com', keyId: 'DESK-0000-0000-0001', name: 'Desk', online: true, sharing, ready: true,
+    status: 'connected', account: 'p•••@example.com', keyId: 'DESK-0000-0000-0001', name: 'Desk', online: true, sharing, ready: true, approval: false,
     machines: [
       machine({ id: DESK, self: true, name: 'Desk', keyId: 'DESK-0000-0000-0001', sharing: sharing.status === 'shared' ? { locations: sharing.locations, reportedAt: sharing.sharedAt!, complete: false } : null }),
       machine({ id: LAPTOP, name: 'Laptop', platform: 'darwin', keyId: 'LPTP-0000-0000-0002', sharing: { locations: ['agents', 'claude'], reportedAt: now - 2 * hour, complete: false } }),
@@ -234,7 +234,7 @@ test('Kiln Cloud: a compared skill’s details show what each machine shared, by
     await expect(original).not.toBeChecked();
     await share.getByRole('button', { name: 'Share 5 skills' }).click();
     await expect(share).toHaveCount(0);
-    await expect(page.getByText('Shared with your trusted machines')).toBeVisible();
+    await expect(page.getByText('Shared with your linked machines')).toBeVisible();
     const writes = calls.filter(c => c.method === 'cloud.share');
     expect(writes.map(c => c.args.token)).toEqual(['token-1', 'token-2']);
     expect(writes[1].args).toEqual({ enabled: true, locations: ['agents', 'claude'], skills: [1, 2, 3, 5, 6].map(n => ({ key: `pick-2-${n}` })), excluded: [{ key: 'pick-2-4' }], later: false, token: 'token-2' });

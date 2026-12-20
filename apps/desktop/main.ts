@@ -23,7 +23,8 @@ import { desktopPath } from '../../packages/providers/path';
 import { commandSections } from './src/command-names';
 import { notifyRunFinished, openRunScript } from './run-notifications';
 import { CloudConnection } from './cloud-config';
-import { DesktopEnrollment, confirmEnrollment } from './cloud-enrollment';
+import { DesktopEnrollment, returnToKiln } from './cloud-enrollment';
+import { machineAccess } from '../../packages/cloud/machine-access';
 import { CloudError, CloudService, nameSchema } from '../../packages/cloud/service';
 import { convexTransport } from '../../packages/cloud/transport';
 import { AccessReader, billingUrl } from '../../packages/cloud/access';
@@ -72,7 +73,6 @@ let cloudConflicts: CloudConflicts | undefined;
 let switchingLibrary = false;
 let suspended = false;
 const destinationChoices = new DestinationChoices();
-let syncNotice: Notification | undefined;
 /** Synced theme and distillation types (packages/cloud/preferences.ts): `cloudPrefs.*` only, from the main window. */
 let cloudPrefs: CloudPreferences | undefined;
 /** Remote requests (packages/cloud/remote.ts): `cloudRemote.*` only, from the main window, never through the worker. */
@@ -100,21 +100,24 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll(); backend?.close(); cloudSync?.close(); cloudPrefs?.close(); void cloud?.close();
 });
 
-/** GuidedSync supplies only an aggregate count, never skill names, paths or file contents. */
-function notifySynced(message: string) {
+/** One notice of each kind at a time; clicking it opens Machines. */
+const cloudNotices: { sync?: Notification; joined?: Notification } = {};
+function notifyMachines(kind: keyof typeof cloudNotices, message: string) {
   if (!main || main.isDestroyed() || quitting || !Notification.isSupported()) return;
   try {
-    syncNotice?.close();
-    const notice = syncNotice = new Notification({ title: 'Kiln Cloud', body: message });
-    notice.on('close', () => { if (syncNotice === notice) syncNotice = undefined; });
+    cloudNotices[kind]?.close();
+    const notice = cloudNotices[kind] = new Notification({ title: 'Kiln Cloud', body: message });
+    notice.on('close', () => { if (cloudNotices[kind] === notice) delete cloudNotices[kind]; });
     notice.on('click', () => {
-      if (main.isDestroyed() || syncNotice !== notice) return;
+      if (main.isDestroyed() || cloudNotices[kind] !== notice) return;
       if (main.isMinimized()) main.restore();
       main.show(); main.focus(); main.webContents.send('kiln:command', { name: 'navigate', id: 'machines' });
     });
     notice.show();
   } catch { log('cloud.notification.failed'); }
 }
+/** GuidedSync supplies only an aggregate count, never skill names, paths or file contents. */
+const notifySynced = (message: string) => notifyMachines('sync', message);
 
 /** Quick search: a list beside a preview with variable fields needs more room than a plain list. */
 const PALETTE = { width: 860, height: 560 };
@@ -458,6 +461,11 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     }
     case 'cloud.trust': return cloud!.trust(z.object({ deviceId: z.string() }).parse(args));
     case 'cloud.verify': return cloud!.verify(z.object({ deviceId: z.string() }).parse(args));
+    case 'cloud.dontApprove': return cloud!.dontApprove(z.object({ deviceId: z.string() }).parse(args));
+    case 'cloud.setApproval': return cloud!.setApproval(z.object({ required: z.boolean() }).parse(args));
+    // What each other machine may do to this one (packages/cloud/machine-access.ts). Kept here only.
+    case 'cloud.setAccess': return cloud!.setAccess(z.object({ deviceId: z.string(), access: machineAccess }).parse(args));
+    case 'cloud.machinesSeen': return cloud!.machinesSeen();
     case 'cloud.retry': return cloud!.retry();
     case 'cloud.retryCleanup': return cloud!.retryCleanup(z.object({ token: z.string().min(1).max(64) }).parse(args).token);
     case 'cloud.preview': return cloud!.preview();
@@ -592,19 +600,25 @@ if (singleInstance) void app.whenReady().then(async () => {
     localInventory: () => backend.call('rpc', 'cloudLocal.inventory', {}),
     // While remote installs are allowed here: where the person wants the skills they share (packages/cloud/remote-inventory.ts).
     requestFacts: () => cloudRemote?.inventoryFacts() ?? null,
-    // The renderer can ask to trust or confirm a machine but cannot answer this: the person compares fingerprints in a native dialog.
-    // Fingerprints are derived in the main process from the keys themselves.
-    confirmTrust: async ({ kind, keyId, selfKeyId }) => {
-      const access = 'Trusted machines can read the encrypted account library, machine reports and settings you chose to sync. They can publish or withdraw skills, create or revoke guest links and trust other machines. ' +
-        (connection.view()?.hostedPilot ? 'Remote requests and email delivery are unavailable in this pilot.' : 'Remote requests are off by default. The receiving machine must grant permission separately and confirm each refresh or install.');
+    // Machines of one account link by themselves. These are asked only while the account requires approval: the renderer can ask,
+    // but the person answers in a native dialog, comparing a code the main process derived from the keys themselves.
+    confirmTrust: async ({ kind, keyId, code, selfKeyId }) => {
+      const access = 'A linked machine can read your Kiln Cloud library. It can only change another machine if that machine allows it.';
       const copy = {
-        admit: { title: 'Trust this machine', message: `Does the new machine show ${keyId}?`, detail: `Trust it only if its Kiln screen shows exactly this fingerprint. It will ask you to confirm this machine’s fingerprint (${selfKeyId}).`, button: 'Trust' },
-        admitter: { title: 'Confirm the machine that trusted this one', message: `Does the machine that trusted this one show ${keyId}?`, detail: `Check Machines → This machine on the other computer. Confirm only an exact match to start using its library key. This machine’s fingerprint is ${selfKeyId}.`, button: 'Confirm' },
-        verify: { title: 'Verify this machine', message: `Does that machine show ${keyId}?`, detail: `Check Machines → This machine on the other computer. Verify only an exact match. Verified machines receive the renewed library key. This machine’s fingerprint is ${selfKeyId}.`, button: 'Verify' },
+        admit: { title: 'Approve a new machine', message: `Does the new machine show ${code}?`, detail: `Approve it only if Kiln shows this code on that machine’s screen. Its full fingerprint is ${keyId}.`, button: 'Approve' },
+        admitter: { title: 'Check the machine that linked this one', message: `Does your other machine show ${keyId}?`, detail: `In Kiln on that machine, open Machines and then the Kiln Cloud menu. This machine’s fingerprint is ${selfKeyId}.`, button: 'It matches' },
+        verify: { title: 'Check this machine', message: `Does that machine show ${keyId}?`, detail: `In Kiln on that machine, open Machines and then the Kiln Cloud menu. This machine’s fingerprint is ${selfKeyId}.`, button: 'It matches' },
       }[kind];
       return (await dialog.showMessageBox(main, { type: 'question', title: copy.title, message: copy.message, detail: `${copy.detail}\n\n${access}`, buttons: ['Cancel', copy.button], defaultId: 0, cancelId: 0 })).response === 1;
     },
     saveRecoveryFile: file => saveRecoveryFile(dialog, main, file),
+    confirmOpen: async () => (await dialog.showMessageBox(main, {
+      type: 'question', title: 'New machines', message: 'Let new machines join without approval?',
+      detail: 'Anyone who can sign in to your account can then link a machine, and it can read your Kiln Cloud library. This applies to all your machines.',
+      buttons: ['Cancel', 'Let them join'], defaultId: 0, cancelId: 0,
+    })).response === 1,
+    onJoined: ({ name }) => notifyMachines('joined', `${name} joined your account. It can view this machine but not change it.`),
+    onWaiting: ({ code }) => notifyMachines('joined', `A new machine wants to join your account. It shows the code ${code}.`),
     chooseRecoveryFile: () => chooseRecoveryFile(dialog, main),
     confirmFreshStart: info => confirmFreshStart(dialog, main, info),
     platform: process.platform, appVersion: app.getVersion(), log,
@@ -619,7 +633,7 @@ if (singleInstance) void app.whenReady().then(async () => {
         lastBinding = ''; destinationChoices.clear();
         for (const stop of [() => cloudConflicts?.cloudChanged(), () => guidedSync?.cloudChanged(),
           () => cloudPrefs?.cloudChanged(), () => cloudRemote?.cloudChanged(),
-          () => { syncNotice?.close(); syncNotice = undefined; },
+          () => { cloudNotices.sync?.close(); cloudNotices.joined?.close(); },
           () => sharing?.ownerChanged(), () => cloudSync?.cloudChanged(), () => cloudAccess?.connect(false)]) {
           try { stop(); } catch { log('cloud.exit.clientFailed'); }
         }
@@ -631,7 +645,7 @@ if (singleInstance) void app.whenReady().then(async () => {
     },
   });
   enrollment = new DesktopEnrollment(cloud, server?.hostedPilot && !server.custom
-    ? (hint, signal) => confirmEnrollment(dialog, main, hint, signal) : undefined);
+    ? (_account, signal) => returnToKiln(main, signal) : undefined);
   cloudAccess = new AccessReader(() => cloud?.ownerSession() ?? null, Date.now, resume => {
     // A usage change (including an upload's own reservation) only updates the display. Never start another upload for it.
     if (resume) {

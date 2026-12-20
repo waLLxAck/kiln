@@ -397,7 +397,7 @@ export function PublishDialog({ itemId, guided, onClose, onDone }: {
       </fieldset>}
       {guided && <p className="muted">{where}</p>}
       {!managed && !guided && <label className="share-check"><input type="checkbox" checked={follow ?? p.follow} onChange={e => setFollow(e.target.checked)} />Publish future approvals of this skill from this machine</label>}
-      <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Trusted machines can sync approved revisions according to their settings. Changes that need review wait for confirmation.</p></div>
+      <div className="share-explain"><p>Encrypted on this machine for your account’s machines only. Kiln Cloud stores ciphertext, sizes and times; it can’t read the skill. Your linked machines can sync approved revisions according to their settings. Changes that need review wait for confirmation.</p></div>
       <InlineError error={failed || error} />
       <div className="modal-actions"><button className="button" onClick={onClose}>{guided ? 'Not now' : 'Cancel'}</button><button className="button primary" disabled={busy || !p.ready || !p.token || (p.findings.length > 0 && !acknowledged) || (p.head.withdrawn && !replace) || (choice.action === 'selected' && !choice.deviceIds?.length)} onClick={publish}>{busy ? <Loader2 size={15} className="spin" /> : <CloudUpload size={15} />}Publish</button></div>
     </div>}

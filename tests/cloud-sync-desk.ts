@@ -56,7 +56,7 @@ export async function desk(fill: (wb: Workbench) => void, t = backend(), cloud =
   d.sync = new CloudSync({
     entitlement: () => 'active',
     rpc: async (method, args) => d.router.call(method, args),
-    cloud: { state: () => d.m.service.state(), ownerSession: () => d.m.service.ownerSession(), libraryAccess: () => d.m.service.libraryAccess() },
+    cloud: { state: () => d.m.service.state(), ownerSession: () => d.m.service.ownerSession(), libraryAccess: () => d.m.service.libraryAccess(), accessOf: id => d.m.service.accessOf(id) },
     folder: d.m.folder, library: () => d.wb.canonical, http,
   });
   await add(cloud, t, d.m, admitter ? 'Laptop' : 'Desk', 'user_ada');

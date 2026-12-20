@@ -27,7 +27,7 @@ test('discover, approve, assign, review removals and return a customization thro
   const state = guideState();
   state.setup = 'complete';
   const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
-    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', access: 'change', code: '0000-0000', sharing: null })),
     sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
   const review = skill('review', 'Careful review', 'both'), remote = skill('docker', 'Container tools', 'cloud');
   const unshared = skill('unshared', 'Approved offline');

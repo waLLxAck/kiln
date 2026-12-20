@@ -5,6 +5,7 @@ import type { GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { shortHash } from './api';
 import { platformName, since, type Connected } from './Cloud';
+import { accessText, openMachineAccess } from './MachineAccess';
 import { CloudConflict } from './CloudConflict';
 import { useApproveDraft } from './CloudSkillApproval';
 import { CloudSkillScope } from './CloudSkillScope';
@@ -28,7 +29,7 @@ function MachineCard({ machine: m, counts, active, onSelect }: {
     <span className="machine-name"><Icon size={17} aria-hidden="true" />
       <strong><bdi>{m.name}</bdi></strong><ChevronRight size={15} aria-hidden="true" />
     </span>
-    <span className="machine-platform">{platformName(m.platform)}{m.self && <b>This machine</b>}</span>
+    <span className="machine-platform">{platformName(m.platform)}{m.self ? <b>This machine</b> : <span title="What it can do to this machine">{accessText[m.access].label}</span>}</span>
     <span className="machine-presence">
       <span className={m.online ? 'fleet-live' : 'machine-offline'}>{m.online ? 'Online' : 'Offline'}</span>
       <span title={m.lastSeenAt ? new Date(m.lastSeenAt).toLocaleString() : undefined}>Last seen {m.lastSeenAt ? since(m.lastSeenAt) : 'unknown'}</span>
@@ -46,7 +47,7 @@ export function MachineDashboard({ state, selected, onSelect, remote, perform, r
   const { guide, view, rows } = overview;
   const trusted = state.machines.filter(m => m.status === 'trusted');
   const focused = trusted.find(m => m.id === selected);
-  // The roster and the guide arrive separately. Never offer a stale trust list in MachineChoices.
+  // The roster and the guide arrive separately. Never offer a stale list in MachineChoices.
   const ready = guide?.setup === 'complete' && guide.thisDeviceId === trusted.find(m => m.self)?.id &&
     trusted.length === guide.devices.length && trusted.every(m => guide.devices.some(d => d.id === m.id)) &&
     view?.status === 'ready' && !['unknown', 'closed'].includes(view.access);
@@ -56,7 +57,7 @@ export function MachineDashboard({ state, selected, onSelect, remote, perform, r
     await perform(() => Promise.all([overview.refresh(), refresh()]));
   };
   return <>
-    <div className="machine-cards" role="group" aria-label="Trusted machines">
+    <div className="machine-cards" role="group" aria-label="Linked machines">
       {trusted.map(m => <MachineCard key={m.id} machine={m} counts={matrix?.counts.get(m.id)} active={focused === m}
         onSelect={() => onSelect(focused === m ? 'all' : m.id)} />)}
     </div>
@@ -64,8 +65,9 @@ export function MachineDashboard({ state, selected, onSelect, remote, perform, r
       <strong><bdi>{focused.name}</bdi></strong>
       {focused.appVersion && <span>Kiln {focused.appVersion}</span>}
       <span>Fingerprint <code>{focused.keyId}</code></span>
-      {focused.sharing && <span>{focused.sharing.unreadable ? 'Unreadable report' : 'Last report'} {since(focused.sharing.reportedAt)}</span>}
+      {focused.sharing && <span>{focused.sharing.hidden ? 'Doesn’t let this machine see its skills' : `${focused.sharing.unreadable ? 'Unreadable report' : 'Last report'} ${since(focused.sharing.reportedAt)}`}</span>}
       <span className="fleet-grow" />
+      {!focused.self && <button className="text-button" onClick={() => openMachineAccess(focused.id)}>Access: {accessText[focused.access].label}…</button>}
       {focused.self && <button className="text-button" onClick={() => onSelect('self')}>Manage local installs</button>}
       <button className="text-button" onClick={() => onSelect('all')}>Show all machines</button>
     </div>}

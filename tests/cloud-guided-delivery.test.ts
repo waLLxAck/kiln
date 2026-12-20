@@ -129,6 +129,7 @@ test('dispatch, local confirmation and encrypted copy reports are distinct on th
     return { ...d, call };
   }
   const a = guided(await desk(() => {}, db, cloud)), b = guided(await desk(() => {}, db, cloud, a.m));
+  b.m.service.setAccess({ deviceId: selfId(a.m), access: 'change' });
   const name = 'delivery-review', id = a.wb.create({ title: name, kind: 'skill', content: skill(name, 'Review the whole change.') }).id;
   approve(a.wb, id);
   const before = await a.call('state');

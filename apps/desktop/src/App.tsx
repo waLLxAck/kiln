@@ -26,6 +26,7 @@ import { CloudOverview, useOverview } from './cloud-overview';
 import { CloudConflict } from './CloudConflict';
 import { CloudQuick } from './CloudQuick';
 import { GuidedSetup } from './GuidedSetup';
+import { MachineAccessHost } from './MachineAccess';
 import { CloudApprovalDialog, guideProblem, localApproval, offlineApproval, SkillCloud, type Approval, type PublishRequest } from './CloudSkillApproval';
 import { CloudOnlySkills, PublishDialog, ReviewDialog } from './CloudSync';
 import { CloudBulk } from './CloudBulk';
@@ -353,7 +354,7 @@ export default function App() {
   }, []);
   /** Rail choices. Choosing the place you are already in brings the list back from an open item; elsewhere its view is restored as it was. */
   const navigate = (name: string) => { if (name === 'library' && section === 'library') { setStage(''); setOpen(false); } else { setSection(name); if (name === section) setOpen(false); } };
-  const cloud = useCloud(snapshot?.root);
+  const cloud = useCloud(snapshot?.root, setMessage);
   const session = cloud.state?.status === 'connected' && cloud.state.ready ? JSON.stringify([snapshot?.root, cloud.state.keyId, cloud.state.account]) : '';
   const overview = useOverview(session, cloud.guide, cloud.load);
   const online = Boolean(session && cloud.state?.status === 'connected' && cloud.state.online);
@@ -851,6 +852,7 @@ export default function App() {
     <StatusBar snapshot={snapshot} jobs={jobs} agentError={agentSyncError} busy={busy} onSettings={() => navigate('settings')} onOpenRun={openRun} refresh={refresh} perform={perform} onMessage={setMessage} onConflicts={result => { setConflicts(result as typeof conflicts); setDialog({ name: 'conflicts' }); }} onReveal={id => revealItem(id)} onOpenCollection={openCollection}
       context={<SessionStartStatus snapshot={snapshot} installations={installations} stamp={copiesStamp === undefined ? installations : installStamp} onOpenItem={id => revealItem(id)} onInvocation={setInvocation} />} />
     {!multiMachine && cloud.dialog}
+    {!multiMachine && <MachineAccessHost cloud={cloud} onMessage={setMessage} />}
     <GuidedSetup cloud={cloud} snapshot={snapshot} installations={installations} refresh={refresh} onOpenItem={id => revealItem(id)} onResolve={resolveCopy} />
     {approval && online && approval.session === session && <CloudApprovalDialog item={approval.target.item} label={approvalLabels[approval.name]}
       onClose={() => setApproval(undefined)} onConfirm={approve => { setApproval(undefined); approveAndInstall(approval.name, approval.target, approve); }} />}

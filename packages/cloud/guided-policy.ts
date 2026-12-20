@@ -40,6 +40,25 @@ export const requests = {
   keep: z.strictObject({ version, itemId, revision, confirm }),
 };
 
+/**
+ * Which machine last changed what each assignment means here. Only the newest version of the map is kept in Kiln Cloud, signed
+ * as a whole by its author, so a change made in a version this machine never read can be anyone's: `null`.
+ */
+const assignments = z.strictObject({
+  version, rules: z.record(itemId, z.strictObject({ effect: z.string().max(40), by: z.string().min(1).max(64).nullable() })),
+});
+export type Assignments = z.infer<typeof assignments>;
+const effectOf = (rule: DistributionRule, device: string) => [assigned(rule, device) ? 'assigned' : 'not', rule.pending ? 'pending' : '', rule.variants[device] ? 'variant' : ''].join(' ').trim();
+/** The same record when nothing that matters here changed. `by`: who signed this version of the map. */
+export function attribute(old: Assignments | undefined, snapshot: { version: number; rules: Record<string, DistributionRule>; by: string | null }, device: string): Assignments {
+  if (old && old.version === snapshot.version) return old;
+  const by = old && snapshot.version === old.version + 1 ? snapshot.by : null;
+  return { version: snapshot.version, rules: Object.fromEntries(Object.entries(snapshot.rules).map(([id, rule]) => {
+    const effect = effectOf(rule, device), known = old?.rules[id];
+    return [id, known?.effect === effect ? known : { effect, by }];
+  })) };
+}
+
 /** The last revision and destinations this installation accepted, independent of the mutable desired state.
  * A local-only choice and a deleted copy must survive both a restart and reassignment from another machine.
  */
@@ -48,6 +67,7 @@ export const savedGuide = z.strictObject({
   mappings: z.record(itemId, z.string().regex(/^[a-f\d]{32}$/)),
   managed: z.record(itemId, z.strictObject({ revision, targetIds, active: z.boolean() })),
   privateIds: z.record(itemId, z.literal(true)),
+  assignments: assignments.optional(),
 });
 export type SavedGuide = z.infer<typeof savedGuide>;
 export function initialGuide(): SavedGuide {
@@ -142,6 +162,11 @@ export function destinations(row: SyncRow, defaults: string[], outgoing = false)
 }
 
 export type Task = { request: TransferRequest; step: GuideStep };
+/** The machines behind a task: who published the version, and who assigned or unassigned the skill here. `null`: not known. */
+export function changedBy({ request }: Task, row: SyncRow, previous: SavedGuide['managed'][string] | undefined, assignedBy: string | null): (string | null)[] {
+  if (request.action === 'remove') return [assignedBy];
+  return [...(row.local?.approved !== request.revision ? [row.cloud.current?.by ?? null] : []), ...(previous?.active ? [] : [assignedBy])];
+}
 /** Returns a task even for a denied write so a pilot build, a changed folder or a local edit gets actionable review. */
 export function proposedTask(row: SyncRow, rule: DistributionRule, device: string, local: SavedGuide,
   mappings: SavedGuide['mappings'], trusted: boolean): Task | null {

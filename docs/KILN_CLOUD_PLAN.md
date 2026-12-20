@@ -67,6 +67,20 @@ Use [Convex file storage](https://docs.convex.dev/file-storage/upload-files) for
 
 Treat a compromised account session, a compromised enrolled machine and a compromised relay as different risks. Pin approved keys at the receiver, authenticate the signed manifest and detect rollback against the last verified generation. The relay can delay or suppress messages. A compromised machine can read what it already has and exercise existing grants. Keep grants narrow and show a local **Disable remote requests** switch that works offline.
 
+### Linked machines and access
+
+This replaces the two fingerprint checks in step 2. They asked for confirmations on two computers before anything worked, and signing in again answered neither question people had: how do I finish, and what may this machine do?
+
+- **Signing in links a machine.** A linked machine that is online wraps the library key for every new machine on the account. The new one pins the machine that handed it over. Each linked machine shows who joined.
+- **Linking is not permission.** It lets a machine read the encrypted account library. Each machine keeps its own list of what every other one may do to it: **No access**, **Can view**, **Can change, ask me first** or **Can change**. New machines start at **Can view**. The list never leaves the machine, so neither another machine nor Kiln Cloud can raise its own access.
+- **Who made a change counts, not who sent it.** Guided sync follows the signer of the release and of the assignment. A change by a machine without permission stays in the library and is listed as held back. If the author can't be established, the change is applied only when every linked machine may change this one. Otherwise it waits for the person.
+- **No access also covers reports.** All linked machines share the library key, so a report some may not read gets its own key, sealed to the machines that may.
+- **Approval is a choice for the whole account.** Any linked machine can hand over the key, so all of them must follow the same rule. Each keeps the newest choice it has seen and carries it in its encrypted profile. On a tie the stricter one wins.
+
+**The cost.** Without approval the keys of a new machine come from Kiln Cloud unchecked. Someone who can sign in to the account, or who controls the server, can add a machine that reads the library. They can't change another machine, and every linked machine shows the newcomer. Turning on approval brings back the comparison, as one short code on one machine.
+
+Kiln 0.31 and earlier never link by themselves and ignore access lists. They keep asking until they are updated.
+
 ## What “in sync” means
 
 Keep three facts distinct for every skill. **Published** is the account's chosen revision. **Wanted** records where the user wants that skill. **Installed** is what a specific machine last verified on disk. A report can change the third fact only.

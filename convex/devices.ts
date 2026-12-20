@@ -2,12 +2,13 @@
  * Devices of one account: what a device may read about itself and its fleet, presence, and the library key's envelopes.
  *
  * Trust: the founder establishes the library key (`establish`). Every other device stays `pending` (it can see only itself)
- * until a trusted device admits it (`admit`): the person compares the pending device's fingerprint on both screens, and the
- * trusted device wraps the library key for the pending device's encryption key and signs the admission. When a device that held
+ * until a trusted device admits it (`admit`): the trusted device wraps the library key for the pending device's encryption key and
+ * signs the admission. Kiln does that by itself for a machine that signed in to the same account, or after the person compared the
+ * pending device's code on both screens when the account requires approval; the server does not know which. When a device that held
  * the key is removed, the next trusted device online wraps a new key for the remaining trusted devices (`rotate`).
  *
  * The server's word is never what a desktop trusts: it checks fingerprints, admissions and the statements devices make about each
- * other (`vouch`) against the devices the person verified (packages/cloud/trust.ts). What the server enforces here is that only
+ * other (`vouch`) against the devices it remembers (packages/cloud/trust.ts). What the server enforces here is that only
  * live, trusted devices of the account act, that every signature is by the calling device, and that nothing is encrypted under a
  * key generation that is no longer current or that a removed device may know (`rotationNeeded`).
  */
@@ -169,8 +170,8 @@ export const setProfile = mutation({
 });
 
 /**
- * This device states that another trusted device of the account, with exactly its listed keys, is the person's (it compared that
- * device's fingerprint, or accepted it through such statements). Replaces this device's earlier statement about it.
+ * This device states that another trusted device of the account, with exactly its listed keys, is the person's (it linked that
+ * device itself, or accepted it through such statements). Replaces this device's earlier statement about it.
  */
 export const vouch = mutation({
   args: { deviceId: v.string(), signature: v.string() },

@@ -45,6 +45,8 @@ export type GuideStep = {
    */
   review?: 'publish' | 'incoming';
 };
+/** A change that isn't offered here, because this machine doesn't let the one it came from change it (machine-access.ts). */
+export type GuideWithheld = { itemId: string; title: string; action: GuideAction; by: string };
 export type GuideOutcome = { itemId: string; title: string; ok: boolean; detail: string; review?: GuideStep['review'] };
 export type GuidePreview = {
   token: string; steps: GuideStep[]; rules: DistributionMap; settings: GuideSettings; expiresAt: number;
@@ -58,10 +60,11 @@ export type GuideState = {
   setup: 'unavailable' | 'offer' | 'later' | 'complete'; busy: boolean; problem: string; writeTrust: boolean;
   /** Set while a confirmed batch runs: transfers finished so far, out of the batch's total. */
   progress?: { done: number; total: number } | null;
-  devices: { id: string; label: string; online: boolean }[]; thisDeviceId: string;
+  /** `hidden`: that machine doesn’t let this one see what is installed there. */
+  devices: { id: string; label: string; online: boolean; hidden?: true }[]; thisDeviceId: string;
   settings: GuideSettings; version: number; rules: DistributionMap;
   reports?: GuideReports; readOnly?: boolean;
-  pending: string[]; conflicts: string[]; localOnly: string[]; needsReview: GuideStep[]; outcomes: GuideOutcome[];
+  pending: string[]; conflicts: string[]; localOnly: string[]; needsReview: GuideStep[]; withheld?: GuideWithheld[]; outcomes: GuideOutcome[];
 };
 export type GuideCalls = {
   'cloudGuide.state': [unknown, GuideState];

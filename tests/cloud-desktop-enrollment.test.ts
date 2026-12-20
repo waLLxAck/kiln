@@ -2,37 +2,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Server } from 'node:net';
 import test from 'node:test';
-import type { BrowserWindow, MessageBoxOptions } from 'electron';
-import { DesktopEnrollment, confirmEnrollment } from '../apps/desktop/cloud-enrollment';
+import type { BrowserWindow } from 'electron';
+import { DesktopEnrollment, returnToKiln } from '../apps/desktop/cloud-enrollment';
 import { approve, backend, call, clerkToken, everything, person, type Backend } from './cloud-fixture';
 import { admit, connected, deskLocal, machine, status, until, vaultFile, type Machine } from './cloud-machines';
 import { TestCloud } from './cloud-transport';
 
-test('Kiln foregrounds the main window and requires explicit native consent for the returned account', async () => {
+test('signing in brings Kiln back and connects without asking again; a cancelled sign-in or a closed window never connects', async () => {
   const actions: string[] = [], controller = new AbortController();
-  let minimized = true, response = 0;
+  let minimized = true, destroyed = false;
   const window = {
-    isDestroyed: () => false, isVisible: () => true, isMinimized: () => minimized,
+    isDestroyed: () => destroyed, isMinimized: () => minimized,
     restore() { minimized = false; actions.push('restore'); }, show() { actions.push('show'); }, focus() { actions.push('focus'); },
   } as BrowserWindow;
-  const dialog = { async showMessageBox(owner: BrowserWindow, options: MessageBoxOptions) {
-    assert.equal(owner, window);
-    actions.push('ask');
-    assert.deepEqual(options.buttons, ['Cancel', 'Add this machine']);
-    assert.equal(options.defaultId, 0);
-    assert.equal(options.cancelId, 0);
-    assert.equal(options.signal, controller.signal);
-    assert.match(options.message + options.detail, /a•••@example.com/);
-    return { response, checkboxChecked: false };
-  } };
-  const ask = () => confirmEnrollment(dialog, window, 'a•••@example.com', controller.signal);
-  assert.equal(await ask(), false);
-  assert.deepEqual(actions, ['restore', 'show', 'focus', 'ask']);
-  response = 1;
-  assert.equal(await ask(), true);
+  assert.equal(await returnToKiln(window, controller.signal), true);
+  assert.deepEqual(actions, ['restore', 'show', 'focus']);
+  destroyed = true;
+  assert.equal(await returnToKiln(window, controller.signal), false);
+  destroyed = false;
   controller.abort();
-  assert.equal(await ask(), false);
-  assert.equal(actions.filter(a => a === 'ask').length, 2);
+  assert.equal(await returnToKiln(window, controller.signal), false);
+  assert.equal(actions.length, 3, 'a sign-in that ended leaves the window alone');
 });
 
 function browser(desk: Machine) {
@@ -51,7 +41,7 @@ function browser(desk: Machine) {
   return { path, request, issue, post };
 }
 
-test('a hosted sign-in waits for consent, recovers lost confirmation and redeem replies, and stores only protected device keys', async t => {
+test('a hosted sign-in waits for Kiln to come back, recovers lost confirmation and redeem replies, and stores only protected device keys', async t => {
   const db = backend(), cloud = new TestCloud(db), desk = machine(cloud, deskLocal());
   t.after(() => desk.service.close());
   let agree!: (answer: boolean) => void;

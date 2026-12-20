@@ -16,10 +16,10 @@ import { offlineEnv } from './offline';
 const off: CloudSharing = { enabled: false, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false };
 const member = { account: 'p•••@example.com', keyId: 'NEWM-0000-0000-0001', name: 'New machine', online: true, sharing: off };
 const ID = 'ABCD-EFGH-JKMN-PQRS';
-const locked = (library: Partial<CloudLibraryLock>): CloudState => ({ status: 'pending', ...member, library: { locked: true, recoverable: true, recoveryId: ID, recoveryCreatedAt: Date.now() - 86_400_000, allowed: null, working: false, ...library } });
+const locked = (library: Partial<CloudLibraryLock>): CloudState => ({ status: 'pending', code: '0000-0000', ...member, library: { locked: true, recoverable: true, recoveryId: ID, recoveryCreatedAt: Date.now() - 86_400_000, allowed: null, working: false, ...library } });
 const connected = (recoveryKey: CloudRecoveryKey): CloudState => ({
-  status: 'connected', ...member, ready: true, recoveryKey,
-  machines: [{ id: 'newmachine0001', self: true, name: 'New machine', platform: 'linux', appVersion: '0.26.0', status: 'trusted', keyId: member.keyId, online: true, lastSeenAt: Date.now(), addedAt: Date.now(), permission: 'view', sharing: null }],
+  status: 'connected', ...member, ready: true, approval: false, recoveryKey,
+  machines: [{ id: 'newmachine0001', self: true, name: 'New machine', platform: 'linux', appVersion: '0.26.0', status: 'trusted', keyId: member.keyId, online: true, lastSeenAt: Date.now(), addedAt: Date.now(), access: 'change', code: '0000-0000', sharing: null }],
   comparison: { rows: [], totals: { rows: 0, matching: 0, drift: 0, incomplete: 0, accountOnly: 0 } },
 });
 const coded = (code: string, message: string) => Object.assign(new Error(message), { code });
@@ -138,7 +138,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
       await page!.getByRole('menuitem', { name: 'Sign out on this machine…' }).click();
     };
     await openLeave();
-    await expect(leave.getByRole('alert')).toContainText(/last trusted machine.*permanently.*no recovery key/);
+    await expect(leave.getByRole('alert')).toContainText(/last linked machine.*permanently.*no recovery key/);
     await expect(leave).toContainText(/report and permissions.*Guest links it created stop working.*Published skills, synced settings and downloaded copies remain/);
     await expect(leave.getByRole('button', { name: 'Sign out' })).toBeEnabled();
     await leave.getByRole('button', { name: 'Recovery key…' }).click();
@@ -149,7 +149,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     cloud = { status: 'connecting', ...member, online: false }; changed();
     await expect(page.locator('.fleet-share-state')).toContainText('Connecting');
     await openLeave();
-    await expect(leave).toContainText(/may be your last trusted machine.*Reconnect.*account site/);
+    await expect(leave).toContainText(/may be your last linked machine.*Reconnect.*account site/);
     await expect(leave.getByRole('button', { name: 'Recovery key…' })).toHaveCount(0);
     await leave.getByRole('button', { name: 'Cancel' }).click();
     expect(calls.some(c => c.method === 'cloud.signOut')).toBe(false);
@@ -158,7 +158,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     cloud = last; changed();
     await expect(page.getByRole('tab', { name: /All machines/ })).toBeVisible();
     await openLeave();
-    await expect(leave).not.toContainText('last trusted machine');
+    await expect(leave).not.toContainText('last linked machine');
     await leave.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByText('Signed out here and removed from your Kiln Cloud account.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Retry cleanup' })).toHaveCount(0);
@@ -166,7 +166,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     cloud = { status: 'unavailable', reason: 'Locked for this test.', stored: true }; changed();
     await page.getByRole('button', { name: 'Forget…' }).click();
     const forget = page.getByRole('dialog', { name: /Forget this machine/ });
-    await expect(forget).toContainText(/may be your last trusted machine.*permanently.*unlocking.*account site/);
+    await expect(forget).toContainText(/may be your last linked machine.*permanently.*unlocking.*account site/);
     await forget.getByRole('button', { name: 'Forget keys' }).click();
     const warning = page.getByRole('alert').filter({ hasText: 'local device keys' });
     await expect(warning).toBeVisible();
@@ -176,7 +176,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     await warning.getByRole('button', { name: 'Account site' }).click();
     await warning.getByRole('button', { name: 'Retry cleanup' }).click();
     await signIn.click();
-    await expect(page.getByRole('dialog')).toContainText(/encrypted account library.*Remote requests are off by default.*separate permission.*confirm each refresh or install/);
+    await expect(page.getByRole('dialog')).toContainText(/encrypted library and synced settings.*Remote requests are off by default.*separate permission.*confirm each refresh or install/);
     await page.getByRole('textbox', { name: /Name this machine/ }).fill('Work laptop');
     await page.getByRole('button', { name: 'Continue in browser' }).click();
     const approval = page.getByRole('dialog', { name: 'Approve this machine in your browser' });

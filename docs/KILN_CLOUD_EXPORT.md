@@ -1,6 +1,6 @@
 # Export and restore Kiln Cloud skills
 
-Use a trusted, connected machine that can open the releases. **Machines → Skills in Kiln Cloud → Export…**
+Use a linked, connected machine that can open the releases. **Machines → Skills in Kiln Cloud → Export…**
 works during the read-only export window. Check the end date on Machines and finish downloading before it expires.
 Local editing and the separate **Settings → Export & recovery → Export library** action use the local library.
 
@@ -32,7 +32,7 @@ Local editing and the separate **Settings → Export & recovery → Export libra
   file** lets the active file finish. Files already saved remain on disk.
 - **A name already exists.** Kiln never replaces it, even if the native picker offers to replace it. Choose a new name
   or folder, or save the remaining files individually.
-- **An item failed verification or download.** Check connectivity and machine trust. Use **Check again** for a small
+- **An item failed verification or download.** Check the connection and that this machine is still linked. Use **Check again** for a small
   export or **Try again…** for a failed file. Other groups can still succeed. After reading the missing names you may
   explicitly save a partial group. A newly missing skill requires another decision. A partial file never counts as a
   complete group. Save a complete retry under a new name.
@@ -44,7 +44,7 @@ Local editing and the separate **Settings → Export & recovery → Export libra
   not a check that the files still exist. After a restart, disconnect or library switch, Kiln retains no destination or
   progress. Reopen Export and save the missing groups individually. An unchanged set of releases produces the same
   groups. If releases changed, check the lists again or save a fresh set in another folder.
-- **Expired or inaccessible versions.** Reopen an expired preview. For an unreadable release try a trusted device with
+- **Expired or inaccessible versions.** Reopen an expired preview. For an unreadable release try a linked machine with
   the necessary key. Kiln cannot restore deleted hosted content or decrypt a release without its key. Never send a
   support operator the JSON export, your key, or a private path.
 

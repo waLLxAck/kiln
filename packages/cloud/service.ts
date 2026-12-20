@@ -44,13 +44,15 @@ import type { RequestDevice } from './requests';
 
 import { resolveCloudConfig, type CloudConfig, type CloudOrigins } from './origins.mjs';
 import { listenForEnrollment } from './enrollment-return';
-import { confirmAnswer, inspectAnswer } from './schemas';
+import { DEFAULT_ACCESS, joinCode, limitReport, machineAccess, newerChoice, newMachines, openLimited, OPEN, type LimitedReport, type MachineAccess, type NewMachines } from './machine-access';
+import { confirmAnswer, inspectAnswer, reportSchema } from './schemas';
 export type { CloudConfig } from './origins.mjs';
 /**
- * What the person is asked to compare. admit: a machine waiting to be trusted (its own screen shows `keyId`); admitter: the
- * machine that trusted this one; verify: a trusted machine nothing verified here leads to. `selfKeyId` is this machine's own.
+ * What the person is asked to compare, only while the account requires approval of new machines. admit: a machine waiting to join
+ * (its own screen shows `code`); admitter: a machine this one doesn't know that renewed the library key; verify: a linked
+ * machine nothing approved here leads to. `selfKeyId` is this machine's own fingerprint.
  */
-export type TrustCheck = { kind: 'admit' | 'admitter' | 'verify'; keyId: string; addedAt: number; selfKeyId: string };
+export type TrustCheck = { kind: 'admit' | 'admitter' | 'verify'; keyId: string; code: string; addedAt: number; selfKeyId: string };
 export type CloudOptions = {
   config: CloudConfig | null;
   /** `<private root>/cloud`: the vault and this device's (non-secret) Cloud settings, one pair per deployment. */
@@ -61,8 +63,14 @@ export type CloudOptions = {
   openUrl: (url: string) => Promise<void>;
   /** This machine's personal-location inventory, from the backend worker. */
   localInventory: () => Promise<unknown>;
-  /** Asks the person, in a dialog the renderer cannot answer for them, to compare fingerprints. */
+  /** Asks the person, in a dialog the renderer cannot answer for them, to compare codes. */
   confirmTrust: (check: TrustCheck) => Promise<boolean>;
+  /** Asks the person, the same way, before new machines may join without approval again. */
+  confirmOpen?: () => Promise<boolean>;
+  /** A machine joined the account by itself, for a notice. Display text from that machine: untrusted. */
+  onJoined?: (machine: { id: string; name: string }) => void;
+  /** A machine waits for approval in an account that requires it, for a notice. */
+  onWaiting?: (machine: { id: string; code: string }) => void;
   platform: string;
   appVersion: string;
   onChange?: () => void;
@@ -119,7 +127,9 @@ const nameSettings = z.object({
   /** The choice (`choiceDigest`) the shared inventory was made under: a changed choice isn't "shared" until its upload is done. */
   sharedChoice: z.string().default(''),
 });
+const unnamed = 'Unnamed machine';
 const localKey = z.string().regex(/^[a-f0-9]{64}$/);
+const deviceKey = z.string().min(1).max(64);
 const settingsSchema = nameSettings.extend({
   schemaVersion: z.literal(3),
   // Marker only. GuidedSync must supply the current selection again after every restart.
@@ -129,6 +139,15 @@ const settingsSchema = nameSettings.extend({
     // Only these scope-bound keys decide consent. The folder names above are display labels, never a fallback.
     items: z.array(localKey), excludedItems: z.array(localKey),
   }),
+  /** The account's choice about approving new machines, as this machine last saw or made it (machine-access.ts). */
+  newMachines: newMachines.default(OPEN),
+  /** What each other machine may do to this one. Absent until a build that knows it first starts with these settings. */
+  access: z.record(deviceKey, machineAccess).optional(),
+  /** Machines that joined later: ones a notice was shown for, and ones whose access the person has seen. */
+  announced: z.array(deviceKey).max(500).default([]),
+  seen: z.array(deviceKey).max(500).default([]),
+  /** Waiting machines the person chose not to approve. */
+  notApproved: z.array(deviceKey).max(500).default([]),
 });
 type Settings = z.infer<typeof settingsSchema>;
 /** Neither generation of name-only consent can establish which item used a name at the time. */
@@ -143,11 +162,12 @@ function parseSettings(value: unknown): Settings {
   const { name, sharing, inventoryGeneration } = old.data;
   const settings = defaultSettings(name);
   settings.inventoryGeneration = inventoryGeneration;
+  settings.access = undefined;
   settings.sharing = { ...settings.sharing, enabled: sharing.enabled, locations: sharing.locations, sharedAt: sharing.sharedAt };
   settings.removalPending = sharing.enabled || sharing.sharedAt !== null || (old.data.schemaVersion === 2 && old.data.removalPending);
   return settings;
 }
-const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, sharing: { enabled: false, scope: null, library: null, locations: [], skills: [], excluded: [], items: [], excludedItems: [], later: false, sharedAt: null }, removalPending: false, inventoryGeneration: 0, sharedDigest: '', sharedKeyGeneration: 0, sharedChoice: '' });
+const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, sharing: { enabled: false, scope: null, library: null, locations: [], skills: [], excluded: [], items: [], excludedItems: [], later: false, sharedAt: null }, removalPending: false, inventoryGeneration: 0, sharedDigest: '', sharedKeyGeneration: 0, sharedChoice: '', newMachines: OPEN, access: {}, announced: [], seen: [], notApproved: [] });
 const choiceDigest = (s: Settings['sharing']) => sha256Hex(canonical({ scope: s.scope, library: s.library, locations: [...s.locations].sort(), items: [...s.items].sort(), excludedItems: [...s.excludedItems].sort(), later: s.later }));
 const sameLibrary = (s: Settings['sharing'], local: LocalInventory) => s.scope === local.scope && s.library === local.library;
 const itemKey = (scope: string, item: string) => sha256Hex(`kiln-report-item/1\n${scope}\n${item}`);
@@ -311,10 +331,17 @@ export class CloudService {
   /** Signing keys the person declined to confirm in this session. */
   private declined = new Set<string>();
   private inventories = new Map<string, { generation: number; keyGeneration: number; data: string }>();
+  /** Reports sealed to some machines only, opened here. null: being opened, or it can't be. */
+  private limited = new Map<string, InventoryPayload | null>();
   private decrypted = new Map<string, unknown>();
   private decryptedVersion = -1;
   private reading = new Set<string>();
   private vouching = new Set<string>();
+  private linking = false;
+  /** The linked machines at the last fleet update. */
+  private listed = '';
+  /** Why a machine that signed in couldn't be linked, shown until it is or it is gone. */
+  private linkIssue = '';
   private local: LocalInventory | null = null;
   private localSeq = 0;
   private comparison: CloudComparison | null = null;
@@ -412,6 +439,10 @@ export class CloudService {
     this.record = loaded.record;
     // Lost or damaged settings never cost the keys: a default label, and sharing off until the person chooses again.
     this.settings = this.readSettings() ?? defaultSettings(`${({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[this.options.platform] ?? 'This'} machine`);
+    // Before per-machine access there was only this machine's Cloud sync settings, so the machines it already had keep exactly
+    // that. Lost or damaged settings start with the default instead.
+    const { access } = this.settings;
+    this.settings.access = access ?? Object.fromEntries(this.record.pins.filter(p => p.deviceId !== this.record!.deviceId).map(p => [p.deviceId, 'change' as const]));
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     this.reason = ''; this.notice = '';
     this.connect();
@@ -444,14 +475,14 @@ export class CloudService {
         return { ...base, code: e.code, ...(e.openFailed ? { link: this.enrollUrl(e.request).href } : {}), ...(error ? { error } : {}) };
       }
       case 'connecting': return { status: 'connecting', ...this.member() };
-      case 'pending': return { status: 'pending', ...this.member(), ...this.lifecycle.pendingView() };
+      case 'pending': return { status: 'pending', ...this.member(), code: joinCode(this.selfKeyId()), ...this.lifecycle.pendingView() };
       case 'confirm': return { status: 'confirm', ...this.member(), admitter: { id: this.admitter!.deviceId, keyId: fingerprintOf(this.admitter!) } };
-      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), comparison: this.compare(), ...this.lifecycle.connectedView() };
+      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), approval: this.settings!.newMachines.approval, comparison: this.compare(), ...this.lifecycle.connectedView() };
     }
   }
   /** What every state of a machine in the account shows. A session problem (`authIssue`) comes before anything else. */
   private member() {
-    const error = this.authIssue || this.error;
+    const error = this.authIssue || this.error || this.linkIssue;
     return { account: this.record!.accountHint, keyId: this.selfKeyId(), name: this.settings!.name, online: this.online && this.authenticated, sharing: this.sharing(), ...(error ? { error } : {}) };
   }
   private selfPin(): Pin { const r = this.record!; return { deviceId: r.deviceId, signingKey: r.secrets.signing.x, encryptionKey: r.secrets.encryption.x }; }
@@ -467,19 +498,22 @@ export class CloudService {
   private machines(): CloudMachine[] {
     const fleet = this.fleet, record = this.record!, now = this.now(), view = this.trustView, sharing = this.sharing();
     const self: CloudMachine = {
-      id: record.deviceId, self: true, name: this.settings!.name, platform: this.options.platform, appVersion: this.options.appVersion, status: 'trusted', keyId: this.selfKeyId(),
-      online: this.online && this.authenticated, lastSeenAt: this.online && this.authenticated ? now : null, addedAt: fleet?.devices.find(d => d.id === record.deviceId)?.createdAt ?? now, permission: 'view',
+      id: record.deviceId, self: true, name: this.settings!.name, platform: this.options.platform, appVersion: this.options.appVersion, status: 'trusted', keyId: this.selfKeyId(), code: joinCode(this.selfKeyId()),
+      online: this.online && this.authenticated, lastSeenAt: this.online && this.authenticated ? now : null, addedAt: fleet?.devices.find(d => d.id === record.deviceId)?.createdAt ?? now, access: 'change',
       sharing: sharing.status === 'shared' ? { locations: sharing.locations, reportedAt: sharing.sharedAt!, complete: this.ownExcluded().length === 0 } : null,
     };
     if (!fleet || !view) return [self];
+    const { seen, notApproved, access = {} } = this.settings!;
     const others = fleet.devices.filter(d => d.id !== record.deviceId).map((d): CloudMachine => {
       const trust = view.status.get(d.id) ?? 'unverified';
-      const status = trust === 'pending' ? 'pending' : trust === 'changed' ? 'changed' : trust === 'pinned' || trust === 'vouched' ? 'trusted' : 'unverified';
-      const profile = status === 'trusted' || status === 'unverified' ? this.profileOf(d) : null, inventory = this.inventoryOf(d.id);
+      const status = trust === 'pending' ? 'pending' : trust === 'changed' ? 'changed' : trust === 'pinned' || trust === 'vouched' || trust === 'linked' ? 'trusted' : 'unverified';
+      const profile = status === 'trusted' || status === 'unverified' ? this.profileOf(d) : null, inventory = this.inventoryOf(d.id), keyId = fingerprintOf(pinOf(d));
       return {
-        id: d.id, self: false, name: profile?.name ?? (d.status === 'pending' ? 'New machine' : 'Unnamed machine'), platform: profile?.platform ?? '', appVersion: profile?.appVersion ?? '',
-        status, keyId: fingerprintOf(pinOf(d)), online: d.lastSeenAt !== null && now - d.lastSeenAt < CLOUD_LIMITS.offlineAfterMs, lastSeenAt: d.lastSeenAt, addedAt: d.createdAt, permission: 'view',
-        sharing: d.inventory ? inventory ? { locations: inventory.locations, reportedAt: inventory.reportedAt, complete: inventory.complete } : { locations: [], reportedAt: d.inventory.completedAt, complete: false, unreadable: true } : null,
+        id: d.id, self: false, name: profile?.name ?? (d.status === 'pending' ? 'New machine' : unnamed), platform: profile?.platform ?? '', appVersion: profile?.appVersion ?? '',
+        status, keyId, code: joinCode(keyId), online: d.lastSeenAt !== null && now - d.lastSeenAt < CLOUD_LIMITS.offlineAfterMs, lastSeenAt: d.lastSeenAt, addedAt: d.createdAt, access: this.accessOf(d.id),
+        ...(status === 'pending' && notApproved.includes(d.id) ? { declined: true } : {}),
+        ...(status === 'trusted' && d.createdAt > self.addedAt && !seen.includes(d.id) && !Object.hasOwn(access, d.id) ? { isNew: true } : {}),
+        sharing: d.inventory ? inventory ? { locations: inventory.locations, reportedAt: inventory.reportedAt, complete: inventory.complete } : { locations: [], reportedAt: d.inventory.completedAt, complete: false, ...(this.hidden(d.id) ? { hidden: true } : { unreadable: true }) } : null,
       };
     });
     const order = { trusted: 0, unverified: 1, changed: 2, pending: 3 } as const;
@@ -510,7 +544,7 @@ export class CloudService {
     for (const d of this.fleet?.devices ?? []) {
       if (d.id === this.record!.deviceId || d.status !== 'trusted' || ['changed', 'removed'].includes(this.trustView?.status.get(d.id) ?? '')) continue;
       const inventory = this.inventoryOf(d.id);
-      columns.push({ id: d.id, inventory, unreadable: Boolean(d.inventory) && !inventory, stale: inventory ? this.now() - inventory.reportedAt > STALE_REPORT_MS : false });
+      columns.push({ id: d.id, inventory, unreadable: Boolean(d.inventory) && !inventory && !this.hidden(d.id), stale: inventory ? this.now() - inventory.reportedAt > STALE_REPORT_MS : false });
     }
     const comparison = compareReports(this.record!.accountId, columns, local ?? { library: null, skills: [] });
     // The comparison uses library/item IDs to distinguish collisions. The renderer needs only a stable row key.
@@ -897,8 +931,14 @@ export class CloudService {
     const founder = !me.rotationNeeded && me.keyGeneration === 0 && me.envelopes.length === 0;
     if (founder) this.establish(generation, me);
     else if (!current?.encrypt) {
-      // Trusted by a machine this one hasn't verified: the person confirms its fingerprint before this machine uses the key.
-      const candidate = admitterToConfirm(me, record.secrets.encryption.x, record, this.declined);
+      // Handed over by a machine this one doesn't know yet: the one that linked it, or one that renewed the key.
+      const candidate = admitterToConfirm(me, record.secrets.encryption.x, record, this.declined), s = this.session();
+      if (candidate && s && !this.settings!.newMachines.approval) {
+        this.pin(s, candidate); this.log('device.linked');
+        void this.openKeys(generation, me).then(() => this.afterKeys(generation, me));
+        return;
+      }
+      // This account requires approval, so the person checks that machine's fingerprint before this one uses the key.
       if (candidate) {
         this.admitter = candidate; this.stopFleet();
         if (this.phase !== 'confirm') { this.phase = 'confirm'; this.error = ''; }
@@ -912,6 +952,7 @@ export class CloudService {
     if (me.rotationNeeded) this.rotate(generation);
     this.syncSoon(0);
     this.lifecycle.keysOpened();
+    this.linkWaiting();
     this.changed();
   }
   private establish(generation: number, me: Me) { if (!this.busy.establish) this.track(this.establishKey(generation, me)); }
@@ -957,7 +998,7 @@ export class CloudService {
     this.busy.rotate = true;
     try {
       const trusted = fleet.devices.filter(d => d.status === 'trusted'), unverified = trusted.filter(d => !view.accepted.has(d.id));
-      if (unverified.length) { this.error = `${unverified.length === 1 ? 'A trusted machine' : `${unverified.length} trusted machines`} can’t be verified from here, so the library key wasn’t renewed. Verify ${unverified.length === 1 ? 'it' : 'them'} by fingerprint, or remove ${unverified.length === 1 ? 'it' : 'them'} on the account site.`; this.changed(); return; }
+      if (unverified.length) { this.error = `${unverified.length === 1 ? 'A linked machine' : `${unverified.length} linked machines`} can’t be checked from here, so the library key wasn’t renewed. Check ${unverified.length === 1 ? 'its fingerprint' : 'their fingerprints'} in Machines, or remove ${unverified.length === 1 ? 'it' : 'them'} on the account site.`; this.changed(); return; }
       const key = newLibraryKey(), keyGeneration = fleet.keyGeneration + 1, envelopes = [];
       for (const device of trusted) {
         const pin = view.accepted.get(device.id)!, context = { accountId: s.record.accountId, deviceId: pin.deviceId, encryptionKey: pin.encryptionKey, keyGeneration };
@@ -994,10 +1035,12 @@ export class CloudService {
     const fleet = this.fleet = parsed.data;
     // Rollback: a generation older than one this machine already opened.
     if (fleet.keyGeneration < record.keyGeneration) { this.error = 'Kiln Cloud offered an older library key than this machine already has, so nothing is shared until that is resolved.'; this.changed(); return; }
-    const view = this.trustView = evaluateTrust(fleet, record);
+    const view = this.trustView = evaluateTrust(fleet, record, !this.settings!.newMachines.approval);
     let dirty = false;
     for (const pin of view.newPins) if (!record.pins.some(p => samePin(p, pin))) { record.pins = [...record.pins.filter(p => p.deviceId !== pin.deviceId), pin].slice(-200); dirty = true; }
     for (const gone of view.newlyRemoved) {
+      const id = record.pins.find(p => p.signingKey === gone.signingKey)?.deviceId;
+      if (id) this.forgetMachine(id);
       record.pins = record.pins.filter(p => p.signingKey !== gone.signingKey);
       if (!record.removed.some(r => r.signingKey === gone.signingKey)) record.removed = [...record.removed, gone].slice(-200);
       dirty = true;
@@ -1007,7 +1050,7 @@ export class CloudService {
       // Keys from a device found removed may still be read, but never encrypted with again.
       if (this.me) void this.openKeys(generation, this.me).then(() => { if (generation === this.generation) this.changed(); });
     }
-    if ([...view.status.values()].includes('changed')) this.error = 'Kiln Cloud listed a machine with keys other than the ones verified here. It is not trusted; remove it on the account site if you don’t recognise it.';
+    if ([...view.status.values()].includes('changed')) this.error = 'Kiln Cloud listed a machine with keys other than the ones it had here before. It isn’t linked; remove it on the account site if you don’t recognise it.';
     else if (this.error.startsWith('Kiln Cloud listed a machine')) this.error = '';
     for (const id of [...this.inventories.keys()]) if (!fleet.devices.some(d => d.id === id && d.inventory)) this.inventories.delete(id);
     for (const device of fleet.devices) {
@@ -1016,6 +1059,9 @@ export class CloudService {
       if (device.id !== record.deviceId && device.inventory && (!held || device.inventory.generation > held.generation)) void this.readInventory(generation, device.id);
     }
     for (const pin of view.needsVouch) void this.vouch(generation, pin);
+    this.followChoice(generation);
+    this.linkWaiting();
+    this.announce();
     void this.ensureProfile();
     if (this.needsRotation()) this.rotate(generation);
     this.lifecycle.fleetChanged();
@@ -1025,7 +1071,11 @@ export class CloudService {
       settings.removalPending = true;
       try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     }
-    if ((settings.sharing.enabled && (!mine?.inventory || settings.sharedKeyGeneration !== fleet.keyGeneration)) || settings.removalPending) this.syncSoon(0);
+    // A report sealed to some machines only has to be sealed again for one that joined.
+    const listed = [...view.accepted.keys()].sort().join();
+    const reseal = listed !== this.listed && [...view.accepted.keys()].some(id => this.accessOf(id) === 'none');
+    this.listed = listed;
+    if ((settings.sharing.enabled && (reseal || !mine?.inventory || settings.sharedKeyGeneration !== fleet.keyGeneration)) || settings.removalPending) this.syncSoon(0);
     this.changed();
   }
   /** States, signed, that an accepted device is the person's, so devices admitted elsewhere can accept it too. */
@@ -1053,9 +1103,33 @@ export class CloudService {
     const p = device.profile; if (!p) return null;
     return this.decrypt(`profile:${device.id}:${p.updatedAt}:${p.keyGeneration}:${p.ciphertext.slice(-24)}`, profileSchema, p.ciphertext, p.keyGeneration, payloadAad('profile', { accountId: this.record!.accountId, deviceId: device.id, keyGeneration: p.keyGeneration }));
   }
-  private inventoryOf(deviceId: string): InventoryPayload | null {
+  /** Another machine's report as it was sent, before one for some machines only is opened. */
+  private reportOf(deviceId: string) {
     const held = this.inventories.get(deviceId); if (!held) return null;
-    return this.decrypt(`inventory:${deviceId}:${held.generation}`, inventorySchema, held.data, held.keyGeneration, payloadAad('inventory', { accountId: this.record!.accountId, deviceId, keyGeneration: held.keyGeneration, generation: held.generation }));
+    return this.decrypt(`inventory:${deviceId}:${held.generation}`, reportSchema, held.data, held.keyGeneration, payloadAad('inventory', { accountId: this.record!.accountId, deviceId, keyGeneration: held.keyGeneration, generation: held.generation }));
+  }
+  /** That machine's report is for other machines only: the person there gave this one no access. */
+  private hidden(deviceId: string) {
+    const report = this.reportOf(deviceId);
+    return report?.schemaVersion === 3 && !Object.hasOwn(report.to, this.record!.deviceId);
+  }
+  private inventoryOf(deviceId: string): InventoryPayload | null {
+    const report = this.reportOf(deviceId);
+    if (!report || report.schemaVersion === 2) return report;
+    const { generation, keyGeneration } = this.inventories.get(deviceId)!, id = `${deviceId}:${generation}`, opened = this.limited.get(id);
+    if (opened === undefined && Object.hasOwn(report.to, this.record!.deviceId)) void this.openReport(id, report, { accountId: this.record!.accountId, deviceId, keyGeneration, generation });
+    return opened ?? null;
+  }
+  private async openReport(id: string, report: LimitedReport, context: Parameters<typeof openLimited>[2]) {
+    const { deviceId, secrets } = this.record!, session = this.generation;
+    this.limited.set(id, null);
+    try {
+      const payload = inventorySchema.parse(JSON.parse(new TextDecoder().decode(await openLimited(report, { deviceId, encryption: secrets.encryption }, context))));
+      if (session !== this.generation || !this.limited.has(id)) return;
+      for (const old of this.limited.keys()) if (old !== id && old.startsWith(`${context.deviceId}:`)) this.limited.delete(old);
+      this.limited.set(id, payload);
+      this.changed();
+    } catch { this.log('inventory.unreadable', { code: 'SEALED' }); }
   }
   private async readInventory(generation: number, deviceId: string) {
     const s = this.session();
@@ -1087,10 +1161,12 @@ export class CloudService {
     if (this.busy.profile) { this.again.profile = true; return; }
     const settings = this.settings!, mine = fleet.devices.find(d => d.id === s.record.deviceId);
     const current = mine?.profile?.keyGeneration === key.generation ? this.profileOf(mine) : null;
-    if (current?.name === settings.name && current.appVersion === this.options.appVersion && current.platform === this.options.platform) return;
+    const choice = settings.newMachines;
+    if (current?.name === settings.name && current.appVersion === this.options.appVersion && current.platform === this.options.platform
+      && (choice.version ? current.newMachines?.version === choice.version && current.newMachines.approval === choice.approval : !current.newMachines)) return;
     this.busy.profile = true;
     try {
-      const profile: DeviceProfile = { schemaVersion: 1, name: settings.name, platform: this.options.platform, appVersion: this.options.appVersion };
+      const profile: DeviceProfile = { schemaVersion: 1, name: settings.name, platform: this.options.platform, appVersion: this.options.appVersion, ...(choice.version ? { newMachines: choice } : {}) };
       const ciphertext = encryptPayload(key.key, utf8(JSON.stringify(profile)), payloadAad('profile', { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation }));
       await s.transport.mutation('devices:setProfile', { ciphertext, keyGeneration: key.generation });
     } catch (error) { if (cloudErrorCode(error) !== 'CONFLICT') this.log('profile.failed', { code: cloudErrorCode(error) ?? 'NETWORK' }); }
@@ -1099,44 +1175,172 @@ export class CloudService {
       if (this.again.profile && this.alive(s)) { this.again.profile = false; void this.ensureProfile(); }
     }
   }
-  private stopFleet() { if (this.fleetStop) this.unsubscribe(this.fleetStop); this.fleetStop = null; this.fleet = null; this.trustView = null; this.inventories.clear(); this.decrypted.clear(); }
+  private stopFleet() { if (this.fleetStop) this.unsubscribe(this.fleetStop); this.fleetStop = null; this.fleet = null; this.trustView = null; this.inventories.clear(); this.decrypted.clear(); this.limited.clear(); }
 
   // -------------------------------------------------------------------------------------------------------------------------
   // Actions from the Machines view
 
-  /** Trusts a machine that waits, after the person compared its fingerprint (derived here from its keys) on both screens. */
+  /** Links a waiting machine in an account that requires approval, after the person compared its code (derived here from its keys). */
   async trust(input: { deviceId: string }) {
     this.requirePhase(['connected']);
-    const { deviceId } = z.object({ deviceId: z.string().min(1).max(64) }).parse(input);
+    const { deviceId } = z.object({ deviceId: deviceKey }).parse(input);
     const s = this.session();
     await this.keyWork;
     if (!s || !this.alive(s)) this.stale();
     const listed = this.fleet?.devices.find(d => d.id === deviceId);
-    if (!listed || listed.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to be trusted any more.');
+    if (!listed || listed.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to join any more.');
     const target = pinOf(listed), keyId = fingerprintOf(target);
     // The server's own fingerprint must agree with its keys; otherwise the account site would show a different machine.
-    if (listed.keyId !== keyId || this.trustView?.status.get(deviceId) !== 'pending') throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Nothing was trusted; remove it on the account site.');
+    if (listed.keyId !== keyId || this.trustView?.status.get(deviceId) !== 'pending') throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Nothing was linked; remove it on the account site.');
     if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key is being renewed. Try again in a moment.');
-    if (!await this.options.confirmTrust({ kind: 'admit', keyId, addedAt: listed.createdAt, selfKeyId: this.selfKeyId() })) return this.state();
+    if (!await this.options.confirmTrust({ kind: 'admit', keyId, code: joinCode(keyId), addedAt: listed.createdAt, selfKeyId: this.selfKeyId() })) return this.state();
     // While the person was looking: the session, the machine and the key must all be as they were.
-    const now = this.fleet?.devices.find(d => d.id === deviceId), key = this.encryptionKey();
-    if (!this.alive(s) || !now || now.status !== 'pending' || !samePin(pinOf(now), target)) throw new CloudError('CLOUD_STATE', 'Kiln Cloud changed while you were checking. Nothing was trusted; try again.');
-    if (!key) throw new CloudError('CLOUD_STATE', 'The library key was renewed while you were checking. Try again.');
-    const context = { accountId: s.record.accountId, deviceId: target.deviceId, encryptionKey: target.encryptionKey, keyGeneration: key.generation };
-    const envelope = await wrapLibraryKey(key.key, context);
-    const signature = signEnvelope(s.record.secrets.signing, envelope, { ...context, by: s.record.deviceId });
-    const admission = signStatement(s.record.secrets.signing, 'device.admit', { accountId: s.record.accountId, deviceId: target.deviceId, signingKey: target.signingKey, encryptionKey: target.encryptionKey, keyGeneration: key.generation, envelope: envelopeDigest(envelope), by: s.record.deviceId });
-    if (!this.alive(s)) this.stale();
-    try { await s.transport.mutation('devices:admit', { deviceId: target.deviceId, keyGeneration: key.generation, ...envelope, signature, admission }); }
-    catch (error) { throw new CloudError(cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', cloudErrorMessage(error)); }
-    if (!this.alive(s)) return this.state();
-    this.pin(s, target);
-    this.log('device.trusted');
+    const now = this.fleet?.devices.find(d => d.id === deviceId);
+    if (!this.alive(s) || !now || now.status !== 'pending' || !samePin(pinOf(now), target)) throw new CloudError('CLOUD_STATE', 'Kiln Cloud changed while you were checking. Nothing was linked; try again.');
+    if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key was renewed while you were checking. Try again.');
+    try { await this.admit(s, target); }
+    catch (error) { throw error instanceof CloudError ? error : new CloudError(cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', cloudErrorMessage(error)); }
+    if (this.alive(s) && this.settings!.notApproved.includes(deviceId)) { this.settings!.notApproved = this.settings!.notApproved.filter(id => id !== deviceId); this.writeSettings(); }
     return this.state();
   }
+  /** Hands the library key to exactly this device and signs for it, so the rest of the account accepts it too. */
+  private async admit(s: Session, target: Pin) {
+    const key = this.encryptionKey();
+    if (!key) this.stale();
+    const { accountId, deviceId: by, secrets } = s.record;
+    const context = { accountId, deviceId: target.deviceId, encryptionKey: target.encryptionKey, keyGeneration: key!.generation };
+    const envelope = await wrapLibraryKey(key!.key, context);
+    const signature = signEnvelope(secrets.signing, envelope, { ...context, by });
+    const admission = signStatement(secrets.signing, 'device.admit', { ...context, signingKey: target.signingKey, envelope: envelopeDigest(envelope), by });
+    if (!this.alive(s)) this.stale();
+    await s.transport.mutation('devices:admit', { deviceId: target.deviceId, keyGeneration: key!.generation, ...envelope, signature, admission });
+    if (!this.alive(s)) return;
+    this.pin(s, target);
+    this.log('device.linked');
+  }
   /**
-   * Confirms a machine by fingerprint: the one that trusted this machine (state `confirm`), or a trusted machine nothing verified
-   * here leads to (`unverified`). Only then does this machine use a key from it, or include it when renewing the key.
+   * Signing in is enough to join, unless the person wants to approve new machines: hands every waiting machine the library key.
+   * Any linked machine that is running does this, so losing to another one (CONFLICT) is fine.
+   */
+  private linkWaiting() {
+    const s = this.session();
+    if (this.linking || !s || this.phase !== 'connected' || this.settings!.newMachines.approval || !this.encryptionKey()) return;
+    const waiting = () => (this.fleet?.devices ?? []).filter(d => d.status === 'pending' && this.trustView?.status.get(d.id) === 'pending' && d.keyId === fingerprintOf(pinOf(d)));
+    if (!waiting().length) { if (this.linkIssue) { this.linkIssue = ''; this.changed(); } return; }
+    this.linking = true;
+    void (async () => {
+      const tried = new Set<string>();
+      let again = false;
+      for (let next; (next = waiting().find(d => !tried.has(d.id)));) {
+        tried.add(next.id);
+        try { await this.admit(s, pinOf(next)); if (this.alive(s)) this.linkIssue = ''; }
+        catch (error) {
+          if (!this.alive(s)) return;
+          const code = error instanceof CloudError ? error.code : cloudErrorCode(error);
+          this.log('link.failed', { code: code ?? 'NETWORK' });
+          if (code === 'CONFLICT') continue;
+          if (code && code !== 'CLOUD_STATE') this.linkIssue = `Another machine signed in, but it couldn’t be linked: ${cloudErrorMessage(error)}`;
+          again ||= !waitsForAccess(error);
+        }
+        if (!this.alive(s) || this.settings!.newMachines.approval || !this.encryptionKey()) break;
+      }
+      if (!this.alive(s)) return;
+      if (again) this.later(this.timing.syncRetryMs, () => { if (this.alive(s)) this.linkWaiting(); });
+      this.changed();
+    })().finally(() => { if (this.alive(s)) this.linking = false; });
+  }
+  /** Takes over the newest choice about new machines that any linked machine carries, and passes it on in this one's profile. */
+  private followChoice(generation: number) {
+    const settings = this.settings!, view = this.trustView;
+    if (generation !== this.generation || !view) return;
+    let choice = settings.newMachines;
+    for (const device of this.fleet!.devices) if (view.accepted.has(device.id)) {
+      const theirs = this.profileOf(device)?.newMachines;
+      if (theirs) choice = newerChoice(choice, theirs);
+    }
+    if (choice.version === settings.newMachines.version && choice.approval === settings.newMachines.approval) return;
+    settings.newMachines = { ...choice };
+    try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+    void this.ensureProfile();
+  }
+  /** Whether the account's new machines need approval. Every linked machine follows the newest choice. */
+  async setApproval(input: { required: boolean }) {
+    const { required } = z.object({ required: z.boolean() }).parse(input);
+    this.requirePhase(['connected']);
+    const s = this.session(), settings = this.settings!;
+    if (!s || !this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'This machine isn’t ready yet. Try again in a moment.');
+    if (settings.newMachines.approval === required) return this.state();
+    if (!required && !await (this.options.confirmOpen?.() ?? true)) return this.state();
+    if (!this.alive(s)) this.stale();
+    this.followChoice(s.generation);
+    settings.newMachines = { approval: required, version: settings.newMachines.version + 1 };
+    this.writeSettings();
+    this.log('approval.changed', { required });
+    this.changed();
+    await this.ensureProfile();
+    if (this.alive(s) && this.fleet) this.onFleet(s.generation, this.fleet);
+    return this.state();
+  }
+  /** Leaves a waiting machine out. It keeps waiting, and can't read anything, until it is approved or removed from the account. */
+  dontApprove(input: { deviceId: string }) {
+    const { deviceId } = z.object({ deviceId: deviceKey }).parse(input);
+    this.requirePhase(['connected']);
+    if (this.fleet?.devices.find(d => d.id === deviceId)?.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to join any more.');
+    const settings = this.settings!;
+    settings.notApproved = [...settings.notApproved.filter(id => id !== deviceId), deviceId].slice(-500);
+    this.writeSettings(); this.changed();
+    return this.state();
+  }
+  /** What another machine may do to this one. Kept here and applied here; Kiln Cloud never learns it. */
+  accessOf(deviceId: string): MachineAccess {
+    if (!this.record || !this.settings || deviceId === this.record.deviceId) return 'change';
+    const chosen = this.settings.access ?? {};
+    if (Object.hasOwn(chosen, deviceId)) return chosen[deviceId];
+    // A machine that has left the account has no setting any more. What it published before is still the person's: ask.
+    return this.fleet && !this.fleet.devices.some(d => d.id === deviceId) ? 'ask' : DEFAULT_ACCESS;
+  }
+  setAccess(input: { deviceId: string; access: MachineAccess }) {
+    const { deviceId, access } = z.object({ deviceId: deviceKey, access: machineAccess }).parse(input);
+    this.requirePhase(['connected']);
+    if (deviceId === this.record!.deviceId || this.trustView?.accepted.has(deviceId) !== true) throw new CloudError('CLOUD_STATE', 'That machine isn’t linked any more.');
+    const settings = this.settings!;
+    settings.access = { ...settings.access, [deviceId]: access };
+    this.writeSettings();
+    this.log('access.changed', { access });
+    this.changed();
+    // Who can open this machine's report may have changed.
+    this.syncSoon(0);
+    return this.state();
+  }
+  /** One notice per machine that joined, once it has told its name. A machine nobody expected should not go unnoticed. */
+  private announce() {
+    const settings = this.settings!;
+    const fresh = this.machines().filter(m => !settings.announced.includes(m.id) &&
+      (m.status === 'pending' ? settings.newMachines.approval && !m.declined : m.isNew && m.name !== unnamed));
+    if (!fresh.length) return;
+    settings.announced = [...settings.announced, ...fresh.map(m => m.id)].slice(-500);
+    try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+    for (const { id, name, code, status } of fresh) if (status === 'pending') this.options.onWaiting?.({ id, code }); else this.options.onJoined?.({ id, name });
+  }
+  /** The person has seen that these machines joined. They keep the default access until something else is chosen. */
+  machinesSeen() {
+    this.requirePhase(['connected']);
+    const settings = this.settings!, ids = this.machines().filter(m => m.isNew).map(m => m.id);
+    if (!ids.length) return this.state();
+    settings.seen = [...settings.seen, ...ids].slice(-500);
+    this.writeSettings(); this.changed();
+    return this.state();
+  }
+  private forgetMachine(id: string) {
+    const settings = this.settings!;
+    if (settings.access) { const { [id]: _, ...rest } = settings.access; settings.access = rest; }
+    settings.seen = settings.seen.filter(x => x !== id);
+    try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+  }
+  /**
+   * Only in an account that requires approval: confirms by fingerprint a machine this one doesn't know that renewed the library
+   * key (state `confirm`), or a linked machine nothing approved here leads to (`unverified`). Only then does this machine use a
+   * key from it, or include it when renewing the key.
    */
   async verify(input: { deviceId: string }) {
     this.requirePhase(['confirm', 'connected']);
@@ -1148,11 +1352,11 @@ export class CloudService {
       candidate = this.admitter; kind = 'admitter';
     } else {
       const listed = this.fleet?.devices.find(d => d.id === deviceId);
-      if (!listed || listed.status !== 'trusted' || this.trustView?.status.get(deviceId) !== 'unverified') throw new CloudError('CLOUD_STATE', 'That machine doesn’t need verifying.');
+      if (!listed || listed.status !== 'trusted' || this.trustView?.status.get(deviceId) !== 'unverified') throw new CloudError('CLOUD_STATE', 'That machine doesn’t need checking.');
       if (listed.keyId !== fingerprintOf(pinOf(listed))) throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Remove it on the account site.');
       candidate = pinOf(listed); kind = 'verify'; addedAt = listed.createdAt;
     }
-    const confirmed = await this.options.confirmTrust({ kind, keyId: fingerprintOf(candidate), addedAt, selfKeyId: this.selfKeyId() });
+    const confirmed = await this.options.confirmTrust({ kind, keyId: fingerprintOf(candidate), code: joinCode(fingerprintOf(candidate)), addedAt, selfKeyId: this.selfKeyId() });
     if (!this.alive(s!)) this.stale();
     if (!confirmed) {
       if (kind === 'admitter') { this.declined.add(candidate.signingKey); this.error = 'Not confirmed, so this machine doesn’t use the library key from it. If you don’t recognise that machine, remove it on the account site.'; this.changed(); }
@@ -1537,7 +1741,10 @@ export class CloudService {
         const requests = requestFacts(payload, { skills }, { locations: scope.locations, skills: skills.map(s => s.name), excluded: [], later: false }, facts);
         if (requests) payload.requests = requests;
       }
-      const digest = sha256Hex(canonical({ ...payload, reportedAt: 0 } as unknown as CanonicalValue)), choice = choiceDigest(settings.sharing);
+      // Every linked machine holds the library key, so leaving one out takes a key of the report's own, sealed to the others.
+      const accepted = [...(this.trustView?.accepted.values() ?? [])].filter(p => p.deviceId !== s.record.deviceId);
+      const readers = accepted.filter(p => this.accessOf(p.deviceId) !== 'none'), limited = readers.length < accepted.length;
+      const digest = sha256Hex(canonical({ ...payload, reportedAt: 0, ...(limited ? { readers: readers.map(p => p.deviceId + p.encryptionKey).sort() } : {}) } as unknown as CanonicalValue)), choice = choiceDigest(settings.sharing);
       const mine = fleet.devices.find(d => d.id === s.record.deviceId);
       if (!force && digest === settings.sharedDigest && settings.sharedKeyGeneration === key.generation && mine?.inventory) {
         // What Kiln Cloud has is exactly what this choice shares, so it counts as shared under it.
@@ -1548,7 +1755,10 @@ export class CloudService {
       if (!live()) return 'stopped';
       const inventoryGeneration = Math.max(this.now(), settings.inventoryGeneration + 1, (mine?.inventory?.generation ?? 0) + 1);
       settings.inventoryGeneration = inventoryGeneration; this.writeSettings();
-      const data = encryptPayload(key.key, utf8(JSON.stringify(payload)), payloadAad('inventory', { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation, generation: inventoryGeneration }));
+      const context = { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation, generation: inventoryGeneration }, plain = utf8(JSON.stringify(payload));
+      const body = limited ? utf8(JSON.stringify(await limitReport(plain, readers, context))) : plain;
+      if (!live()) return 'stopped';
+      const data = encryptPayload(key.key, body, payloadAad('inventory', context));
       if (data.length > CLOUD_LIMITS.inventoryChars) throw new CloudError('INVENTORY_TOO_LARGE', 'There are too many skills in these locations to share. Leave some out.');
       const chunks: string[] = [];
       for (let i = 0; i < data.length; i += CLOUD_LIMITS.chunkChars) chunks.push(data.slice(i, i + CLOUD_LIMITS.chunkChars));
@@ -1649,7 +1859,7 @@ export class CloudService {
     this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
     this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
     this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };
-    this.keyWork = null; this.reading.clear(); this.vouching.clear();
+    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkIssue = ''; this.listed = '';
     this.chain = Promise.resolve(); this.queued = null; this.queuedForce = false;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear(); this.syncTimer = null;

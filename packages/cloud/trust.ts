@@ -1,14 +1,18 @@
 /**
- * Which devices this device believes are really the person's, without taking the server's word for anything.
+ * Which devices this device treats as the person's.
  *
- * Trust starts from pins (packages/cloud/vault.ts): exact identities (device ID, signing key and encryption key) the person
- * verified by comparing fingerprints on both screens. A device pins itself; the device that trusts a new one pins it; and the new
- * one pins the device that trusted it, after the person compared that device's fingerprint too ("mutual admission"). Nothing is
- * pinned on the server's say-so: fingerprints are always derived here from the keys themselves.
+ * Signing in is what links machines: unless the account asks for approval (packages/cloud/machine-access.ts `NewMachines`), a device the
+ * account lists is accepted the first time it is seen and pinned: its exact ID, signing key and encryption key. That first
+ * listing is the server's word, so whoever controls the account's sign-in or the server can add a machine that reads the
+ * account library. What a listed machine may change on this one is a separate, local choice (machine-access.ts `MachineAccess`).
  *
- * From the pins, a trusted device in the fleet is accepted when
+ * With approval on, nothing is pinned on the server's say-so: the person approves a new machine on one they already use, after
+ * comparing the code derived here from the new machine's keys, and devices accept each other only through signed statements.
+ *
+ * Either way, from the pins a trusted device in the fleet is accepted when
  * - it matches a pin exactly (ID and both keys); or
- * - an accepted device signed for exactly its identity: its admission (`device.admit`) or a later statement (`device.vouch`).
+ * - an accepted device signed for exactly its identity: its admission (`device.admit`) or a later statement (`device.vouch`); or
+ * - approval is off and its listed fingerprint belongs to its listed keys (`linked`).
  *   Every device vouches for the devices it accepts, so a device admitted by one machine accepts the founder and the rest of
  *   the fleet through the machine that admitted it. Accepted devices are pinned in turn, so they stay accepted after the device
  *   that vouched for them is removed.
@@ -19,7 +23,7 @@
  * never accepted again, and the library key it may know is never used to encrypt anything again.
  *
  * Only accepted devices may hand this device a library key it encrypts with, and only accepted devices get a new key when this
- * device renews it. A server that adds a device of its own to the fleet therefore gets nothing.
+ * device renews it. With approval on, a server that adds a device of its own to the fleet therefore gets nothing.
  */
 import { envelopeDigest, keyFingerprint, verifyStatement } from '../protocol/cloud';
 import type { Fleet, FleetDevice, Me } from './schemas';
@@ -28,7 +32,7 @@ export type Pin = { deviceId: string; signingKey: string; encryptionKey: string 
 /** A removed device: its signing key, and the newest library key generation it may have held (0 if it never held one). */
 export type Removed = { signingKey: string; keyGeneration: number };
 export type TrustRecord = { accountId: string; deviceId: string; pins: Pin[]; removed: Removed[] };
-export type DeviceTrust = 'self' | 'pinned' | 'vouched' | 'pending' | 'unverified' | 'changed' | 'removed';
+export type DeviceTrust = 'self' | 'pinned' | 'vouched' | 'linked' | 'pending' | 'unverified' | 'changed' | 'removed';
 
 export const samePin = (a: Pin, b: Pin) => a.deviceId === b.deviceId && a.signingKey === b.signingKey && a.encryptionKey === b.encryptionKey;
 export const pinOf = (device: Pick<FleetDevice, 'id' | 'signingKey' | 'encryptionKey'>): Pin => ({ deviceId: device.id, signingKey: device.signingKey, encryptionKey: device.encryptionKey });
@@ -40,7 +44,7 @@ export type TrustView = {
   status: Map<string, DeviceTrust>;
   /** Accepted devices (self included) with the identity they were accepted for. */
   accepted: Map<string, Pin>;
-  /** Devices accepted through a signature that are not pinned yet: remember them. */
+  /** Devices accepted through a signature, or because the account lists them, that are not pinned yet: remember them. */
   newPins: Pin[];
   /** Pinned devices that left the fleet: forget the pin, remember the key as removed. */
   newlyRemoved: Removed[];
@@ -50,9 +54,9 @@ export type TrustView = {
 
 /**
  * Evaluates a fleet against this device's pins. `keyGeneration` is the account's current generation, recorded for devices found
- * removed now (a trusted device may have held it).
+ * removed now (a trusted device may have held it). `automatic`: the account doesn't ask for approval of new machines.
  */
-export function evaluateTrust(fleet: Fleet, trust: TrustRecord): TrustView {
+export function evaluateTrust(fleet: Fleet, trust: TrustRecord, automatic = false): TrustView {
   const pins = new Map(trust.pins.map(p => [p.deviceId, p]));
   const pinnedKeys = new Map(trust.pins.map(p => [p.signingKey, p.deviceId]));
   const removed = new Set(trust.removed.map(r => r.signingKey));
@@ -88,7 +92,12 @@ export function evaluateTrust(fleet: Fleet, trust: TrustRecord): TrustView {
       }
     }
   }
-  for (const device of fleet.devices) if (!status.has(device.id)) status.set(device.id, 'unverified');
+  for (const device of fleet.devices) {
+    if (status.has(device.id)) continue;
+    const linked = automatic && device.keyId === fingerprintOf(pinOf(device));
+    status.set(device.id, linked ? 'linked' : 'unverified');
+    if (linked) { accepted.set(device.id, pinOf(device)); newPins.push(pinOf(device)); }
+  }
 
   const newlyRemoved = trust.pins.filter(p => p.deviceId !== trust.deviceId && !listed.has(p.deviceId)).map(p => ({ signingKey: p.signingKey, keyGeneration: fleet.keyGeneration }));
   const needsVouch = [...accepted.values()].filter(pin => {
@@ -139,9 +148,10 @@ export function verifyEnvelope(me: Pick<Me, 'accountId' | 'deviceId'>, encryptio
 }
 
 /**
- * When this device holds no usable key for the current generation: the device that wrapped it for this one, for the person to
- * confirm by fingerprint (a member's admitter, or a device that renewed the key). Its envelope must verify under the keys it
- * claims, so a confirmed fingerprint covers exactly the key that signed. Null when there is nothing to confirm.
+ * When this device holds no usable key for the current generation: the device that wrapped it for this one (a member's admitter,
+ * or a device that renewed the key). Accepted as it is while the account doesn't ask for approval, otherwise for the person to
+ * confirm by fingerprint. Its envelope must verify under the keys it claims, so that covers exactly the key that signed. Null
+ * when there is nothing to accept.
  */
 export function admitterToConfirm(me: Me, encryptionKey: string, trust: TrustRecord, declined: Set<string>) {
   const pinned = new Set(trust.pins.map(p => p.deviceId)), removed = new Set(trust.removed.map(r => r.signingKey));

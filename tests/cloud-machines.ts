@@ -37,8 +37,8 @@ export function testBox(key = randomBytes(32)): TestBox {
 
 export type Machine = {
   service: CloudService; folder: string; box: TestBox; urls: string[]; local: LocalInventory; transport: () => TestTransport | undefined;
-  /** Every fingerprint dialog shown, and how the next ones are answered (a function may wait). */
-  checks: TrustCheck[]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
+  /** Every approval dialog shown, and how the next ones are answered (a function may wait). `joined`: names from join notices. */
+  joined: string[]; checks: TrustCheck[]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
   /** While set, reads of the local inventory wait for it, then answer with `local` as it is then. `reading`: reads waiting. */
   hold: Promise<void> | null; reading: number;
   /** Added to the real time for this machine's clock. */
@@ -54,7 +54,7 @@ export function machine(cloud: TestCloud | null, local: LocalInventory, options:
   const made: TestTransport[] = [];
   const config = options.config === undefined ? CONFIG : options.config;
   const self: Machine = {
-    folder, box: options.box ?? testBox(), urls: [], local, checks: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
+    folder, box: options.box ?? testBox(), urls: [], local, joined: [], checks: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
     transport: () => made.at(-1),
     service: undefined as never,
     restart() { void self.service.close(); return machine(cloud, self.local, { config, box: self.box, folder, io: self.io, onChange: options.onChange, requestFacts: options.requestFacts }); },
@@ -68,6 +68,7 @@ export function machine(cloud: TestCloud | null, local: LocalInventory, options:
       try { while (self.hold) await self.hold; } finally { self.reading--; }
       return self.local;
     },
+    onJoined: ({ name }) => { self.joined.push(name); },
     confirmTrust: async check => { self.checks.push(check); return typeof self.answer === 'function' ? self.answer(check) : self.answer; },
     saveRecoveryFile: file => self.io.saveRecoveryFile ? self.io.saveRecoveryFile(file) : Promise.reject(new Error('no save dialog in this test')),
     chooseRecoveryFile: () => self.io.chooseRecoveryFile ? self.io.chooseRecoveryFile() : Promise.reject(new Error('no open dialog in this test')),
@@ -112,21 +113,23 @@ export async function add(cloud: TestCloud, t: Backend, m: Machine, name: string
   assert.equal(approval.ok, true);
   await until(cloud, () => ['connected', 'pending'].includes(status(m)), `${name} to finish enrolling`);
 }
-/**
- * Mutual admission: `admitter` trusts `newcomer` after comparing its fingerprint, then `newcomer` confirms the admitter's
- * fingerprint. Both dialogs must show what the other machine shows on its own screen.
- */
-export async function admit(cloud: TestCloud, admitter: Machine, newcomer: Machine) {
-  const newcomerKey = keyIdOf(newcomer);
-  await until(cloud, () => status(admitter) === 'connected' && connected(admitter).ready && connected(admitter).machines.some(m => m.status === 'pending' && m.keyId === newcomerKey), 'the waiting machine to show up');
-  const waiting = connected(admitter).machines.find(m => m.status === 'pending' && m.keyId === newcomerKey)!;
-  await admitter.service.trust({ deviceId: waiting.id });
-  assert.deepEqual(admitter.checks.at(-1), { kind: 'admit', keyId: newcomerKey, addedAt: waiting.addedAt, selfKeyId: keyIdOf(admitter) });
-  await until(cloud, () => status(newcomer) === 'confirm', 'the new machine to ask for the admitter’s fingerprint', 4000, () => JSON.stringify(newcomer.service.state()).slice(0, 300));
-  const asked = newcomer.service.state() as Extract<CloudState, { status: 'confirm' }>;
-  assert.equal(asked.admitter.keyId, keyIdOf(admitter), 'the new machine shows the admitter’s fingerprint as the admitter shows it');
-  await newcomer.service.verify({ deviceId: asked.admitter.id });
+/** `newcomer` signed in to the same account: `host` (any linked machine that is running) links it without anybody confirming. */
+export async function admit(cloud: TestCloud, host: Machine, newcomer: Machine) {
+  const key = keyIdOf(newcomer), asked = [host, newcomer].map(m => m.checks.length);
+  await until(cloud, () => status(newcomer) === 'connected' && connected(newcomer).ready, 'the new machine to be linked', 4000, () => JSON.stringify([host, newcomer].map(m => m.service.state())).slice(0, 600));
+  await until(cloud, () => status(host) === 'connected' && connected(host).machines.some(m => m.status === 'trusted' && m.keyId === key), 'the other machine to list it');
+  assert.deepEqual([host, newcomer].map(m => m.checks.length), asked, 'nobody was asked to compare anything');
+}
+/** In an account that requires approval: `host` approves `newcomer` after comparing its code, and the newcomer needs no step. */
+export async function approveJoin(cloud: TestCloud, host: Machine, newcomer: Machine) {
+  const key = keyIdOf(newcomer), asked = newcomer.checks.length;
+  await until(cloud, () => status(host) === 'connected' && connected(host).ready && connected(host).machines.some(m => m.status === 'pending' && m.keyId === key), 'the waiting machine to show up');
+  const waiting = connected(host).machines.find(m => m.status === 'pending' && m.keyId === key)!;
+  assert.equal(waiting.code, (newcomer.service.state() as Extract<CloudState, { status: 'pending' }>).code, 'both screens show the same code');
+  await host.service.trust({ deviceId: waiting.id });
+  assert.deepEqual(host.checks.at(-1), { kind: 'admit', keyId: key, code: waiting.code, addedAt: waiting.addedAt, selfKeyId: keyIdOf(host) });
   await until(cloud, () => status(newcomer) === 'connected' && connected(newcomer).ready, 'the new machine to use the library key', 4000, () => JSON.stringify(newcomer.service.state()).slice(0, 400));
+  assert.equal(newcomer.checks.length, asked, 'the new machine confirms nothing');
 }
 
 const item = { review: uuid(1), deploy: uuid(2), notes: uuid(3), translate: uuid(4), extra: uuid(5) };

@@ -92,7 +92,7 @@ test('Kiln refuses to add a machine without protected storage, before any networ
   assert.equal(electronSecretBox({ isEncryptionAvailable: () => true, encryptString: s => Buffer.from(s), decryptString: b => b.toString() }, 'win32').unavailable(), null);
 });
 
-test('two machines enroll without GitHub, trust each other by fingerprint both ways and compare what they share, while the server sees no names', async () => {
+test('two machines sign in without GitHub, link by themselves and compare what they share, while the server sees no names', async () => {
   const t = backend(), cloud = new TestCloud(t);
   const desk = machine(cloud, deskLocal()), laptop = machine(cloud, laptopLocal());
   desk.service.start(); laptop.service.start();
@@ -109,40 +109,13 @@ test('two machines enroll without GitHub, trust each other by fingerprint both w
   }
 
   await add(cloud, t, laptop, 'Laptop', 'ada');
-  assert.equal(status(laptop), 'pending', 'a second machine waits for trust');
-  const laptopKey = keyIdOf(laptop);
-  await until(cloud, () => connected(desk).ready && connected(desk).machines.some(m => m.status === 'pending'), 'the desk to see the waiting laptop');
-  const waiting = connected(desk).machines.find(m => m.status === 'pending')!;
-  assert.equal(waiting.keyId, laptopKey, 'both screens show the same fingerprint, derived from the keys');
-
-  // Declining the fingerprint check sends nothing.
-  desk.answer = false;
-  await desk.service.trust({ deviceId: waiting.id });
-  assert.equal(desk.transport()!.calls.filter(c => c.name === 'devices:admit').length, 0);
-  desk.answer = true;
-  // The laptop doesn't use a key from the desk until the person also confirms the desk's fingerprint on the laptop.
-  laptop.answer = false;
-  await desk.service.trust({ deviceId: waiting.id });
-  await until(cloud, () => status(laptop) === 'confirm', 'the laptop to ask about the desk');
-  const asked = laptop.service.state() as { admitter: { id: string; keyId: string } };
-  assert.equal(asked.admitter.keyId, keyIdOf(desk));
-  await laptop.service.verify({ deviceId: asked.admitter.id });
-  assert.equal(laptop.checks.at(-1)!.kind, 'admitter');
-  assert.notEqual(status(laptop) === 'connected' && connected(laptop).ready, true, 'declined: the laptop doesn’t use the key');
-  assert.equal(laptop.transport()!.calls.some(c => c.name === 'devices:setProfile' || c.name.startsWith('inventories:')), false, 'and nothing encrypted was sent');
-  // After a restart it asks again, and this time the person confirms.
-  const restarted = laptop.restart(); restarted.service.start();
-  await until(cloud, () => status(restarted) === 'confirm', 'the restarted laptop to ask again');
-  await restarted.service.verify({ deviceId: (restarted.service.state() as { admitter: { id: string } }).admitter.id });
-  await until(cloud, () => status(restarted) === 'connected' && connected(restarted).ready, 'the laptop to be trusted');
-  assert.deepEqual(desk.checks.map(x => [x.kind, x.keyId]), [['admit', laptopKey], ['admit', laptopKey]]);
-  assert.equal(restarted.checks.at(-1)!.kind, 'admitter');
-  assert.equal(restarted.checks.at(-1)!.selfKeyId, laptopKey);
-  const laptopM = restarted;
+  // Signing in was all it took: the desk is running, so it hands the laptop the library key.
+  const laptopKey = keyIdOf(laptop), laptopM = laptop;
+  await admit(cloud, desk, laptop);
   await until(cloud, () => connected(desk).machines.find(m => !m.self)?.name === 'Laptop' && connected(laptopM).machines.find(m => !m.self)?.name === 'Desk', 'each to read the other’s encrypted name');
   const seenFromLaptop = connected(laptopM).machines.find(m => !m.self)!;
   assert.equal(seenFromLaptop.platform, 'linux');
-  assert.equal(seenFromLaptop.permission, 'view');
+  assert.equal(seenFromLaptop.access, 'view', 'linked, but it can’t change the laptop');
   assert.equal(seenFromLaptop.status, 'trusted');
   assert.equal(seenFromLaptop.keyId, keyIdOf(desk), 'every machine shows each fingerprint the same way');
   assert.equal(connected(desk).machines.find(m => !m.self)!.keyId, laptopKey);
@@ -252,8 +225,10 @@ test('another account sees nothing of this one, and signing out then in again sw
   assert.equal((await everything(t)).inventories.length, 0, 'what it shared is deleted');
   // Then in again with the other person's account: a new device in that account, nothing carried over.
   await add(cloud, t, desk, 'Desk', 'grace');
-  assert.equal(status(desk), 'pending', 'grace already has a trusted machine, so this one waits');
-  assert.equal((desk.service.state() as { account: string }).account, theirs.account);
+  await admit(cloud, stranger, desk);
+  const now = connected(desk);
+  assert.equal(now.account, theirs.account);
+  assert.deepEqual([now.machines.length, now.sharing.enabled, now.machines.find(m => !m.self)!.access], [2, false, 'view']);
   await desk.service.close(); await stranger.service.close();
 });
 

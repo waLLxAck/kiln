@@ -10,14 +10,15 @@ import { LockedLibrary, RecoveryKeyDialog, RecoveryNote, recoveryHint, recoveryN
 import { RemoteSettings } from './Remote';
 import { CloudAccessNotice } from './CloudAccess';
 import { ServerAddresses, ServerDialog, ServerSetup, type DesktopCloudState } from './CloudServer';
+import { accessText, isLinking, JoinedNote, LinkingDialog, LinkingHelp, openMachineAccess } from './MachineAccess';
 
 /**
- * Kiln Cloud in the Machines view (packages/cloud): add this machine, trust the person's other machines, and compare what each
- * shares, read-only. Everything here is display data from the main process (`cloud.*`); keys and network stay there. A build
+ * Kiln Cloud in the Machines view (packages/cloud): add this machine, which links to the person's other machines by itself, and
+ * compare what each shares, read-only. What each machine may do to this one is chosen in MachineAccess.tsx. Everything here is display data from the main process (`cloud.*`); keys and network stay there. A build
  * without a Cloud deployment answers `unconfigured`, and Machines stays this machine alone.
  *
- * Fingerprints shown here are derived by the main process from each machine's keys; the person compares them with the other
- * machine's screen and the account site. Trusting or confirming always ends in a native dialog the renderer can't answer.
+ * Codes and fingerprints shown here are derived by the main process from each machine's keys. They only matter while the account
+ * requires approval for new machines; approving always ends in a native dialog the renderer can't answer.
  */
 export type Connected = Extract<CloudState, { status: 'connected' }>;
 const canSignIn = (state: DesktopCloudState) => !state.server?.restart && (
@@ -27,21 +28,34 @@ const canAdd = (state: DesktopCloudState) => canSignIn(state) || state.status ==
 type EnrollmentAction = 'enroll' | 'useCode' | 'cancel' | 'reopen';
 export type CloudConnect = { hosted: boolean; open: () => void };
 
-export function useCloud(library?: string) {
+export function useCloud(library?: string, onMessage?: (message: string) => void) {
   const [state, setState] = useState<DesktopCloudState | null>(null);
   const [guide, setGuide] = useState<GuideState | null>(null);
   const [guideLibrary, setGuideLibrary] = useState(library);
   const [guideError, setGuideError] = useState('');
-  const [mode, setMode] = useState<'review' | 'direct' | null>(null);
+  const [mode, setMode] = useState<'review' | 'direct' | 'linking' | null>(null);
   const [busy, setBusy] = useState<EnrollmentAction | null>(null), [error, setError] = useState('');
   const active = useRef<{ action: EnrollmentAction } | null>(null), reading = useRef(0);
+  // What the previous reply said, to notice this machine joining. `linking`: it joined in this window and isn't linked yet.
+  const before = useRef<CloudState['status']>(undefined), linking = useRef(false), tell = useRef(onMessage);
+  tell.current = onMessage;
   // Only the newest reply can change the dialog, including after cancellation.
   const load = useCallback(async () => {
     const id = ++reading.current;
     const next = await api<DesktopCloudState>('cloud.state').catch(() => ({ status: 'unconfigured' } as const));
     if (id !== reading.current) return;
     setState(next);
-    if (!canSignIn(next)) setMode(null);
+    if (!canSignIn(next)) {
+      const joined = before.current === 'enrolling' && isMember(next);
+      if (joined) linking.current = true;
+      if (isLinking(next)) setMode(mode => joined || mode === 'linking' ? 'linking' : null);
+      else {
+        setMode(null);
+        if (linking.current && next.status === 'connected') tell.current?.(`Connected to Kiln Cloud as ${next.account}`);
+        linking.current = false;
+      }
+    }
+    before.current = next.status;
     if (next.status !== 'connected' || !next.ready) { setGuide(null); setGuideError(''); return; }
     const deviceId = next.machines.find(machine => machine.self)?.id;
     setGuide(previous => previous?.thisDeviceId === deviceId ? previous : null);
@@ -88,13 +102,14 @@ export function useCloud(library?: string) {
     if (active.current || state?.status === 'enrolling') void run('cancel');
     else setMode(null);
   };
-  const dialog = state && canAdd(state) && (mode || state.status === 'enrolling') &&
+  const dialog = state && mode === 'linking' && isLinking(state) ? <LinkingDialog state={state} onClose={() => setMode(null)} />
+    : state && canAdd(state) && (mode || state.status === 'enrolling') &&
     <AddMachine state={state} defaultName={defaultName} direct={mode === 'direct'} busy={busy} error={error}
       onStart={name => void run('enroll', name)} onUseCode={(name, keyId) => void run('useCode', name, keyId)}
       onReopen={() => void run('reopen')} onClose={close} />;
   return { state, guide: guideLibrary === library ? guide : null, load, guideError, canSignIn: state && canSignIn(state), hosted, connect, review, dialog };
 }
-/** Machines whose inventories are compared: trusted ones (verified here or not), never ones waiting or listed with other keys. */
+/** Machines whose inventories are compared: linked ones (known here or not), never ones waiting or listed with other keys. */
 export const comparable = (m: CloudMachine) => m.status === 'trusted' || m.status === 'unverified';
 
 export const platformName = (platform: string) => ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[platform] ?? (platform || 'Unknown platform');
@@ -109,7 +124,7 @@ export function since(ms: number | null) {
   return new Date(ms).toLocaleDateString();
 }
 const places = (locations: SkillLocation[]) => locations.map(l => skillLocationLabel[l]).join(', ');
-const presence = (m: CloudMachine) => m.status === 'pending' ? 'Waiting for trust' : m.online ? 'online' : `last seen ${since(m.lastSeenAt)}`;
+const presence = (m: CloudMachine) => m.status === 'pending' ? 'Waiting to join' : m.online ? 'online' : `last seen ${since(m.lastSeenAt)}`;
 const cellLabel: Record<CloudCellState, string> = { matching: 'Matching', outdated: 'Outdated', differs: 'Different version', edited: 'Edited', missing: 'Missing', other: 'Another skill', unknown: 'Not listed', notShared: 'Not shared', unreadable: 'Can’t read', excluded: 'Left out' };
 const cellHint: Record<CloudCellState, string> = {
   matching: 'Same files as the approved revision every library agrees on (or as every other copy)',
@@ -142,7 +157,7 @@ function sharingText(sharing: CloudSharing) {
 function memberText(state: Member) {
   if (state.status === 'connecting') return state.error ? 'Not connected' : 'Connecting to Kiln Cloud…';
   if (state.status === 'connected') return sharingText(state.sharing);
-  return state.status === 'confirm' ? 'Trusted · confirm the other machine to start' : 'Connected, not trusted yet';
+  return state.status === 'confirm' ? 'Check the machine that linked this one' : state.library ? 'Signed in' : 'Linking this machine…';
 }
 type Member = Extract<CloudState, { status: 'connecting' | 'pending' | 'confirm' | 'connected' }>;
 const isMember = (state: CloudState): state is Member => ['connecting', 'pending', 'confirm', 'connected'].includes(state.status);
@@ -181,13 +196,15 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
   const others = connected?.machines.filter(m => !m.self) ?? [];
   const shown = others.filter(comparable);
   const self = connected?.machines.find(m => m.self);
-  const trust = (m: CloudMachine) => void perform(async () => { const next = await api<CloudState>('cloud.trust', { deviceId: m.id }); if (next.status === 'connected' && next.machines.some(x => x.id === m.id && x.status === 'trusted')) onMessage(`${m.name === 'New machine' ? 'That machine' : m.name} is trusted. Confirm this machine’s fingerprint on it next.`); });
-  const verify = (id: string) => void perform(async () => { const next = await api<CloudState>('cloud.verify', { deviceId: id }); if (next.status === 'connected') onMessage('Confirmed by fingerprint'); });
+  const trust = (m: CloudMachine) => void perform(async () => { const next = await api<CloudState>('cloud.trust', { deviceId: m.id }); if (next.status === 'connected' && next.machines.some(x => x.id === m.id && x.status === 'trusted')) onMessage('Approved. That machine is linked now; it can view this one, but not change it.'); });
+  const dontApprove = (m: CloudMachine) => void perform(() => api('cloud.dontApprove', { deviceId: m.id }), 'Not approved. It stays outside your library; remove it on the account site.');
+  const verify = (id: string) => void perform(async () => { const next = await api<CloudState>('cloud.verify', { deviceId: id }); if (next.status === 'connected') onMessage('Checked. The machines are linked.'); });
   // Needs no preview and works offline: Kiln Cloud deletes what was shared as soon as it can be reached.
   const stopSharing = () => void perform(async () => { const next = await api<CloudState>('cloud.share', { enabled: false, locations: [] }); onMessage(isMember(next) && next.sharing.removalPending ? 'Stopped sharing. Kiln Cloud couldn’t be reached, so what was shared is deleted as soon as it can be.' : 'Stopped sharing; what was shared is deleted from Kiln Cloud'); });
   const entries: MenuEntry[] = member ? [
     { heading: `Kiln Cloud · ${member.account}` },
     { heading: `This machine’s fingerprint · ${member.keyId}` },
+    ...(connected ? [{ label: 'Access to this machine…', icon: <ShieldCheck size={14} />, hint: 'What your other machines can see and change here', onSelect: () => openMachineAccess() }] : []),
     ...(manual && connected ? [{ label: 'Share this machine’s skills…', icon: <Share2 size={14} />, disabled: !connected.ready, onSelect: () => setDialog('share') }] : []),
     ...(manual && member.sharing.enabled ? [{ label: 'Stop sharing', icon: <CloudOff size={14} />, hint: 'Deletes what this machine shared from Kiln Cloud, now or once it can be reached', onSelect: stopSharing }] : []),
     ...(!state.server?.hostedPilot && (connected || state.status === 'connecting') ? [{ label: 'Remote requests…', icon: <ShieldCheck size={14} />, onSelect: () => setDialog('remote') }] : []),
@@ -195,7 +212,7 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
     ...(!state.server?.restart ? [{ label: 'Connect to your own server…', icon: <Cloud size={14} />, onSelect: () => setDialog('server') }] : []),
     { label: 'Rename this machine…', icon: <Pencil size={14} />, onSelect: () => setDialog('rename') },
     { label: 'Check again', icon: <RefreshCw size={14} />, onSelect: () => void perform(() => api('cloud.refresh')) },
-    { label: 'Account site', icon: <ExternalLink size={14} />, hint: 'Your machines, their fingerprints, and removing one', onSelect: () => void perform(() => api('cloud.account')) },
+    { label: 'Account site', icon: <ExternalLink size={14} />, hint: 'Your machines, and removing one', onSelect: () => void perform(() => api('cloud.account')) },
     { label: 'Account access', icon: <ExternalLink size={14} />, hint: 'Check your access and available options on the account site', onSelect: () => void perform(() => api('cloud.billing')) },
     'separator',
     { label: 'Sign out on this machine…', icon: <LogOut size={14} />, danger: true, onSelect: () => setDialog('signOut') },
@@ -218,13 +235,16 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
     </button></div>}
     {others.filter(m => !managed || m.status !== 'trusted').map(m => <div key={m.id} className={`fleet-machine ${selected === m.id ? 'active' : ''} ${m.status === 'pending' ? 'cloud-waiting' : ''} ${m.status === 'changed' ? 'cloud-changed' : ''}`}>
       <button role={managed ? undefined : 'tab'} aria-selected={managed ? undefined : selected === m.id} aria-pressed={managed ? selected === m.id : undefined} className="fleet-machine-button" onClick={() => onSelect(m.id)} disabled={!comparable(m)}
-        title={`Fingerprint ${m.keyId}${m.status === 'unverified' ? '\nTrusted on the account, but nothing verified on this machine leads to it' : m.status === 'changed' ? '\nListed with keys other than the ones verified here: not trusted' : ''}`}>
+        title={`Fingerprint ${m.keyId}${m.status === 'unverified' ? '\nLinked by a machine this one doesn’t know' : m.status === 'changed' ? '\nListed with different keys than before: not linked' : ''}`}>
         <span className="fleet-machine-icon">{m.status === 'changed' ? <ShieldAlert size={16} /> : <Laptop size={16} />}</span>
-        <span className="fleet-machine-text"><b>{m.name}{m.status === 'unverified' && <AlertTriangle size={12} className="cloud-warn" aria-label="Not verified" />}</b>
-          <small>{m.status === 'pending' ? `Fingerprint ${m.keyId}` : m.status === 'changed' ? 'Keys changed · not trusted' : <>{platformName(m.platform)} · {m.online ? <span className="fleet-live">online</span> : presence(m)}</>}</small></span>
+        <span className="fleet-machine-text"><b>{m.name}{m.status === 'unverified' && <AlertTriangle size={12} className="cloud-warn" aria-label="Not checked" />}</b>
+          <small>{m.status === 'pending' ? m.declined ? 'Not approved' : connected?.approval ? <>Wants to join · shows <code>{m.code}</code></> : 'Linking…' : m.status === 'changed' ? 'Keys changed · not linked' : <>{platformName(m.platform)} · {m.online ? <span className="fleet-live">online</span> : presence(m)}</>}</small></span>
       </button>
-      {m.status === 'pending' && <button className="button primary cloud-trust" disabled={!connected?.ready} title="Compare fingerprints first: that machine shows its own on screen" onClick={() => trust(m)}><ShieldCheck size={14} />Trust…</button>}
-      {m.status === 'unverified' && <button className="button cloud-trust" title="Compare fingerprints with that machine’s screen" onClick={() => verify(m.id)}><ShieldCheck size={14} />Verify…</button>}
+      {m.status === 'pending' && connected?.approval && <>
+        <button className={`button ${m.declined ? '' : 'primary'} cloud-trust`} disabled={!connected.ready} title="Check that the new machine shows this code" onClick={() => trust(m)}><ShieldCheck size={14} />Approve…</button>
+        {!m.declined && <button className="button cloud-trust" onClick={() => dontApprove(m)}>Don’t approve</button>}
+      </>}
+      {m.status === 'unverified' && <button className="button cloud-trust" title="Compare fingerprints with that machine’s screen" onClick={() => verify(m.id)}><ShieldCheck size={14} />Check…</button>}
     </div>)}
     {!managed && shown.length > 0 && <div className={`fleet-machine ${selected === 'all' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'all'} className="fleet-machine-button" onClick={() => onSelect('all')}><span className="fleet-machine-icon"><Layers3 size={16} /></span><span className="fleet-machine-text"><b>All machines</b><small>{shown.length + 1} machines</small></span></button></div>}
     {!managed && connected && <div className={`fleet-machine ${selected === 'library' ? 'active' : ''}`}><button role="tab" aria-selected={selected === 'library'} className="fleet-machine-button" onClick={() => onSelect('library')} title="Publish approved skills, review and install what your other machines published"><span className="fleet-machine-icon"><Cloud size={16} /></span><span className="fleet-machine-text"><b>Skills in Kiln Cloud</b><small>Your account library</small></span></button></div>}
@@ -246,11 +266,11 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
     </div>}
     {state.status === 'pending' && (state.library
       ? <LockedLibrary library={state.library} keyId={state.keyId} perform={perform} onMessage={onMessage} />
-      : <div className="fleet-machine cloud-pending" role="status"><span className="fleet-machine-icon"><ShieldCheck size={16} /></span><span className="fleet-machine-text"><b>Waiting for a trusted machine</b><small>Trust it from Machines on another computer · this machine’s fingerprint {state.keyId}</small></span></div>)}
+      : <div className="cloud-linking" role="status"><Loader2 size={16} className="spin" aria-hidden="true" /><div><LinkingHelp code={state.code} /></div></div>)}
     {state.status === 'confirm' && <div className="fleet-machine cloud-pending" role="status">
       <span className="fleet-machine-icon"><ShieldCheck size={16} /></span>
-      <span className="fleet-machine-text"><b>Confirm the machine that trusted this one</b><small>It should show {state.admitter.keyId} · this machine is {state.keyId}</small></span>
-      <button className="button primary cloud-trust" onClick={() => verify(state.admitter.id)}><ShieldCheck size={14} />Confirm…</button>
+      <span className="fleet-machine-text"><b>Check the machine that linked this one</b><small>It should show {state.admitter.keyId} · this machine is {state.keyId}</small></span>
+      <button className="button primary cloud-trust" onClick={() => verify(state.admitter.id)}><ShieldCheck size={14} />Check…</button>
     </div>}
     <span className="fleet-grow" />
     {member && <div className="fleet-share">
@@ -263,6 +283,7 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
       <button className="button" aria-haspopup="menu" onClick={event => setMenu(menuPoint(event))}><Cloud size={14} />Kiln Cloud</button>
     </div>}
     {member?.error && <p className="fleet-note warn cloud-notice" role="alert">{member.error}</p>}
+    {connected && <JoinedNote machines={connected.machines} />}
     {connected && <CloudAccessNotice connection={`${connected.status}:${connected.keyId}`} />}
     {connected?.ready && connected.recoveryKey && recoveryNeedsAttention(connected.recoveryKey) && <RecoveryNote recoveryKey={connected.recoveryKey} onOpen={() => setDialog('recovery')} />}
     {state.status === 'signedOut' && state.notice && <p className="fleet-note warn cloud-notice" role={cleanupToken ? 'alert' : 'status'}>
@@ -279,10 +300,10 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
     {dialog === 'rename' && <RenameDialog name={self?.name ?? member?.name ?? ''} onClose={() => setDialog(null)} perform={perform} />}
     {dialog === 'signOut' && (member || keysKept) && <Modal title={keysKept ? 'Forget this machine’s Kiln Cloud keys?' : 'Sign out of Kiln Cloud here?'} onClose={() => setDialog(null)}>
       {(lastTrusted || uncertain) && <p className="modal-copy warn" role="alert">
-        <b>{lastTrusted ? 'This is your last trusted machine.' : 'This may be your last trusted machine.'}</b>{' '}
+        <b>{lastTrusted ? 'This is your last linked machine.' : 'This may be your last linked machine.'}</b>{' '}
         {lastTrusted && key?.state === 'ready'
           ? `Leaving locks your Cloud library. You’ll need recovery key file ${key.recoveryId} and your account sign-in to reopen it.`
-          : <>Without another trusted machine or a current recovery key file, you could lose access to the encrypted Cloud library permanently.{' '}
+          : <>Without another linked machine or a current recovery key file, you could lose access to the encrypted Cloud library permanently.{' '}
             {keysKept ? 'Try unlocking the keyring and reading the stored keys again first.'
               : key?.state === 'saving' ? 'Your saved key is still waiting for Cloud confirmation.'
               : key?.state === 'updating' ? 'Your recovery key may not cover the newest data yet.'
@@ -313,8 +334,9 @@ function AddMachine({ state, defaultName, direct, busy, error, onStart, onUseCod
   const cancel = <button type="button" className="button" disabled={busy === 'cancel'} onClick={onClose}>{busy === 'cancel' ? 'Cancelling…' : 'Cancel'}</button>;
   const facts = <ul className="cloud-facts">
     <li><b>Kiln Cloud sees</b> this machine’s public keys and when it was last online.</li>
-    <li><b>Only your trusted machines see</b> its name, platform and Kiln version, encrypted.</li>
-    <li><b>Trust</b> lets a machine read the encrypted account library, reports and synced settings. You choose what to report, publish, share by guest link or sync.</li>
+    <li><b>Only your linked machines see</b> its name, platform and Kiln version, encrypted.</li>
+    <li><b>It links to your other machines by itself</b> and can read your encrypted library and synced settings. It can’t change another machine until you allow that there.</li>
+    <li><b>You choose</b> what this machine reports, publishes, shares by guest link or syncs.</li>
     {hosted ? <li>Remote requests and email delivery are unavailable in this pilot.</li>
       : <li><b>Remote requests are off by default.</b> The receiving machine must grant separate permission and confirm each refresh or install.</li>}
   </ul>;
@@ -325,12 +347,12 @@ function AddMachine({ state, defaultName, direct, busy, error, onStart, onUseCod
     const waiting = state.handoff === 'browser';
     return <Modal title={waiting ? 'Sign in with Google' : 'Adding this machine'} onClose={onClose}>
       {waiting ? <>
-        <p>Sign in with your <b>invited Google account</b> in the browser on this computer. Kiln will come back to the front so you can confirm your account.</p>
+        <p>Sign in with your <b>invited Google account</b> in the browser on this computer. Kiln comes back to the front when you’re done.</p>
         {pilot}
         <details className="cloud-consent"><summary>What connecting shares</summary>{facts}</details>
         <p className="modal-copy">Using another device or having trouble returning? {fallback}</p>
       </> : <p className="inline" role="status"><Loader2 size={16} className="spin" />
-        {state.handoff === 'confirming' ? 'Waiting for your confirmation…' : 'Connecting to Kiln Cloud…'}</p>}
+        Connecting to Kiln Cloud…</p>}
       <InlineError error={error || state.error || ''} />
       <div className="modal-actions">{cancel}
         {waiting && <button className="button" disabled={Boolean(busy)} onClick={onReopen}><ExternalLink size={15} />Open the page again</button>}
@@ -364,7 +386,7 @@ function AddMachine({ state, defaultName, direct, busy, error, onStart, onUseCod
       {state.server?.active && (!hosted || state.server.custom) && <ServerAddresses origins={state.server.active} />}
       <Field label="Name this machine" hint="Shown on your other machines. Choose a label that keeps your network name private."><input value={name} onChange={e => setName(e.target.value)} maxLength={80} disabled={Boolean(busy)} pattern=".*\S.*" autoFocus required /></Field>
       <p className="modal-copy">{hosted && !state.server?.custom
-        ? 'Sign in with your invited Google account in your browser, then confirm the account in Kiln.'
+        ? 'Sign in with your invited Google account in your browser. This machine connects by itself after that.'
         : 'Sign in to Kiln Cloud in your browser, then enter the code shown here. No GitHub needed.'}</p>
       {pilot}{facts}
       {problem}
@@ -413,9 +435,9 @@ function ShareDialog({ sharing, onClose, perform, onMessage }: { sharing: CloudS
     onClose();
     const status = isMember(next) ? next.sharing : null;
     if (!enabled) onMessage(status?.removalPending ? 'Stopped sharing. Kiln Cloud couldn’t be reached, so what was shared is deleted as soon as it can be.' : 'Stopped sharing; what was shared is deleted from Kiln Cloud');
-    else onMessage(status?.status === 'shared' ? 'Shared with your trusted machines' : 'Sharing is on. This machine shares as soon as Kiln Cloud and the library key are available.');
+    else onMessage(status?.status === 'shared' ? 'Shared with your linked machines' : 'Sharing is on. This machine shares as soon as Kiln Cloud and the library key are available.');
   });
-  return <Modal title="Share this machine’s skills" subtitle="Your trusted machines can compare this report. Sharing it gives no permission to change this machine." onClose={onClose} wide>
+  return <Modal title="Share this machine’s skills" subtitle="Your linked machines can compare this report, except ones you gave no access. Sharing it gives no permission to change this machine." onClose={onClose} wide>
     <InlineError error={error} />
     {sharing.needsReview && <p className="fleet-note warn">Your previous choice used folder names. Different skills can have the same name, so sharing is paused until you choose again.</p>}
     {preview?.otherLibrary && <p className="fleet-note warn">Sharing was chosen for another library, so nothing from this one is shared. Choose what to share from this library.</p>}
@@ -445,7 +467,7 @@ function RenameDialog({ name, onClose, perform }: { name: string; onClose: () =>
   const [value, setValue] = useState(name);
   return <Modal title="Rename this machine" onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); void perform(async () => { await api('cloud.rename', { name: value.trim() }); onClose(); }, 'Machine renamed'); }}>
-      <Field label="Name" hint="Encrypted; only your trusted machines can read it."><input value={value} onChange={e => setValue(e.target.value)} maxLength={80} autoFocus required /></Field>
+      <Field label="Name" hint="Encrypted; only your linked machines can read it."><input value={value} onChange={e => setValue(e.target.value)} maxLength={80} autoFocus required /></Field>
       <div className="modal-actions"><button type="button" className="button" onClick={onClose}>Cancel</button><Submit busy={false}>Save</Submit></div>
     </form>
   </Modal>;
@@ -467,6 +489,7 @@ function notSharedWhy(machine: CloudMachine, cell: CloudCell, present: SkillLoca
     return chosen && !present.some(l => own.locations.includes(l)) ? `This machine doesn’t share ${where}, where this skill is (it shares ${places(own.locations) || 'no locations'})` : `This machine has no ${where} skill location`;
   }
   if (!machine.sharing) return `${machine.name} shares no inventory`;
+  if (machine.sharing.hidden) return `${machine.name} doesn’t let this machine see its skills`;
   if (!machine.sharing.locations.length) return `${machine.name} shares no skill locations`;
   return `${machine.name} doesn’t share ${where}, where this skill is (it shares ${places(machine.sharing.locations)})`;
 }
@@ -512,9 +535,9 @@ export function CloudCompare({ state, selected }: { state: Connected; selected: 
       <span><b>{machine.name}</b> · {platformName(machine.platform)}{machine.appVersion && ` · Kiln ${machine.appVersion}`}</span>
       <span>{machine.online ? <span className="fleet-live">online</span> : presence(machine)}</span>
       <span title="Compare with that machine’s own screen and the account site">Fingerprint <code>{machine.keyId}</code></span>
-      {machine.status !== 'trusted' && <span><Eye size={13} /> View only</span>}
-      <span>{machine.sharing ? machine.sharing.unreadable ? 'Shares an inventory this machine can’t read yet' : `Shares ${places(machine.sharing.locations)}${machine.sharing.complete ? '' : ' (some skills left out)'} · ${since(machine.sharing.reportedAt)}` : 'Not sharing its skills'}</span>
-      {machine.status === 'unverified' && <span className="cloud-warn"><AlertTriangle size={13} /> Not verified from this machine</span>}
+      <span><Eye size={13} /> {accessText[machine.access].label} <button className="text-button" onClick={() => openMachineAccess(machine.id)}>Access…</button></span>
+      <span>{machine.sharing ? machine.sharing.hidden ? 'Doesn’t let this machine see its skills' : machine.sharing.unreadable ? 'Shares an inventory this machine can’t read yet' : `Shares ${places(machine.sharing.locations)}${machine.sharing.complete ? '' : ' (some skills left out)'} · ${since(machine.sharing.reportedAt)}` : 'Not sharing its skills'}</span>
+      {machine.status === 'unverified' && <span className="cloud-warn"><AlertTriangle size={13} /> Linked by a machine this one doesn’t know</span>}
     </div>}
     <div className="fleet-toolbar">
       <div className="fleet-seg" role="group" aria-label="Show">
@@ -528,7 +551,7 @@ export function CloudCompare({ state, selected }: { state: Connected; selected: 
     </div>
     <div className="fleet-card"><table className="fleet-grid cloud-grid" aria-label={machine ? `This machine and ${machine.name}` : 'All machines'}>
       <colgroup><col className="fleet-col-item" />{columns.map(c => <col key={c.id} />)}</colgroup>
-      <thead><tr className="fleet-cols"><th className="fleet-itemhead">Skill</th>{columns.map(c => <th key={c.id}><span className="fleet-colname">{c.self ? 'This machine' : c.name}</span><span className="fleet-colmeta">{c.self ? (state.sharing.status === 'shared' ? 'live · shared' : 'live · not shared') : !c.sharing ? 'not shared' : c.sharing.unreadable ? 'can’t read' : since(c.sharing.reportedAt)}</span></th>)}</tr></thead>
+      <thead><tr className="fleet-cols"><th className="fleet-itemhead">Skill</th>{columns.map(c => <th key={c.id}><span className="fleet-colname">{c.self ? 'This machine' : c.name}</span><span className="fleet-colmeta">{c.self ? (state.sharing.status === 'shared' ? 'live · shared' : 'live · not shared') : !c.sharing ? 'not shared' : c.sharing.hidden ? 'hidden' : c.sharing.unreadable ? 'can’t read' : since(c.sharing.reportedAt)}</span></th>)}</tr></thead>
       <tbody>{rows.map(row => {
         const present = presentIn(row);
         return <tr key={row.key} className={open?.key === row.key ? 'active' : ''}>

@@ -1,7 +1,7 @@
 # Kiln Cloud guest sharing
 
 A personal, expiring link shares one skill **without requiring the recipient to have a Kiln account**.
-The person sharing needs a trusted machine with [publishing access](../convex/lib/policy.ts).
+The person sharing needs a linked machine with [publishing access](../convex/lib/policy.ts).
 Recipients can use a browser or a signed-out Kiln desktop.
 
 In the [hosted development pilot](GUIDE.md#kiln-cloud), use only synthetic, non-sensitive skills.
@@ -75,7 +75,7 @@ expired, revoked, unavailable), restriction (masked recipient on the machine tha
 **Copy again** where possible, and **Revoke** with a confirmation that repeats what revoking doesn't do. **Working links** holds
 every link that hasn't expired or been revoked, **unavailable** ones included (revoking them stops them coming back), however
 many links the account made before. **Recently ended** holds the 50 latest expired or revoked links, by expiry; older ones are
-summarised in one line. Revoking works on any plan and from any trusted machine of the account. Without a connection the list
+summarised in one line. Revoking works on any plan and from any linked machine of the account. Without a connection the list
 says so and offers **Open Machines**.
 
 Kiln never emails links, never shares anything by itself, and never shares later revisions.
@@ -230,7 +230,7 @@ The email action decrypts those fields to send the message. Its failure logs omi
 
 - Making a link: a **trusted** machine (`deviceAccess(…, 'trusted')`) of an account whose entitlement allows `publish`
   ([server access policy](../convex/lib/policy.ts)). Otherwise `PAYMENT_REQUIRED` or `DEVICE_NOT_TRUSTED`.
-- Listing and revoking: any trusted machine of the account, even if publishing access has ended.
+- Listing and revoking: any linked machine of the account, even if publishing access has ended.
 - Opening: anyone with the link. A link stops working (state **unavailable**, no reason given) when the machine that made it is
   removed or its account can no longer read from Kiln Cloud; it works again if that changes, until it expires.
 - Expiry, revocation, the creating machine and the owner's access are checked on **every** request, every part included: a

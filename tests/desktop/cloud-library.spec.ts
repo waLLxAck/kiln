@@ -27,7 +27,7 @@ test('Library combines scope, stages and search, reviews selected skills once an
   const state = guideState();
   state.setup = 'complete';
   const cloud = { status: 'connected', account: 'test', keyId: self, name: 'Work laptop', ready: true, online: true,
-    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', sharing: null })),
+    machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', status: 'trusted', access: 'change', code: '0000-0000', sharing: null })),
     sharing: { status: 'off', locations: [], skills: [], excluded: [] }, comparison: { rows: [], totals: {} } };
   const remote = skill('docker', 'Container tools', 'cloud');
   const view: SyncView = { status: 'ready', access: 'active', readOnly: false, reason: '', error: '', rows: [remote], queue: [],

@@ -29,7 +29,8 @@ export type DistributionRule = {
   variants: Record<string, { base: string; revision: string }>;
 };
 export type DistributionMap = Record<string, DistributionRule>;
-export type DistributionSnapshot = { version: number; rules: DistributionMap };
+/** `by`: the machine that signed this version of the whole map. */
+export type DistributionSnapshot = { version: number; rules: DistributionMap; by: string | null };
 
 const errors = {
   NOT_CONNECTED: 'Connect this machine to Kiln Cloud first.',
@@ -241,7 +242,7 @@ export class DistributionClient {
         checkMemory(this.deps.folder, base, observed);
       }
       this.bases.set(libraryId, base);
-      return { version: base.version, rules: opened?.rules ?? {} };
+      return { version: base.version, rules: opened?.rules ?? {}, by: opened ? record!.write.by : null };
     } catch (error) { throw safeError(error); }
   }
 
@@ -282,7 +283,7 @@ export class DistributionClient {
       const next = { ...base, version: write.version, head };
       checkMemory(this.deps.folder, next, { previous: write.previous, writtenAtGeneration: keyGeneration });
       this.bases.set(libraryId, next);
-      return { version: write.version, rules: parsed.data.rules };
+      return { version: write.version, rules: parsed.data.rules, by: session.deviceId };
     } catch (error) { throw safeError(error); }
   }
 }

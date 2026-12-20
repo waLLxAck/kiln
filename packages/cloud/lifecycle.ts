@@ -462,7 +462,7 @@ export class KeyLifecycle {
   private requireLocked() {
     const s = this.host.session();
     if (!s || this.host.phase() !== 'pending' || !this.status) return this.host.fail('CLOUD_STATE', 'Kiln Cloud changed. Try again.');
-    if (!this.status.locked) this.host.fail('CLOUD_STATE', 'A trusted machine is in this account now. Trust this machine from it instead.');
+    if (!this.status.locked) this.host.fail('CLOUD_STATE', 'A linked machine is in this account now. Open Kiln on it to link this one instead.');
     return s;
   }
 

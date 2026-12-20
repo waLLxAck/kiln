@@ -1,5 +1,5 @@
 /**
- * A locked library on the account site (docs/KILN_CLOUD_RECOVERY.md): the account has a library, but no trusted machine holds
+ * A locked library on the account site (docs/KILN_CLOUD_RECOVERY.md): the account has a library, but no linked machine holds
  * its key any more. The person allows one waiting machine to recover it with the recovery key file, or to start a new library,
  * for ten minutes, after verifying a factor again (`recovery:authorize`). Nothing here sees a key or the recovery file: the
  * machine itself does the rest, in Kiln.
@@ -28,7 +28,7 @@ export function LockedLibraryCard({ devices, recovery, now, busy, asked, onAllow
   };
   return <section className="card locked" aria-labelledby="locked-title">
     <h1 id="locked-title">Your library is locked</h1>
-    <p>No trusted machine holds your library key any more. {recovery
+    <p>No linked machine holds your library key any more. {recovery
       ? <>Your recovery key <code>{recovery.recoveryId}</code> (made {date(recovery.createdAt)}) can recover it on a new machine: allow that machine here, then choose the recovery key file in Kiln.</>
       : <>This account has no recovery key, so the library can’t be recovered. You can allow a new machine to start a new, empty library.</>}</p>
     {!waiting.length ? <p className="muted">No machine is waiting. In Kiln on a new machine, open <b>Machines</b> and add it to Kiln Cloud first.</p>
@@ -55,7 +55,7 @@ export function LoseMachines({ recovery }: { recovery: AccountRecovery }) {
   return <>
     <h2>If you lose your machines</h2>
     <p>{recovery
-      ? <>Your recovery key <code>{recovery.recoveryId}</code> can recover your library on a new machine after every machine is gone: add the machine, allow it here, then choose the recovery key file in Kiln.{!recovery.current && ' Your newest library key isn’t sealed to it yet; a trusted machine does that when it next comes online.'}</>
+      ? <>Your recovery key <code>{recovery.recoveryId}</code> can recover your library on a new machine after every machine is gone: add the machine, allow it here, then choose the recovery key file in Kiln.{!recovery.current && ' Your newest library key isn’t sealed to it yet; a linked machine does that when it next comes online.'}</>
       : <>You have no recovery key yet. Make one in Kiln (Machines, Kiln Cloud, Recovery key) and keep the file offline. Without one, once every machine that holds your library key is removed, the library can’t be read again; you can only start a new one.</>}
       {' '}Kiln never starts a new library by itself. Your local files are never affected.</p>
   </>;

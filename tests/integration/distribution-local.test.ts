@@ -53,18 +53,13 @@ test('signed sync choices across two live device sessions on disposable loopback
     const a = await enroll('Desk');
     await until(() => Boolean(a.cloud.libraryAccess()?.keys(1)?.encrypt));
     const b = await enroll('Laptop');
-    const pending = () => {
+    const linked = () => {
       const state = a.cloud.state();
-      return state.status === 'connected' && state.machines.find(m => m.status === 'pending');
+      return state.status === 'connected' && state.machines.find(m => !m.self && m.status === 'trusted');
     };
-    await until(() => Boolean(pending()));
-    const laptop = pending();
+    await until(() => Boolean(linked()));
+    const laptop = linked();
     assert.ok(laptop);
-    await a.cloud.trust({ deviceId: laptop.id });
-    await until(() => b.cloud.state().status === 'confirm');
-    const confirm = b.cloud.state();
-    assert.ok(confirm.status === 'confirm');
-    await b.cloud.verify({ deviceId: confirm.admitter.id });
     await until(() => Boolean(b.cloud.libraryAccess()?.keys(1)?.encrypt));
 
     const libraryId = releaseLibraryId(a.cloud.ownerSession()!.accountId, 'a'.repeat(32));
@@ -73,18 +68,18 @@ test('signed sync choices across two live device sessions on disposable loopback
     let changes = 0;
     const stop = b.client.watch(libraryId, () => { changes++; });
     await until(() => changes > 0);
-    assert.deepEqual(await b.client.read(libraryId), { version: 0, rules: {} });
+    assert.deepEqual(await b.client.read(libraryId), { version: 0, rules: {}, by: null });
     const before = changes;
     assert.equal((await a.client.write(libraryId, 0, rules)).version, 1);
     await until(() => changes > before);
     stop();
     await assert.rejects(b.client.write(libraryId, 0, {}), { code: 'CONFLICT' });
-    assert.deepEqual(await b.client.read(libraryId), { version: 1, rules });
+    assert.deepEqual(await b.client.read(libraryId), { version: 1, rules, by: a.cloud.ownerSession()!.deviceId });
     const rows = (await local.tables()).distributions;
     assert.equal(rows.length, 1);
     for (const value of [Object.keys(rules)[0], laptop.id, 'selected', 'a'.repeat(32)]) assert.ok(!JSON.stringify(rows).includes(value));
     await b.client.write(libraryId, 1, {});
-    assert.deepEqual(await a.client.read(libraryId), { version: 2, rules: {} });
+    assert.deepEqual(await a.client.read(libraryId), { version: 2, rules: {}, by: laptop.id });
   } finally {
     await Promise.all(services.map(s => s.close()));
     await local.close();

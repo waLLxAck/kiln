@@ -34,18 +34,23 @@ export function signStatement<P extends Purpose>(signing: KeyPair, purpose: P, p
 const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 export function newLibraryKey(): string { return toBase64Url(new Uint8Array(randomBytes(32))); }
 
-/** Wraps the 32-byte library key for one device's X25519 public key. */
-export async function wrapLibraryKey(libraryKey: string, recipient: { accountId: string; deviceId: string; encryptionKey: string; keyGeneration: number }): Promise<Envelope> {
-  const recipientPublicKey = await suite.kem.deserializePublicKey(fromBase64Url(recipient.encryptionKey));
-  const sealed = await suite.seal({ recipientPublicKey, info: envelopeInfo(recipient.accountId, recipient.deviceId, recipient.keyGeneration) }, fromBase64Url(libraryKey));
+/** Seals a 32-byte key to one device's X25519 public key. `info` names what it is for; opening it needs exactly the same. */
+export async function sealFor(encryptionKey: string, key: string, info: Uint8Array): Promise<Envelope> {
+  const recipientPublicKey = await suite.kem.deserializePublicKey(fromBase64Url(encryptionKey));
+  const sealed = await suite.seal({ recipientPublicKey, info }, fromBase64Url(key));
   return { enc: toBase64Url(new Uint8Array(sealed.enc)), ciphertext: toBase64Url(new Uint8Array(sealed.ct)) };
 }
-export async function unwrapLibraryKey(envelope: Envelope, encryption: KeyPair, context: { accountId: string; deviceId: string; keyGeneration: number }): Promise<string> {
+export async function openFrom(encryption: KeyPair, envelope: Envelope, info: Uint8Array): Promise<string> {
   const recipientKey = await suite.kem.deserializePrivateKey(fromBase64Url(encryption.d));
-  const plain = new Uint8Array(await suite.open({ recipientKey, enc: fromBase64Url(envelope.enc), info: envelopeInfo(context.accountId, context.deviceId, context.keyGeneration) }, fromBase64Url(envelope.ciphertext)));
-  if (plain.length !== 32) throw new Error('The library key has the wrong length.');
+  const plain = new Uint8Array(await suite.open({ recipientKey, enc: fromBase64Url(envelope.enc), info }, fromBase64Url(envelope.ciphertext)));
+  if (plain.length !== 32) throw new Error('The sealed key has the wrong length.');
   return toBase64Url(plain);
 }
+/** Wraps the 32-byte library key for one device's X25519 public key. */
+export const wrapLibraryKey = (libraryKey: string, recipient: { accountId: string; deviceId: string; encryptionKey: string; keyGeneration: number }): Promise<Envelope> =>
+  sealFor(recipient.encryptionKey, libraryKey, envelopeInfo(recipient.accountId, recipient.deviceId, recipient.keyGeneration));
+export const unwrapLibraryKey = (envelope: Envelope, encryption: KeyPair, context: { accountId: string; deviceId: string; keyGeneration: number }): Promise<string> =>
+  openFrom(encryption, envelope, envelopeInfo(context.accountId, context.deviceId, context.keyGeneration));
 /** The signed form of an envelope for `library.key`. */
 export function signEnvelope(signing: KeyPair, envelope: Envelope, fields: { accountId: string; deviceId: string; encryptionKey: string; keyGeneration: number; by: string }) {
   return signStatement(signing, 'library.key', { ...fields, envelope: envelopeDigest(envelope) });

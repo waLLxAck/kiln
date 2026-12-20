@@ -48,7 +48,7 @@ function closing() {
     : 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.';
   const signIn = version === '0.26.0'
     ? 'Sign in with Google in your browser and enter the code from Kiln.'
-    : 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln to confirm the account and add this machine.';
+    : 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln, and the machine links to your other ones by itself.';
   const connect = hasLocalAndCloud
     ? ` Invited testers can choose <a href="${cloudGuide}">Connect to Kiln Cloud</a> in the sidebar. No server setup needed. ${signIn} Personal, expiring links work. Email restrictions are off and remote requests are paused.`
     : '';
@@ -61,7 +61,7 @@ function closing() {
   ];
   if (hasGuidedSync) faq.push([
     'How do I sync skills across machines?',
-    `The regular download includes <a href="${guidedSyncGuide}">guided Cloud sync</a>. Choose Core for all trusted machines, Selected machines for a few, or Local only. Review skills and folders before you confirm the first upload, or choose Later for manual sync. Check Cloud status in the sidebar and compare copies in Machines. The hosted pilot requires local confirmation for installs, updates and removals.`,
+    `The regular download includes <a href="${guidedSyncGuide}">guided Cloud sync</a>. Choose Core for all linked machines, Selected machines for a few, or Local only. Review skills and folders before you confirm the first upload, or choose Later for manual sync. Check Cloud status in the sidebar and compare copies in Machines. The hosted pilot requires local confirmation for installs, updates and removals.`,
   ]);
   return `<section class="closing" id="download" aria-labelledby="download-title">
     <div class="get-kiln">

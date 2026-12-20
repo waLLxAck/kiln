@@ -102,7 +102,7 @@ function ReturnToKiln({ request, target, sensitive, expiresAt }: Attempt & { exp
   }, [notice, sessionId, request, port, state, expiresAt]);
 
   return notice === null ? <>
-    <p role="status">Returning to Kiln… Check the account and confirm in Kiln to connect this computer.</p>
+    <p role="status">Returning to Kiln… It connects this computer and shows the account.</p>
     <button className="link" type="button" onClick={() => setNotice('Return to Kiln paused.')}>Other ways to connect</button>
   </> : <>
     <p role="alert">{notice}</p>

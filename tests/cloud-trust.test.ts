@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { backend, call, everything, revoke, type Backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { add, admit, connected, deskLocal, digest, holdReads, keyIdOf, laptopLocal, machine, selfId, settingsFile, share, status, until, uuid, vaultFile, type Machine } from './cloud-machines';
+import { add, admit, approveJoin, connected, deskLocal, digest, holdReads, keyIdOf, laptopLocal, machine, selfId, settingsFile, share, status, until, uuid, vaultFile, type Machine } from './cloud-machines';
 import { createDeviceSecrets, newLibraryKey, signEnvelope, wrapLibraryKey } from '../packages/cloud/crypto';
 import { keyFingerprint } from '../packages/protocol/cloud';
 import type { CloudState } from '../packages/cloud/view';
@@ -29,18 +29,23 @@ async function founder(cloud: TestCloud, t: Backend, local = deskLocal()) {
   return desk;
 }
 
-test('three machines in a chain accept each other through signed statements; removing the middle one renews the key for the rest', async () => {
+/** New machines need approval, as the person turned on in Machines. */
+const requireApproval = (m: Machine) => m.service.setApproval({ required: true });
+
+test('with approval on, three machines in a chain accept each other through signed statements; removing the middle one renews the key for the rest', async () => {
   const t = backend(), cloud = new TestCloud(t);
   const desk = await founder(cloud, t);
+  await requireApproval(desk);
   const laptop = machine(cloud, laptopLocal()); laptop.service.start();
   await add(cloud, t, laptop, 'Laptop', 'ada');
-  await admit(cloud, desk, laptop);
+  await approveJoin(cloud, desk, laptop);
   const mini = machine(cloud, { ...laptopLocal(), scope: digest('3') }); mini.service.start();
   await add(cloud, t, mini, 'Mini', 'ada');
-  await admit(cloud, laptop, mini);
+  await until(cloud, () => connected(laptop).approval, 'the laptop to learn that new machines need approval');
+  await approveJoin(cloud, laptop, mini);
   const [deskId, laptopId, miniId] = [selfId(desk), selfId(laptop), selfId(mini)];
 
-  // The mini verified only the laptop, the desk only the laptop: each accepts the other through the laptop's signed statements.
+  // The laptop approved the mini, the desk the laptop: each accepts the other through the laptop's signed statements.
   const trustedAll = (m: Machine) => connected(m).machines.filter(x => !x.self).every(x => x.status === 'trusted') && connected(m).machines.length === 3;
   await until(cloud, () => trustedAll(desk) && trustedAll(mini) && trustedAll(laptop), 'every machine to accept every other one', 4000, () => JSON.stringify([desk, laptop, mini].map(m => connected(m).machines.map(x => [x.name, x.status]))));
   await until(cloud, () => connected(mini).machines.find(x => x.id === deskId)?.name === 'Desk' && connected(desk).machines.find(x => x.id === miniId)?.name === 'Mini', 'names to be readable across the chain');
@@ -68,9 +73,10 @@ test('three machines in a chain accept each other through signed statements; rem
   await desk.service.close(); await again.service.close();
 });
 
-test('substituted keys are refused: an inconsistent fingerprint, a man in the middle, and a trusted machine whose keys change', async () => {
+test('with approval on, substituted keys are refused: an inconsistent fingerprint, a man in the middle, and a trusted machine whose keys change', async () => {
   const t = backend(), cloud = new TestCloud(t);
   const desk = await founder(cloud, t);
+  await requireApproval(desk);
   const laptop = machine(cloud, laptopLocal()); laptop.service.start();
   await add(cloud, t, laptop, 'Laptop', 'ada');
   await until(cloud, () => connected(desk).machines.some(m => m.status === 'pending'), 'the waiting laptop');
@@ -94,14 +100,14 @@ test('substituted keys are refused: an inconsistent fingerprint, a man in the mi
   assert.notEqual(attackerKey, keyIdOf(laptop));
   assert.equal(cloud.calls.filter(c => c.name === 'devices:admit').length, 0, 'nothing was wrapped for the substituted keys');
 
-  // With the real keys back, mutual admission succeeds.
+  // With the real keys back, approving it works.
   await patch(t, laptopId, { signingKey: original.signingKey, encryptionKey: original.encryptionKey, keyId: original.keyId });
-  await admit(cloud, desk, laptop);
+  await approveJoin(cloud, desk, laptop);
 
   // Later the server lists the trusted laptop with another encryption key: the desk marks it changed and won't renew the key for it.
   await patch(t, laptopId, { encryptionKey: attacker.encryption.x });
   await until(cloud, () => connected(desk).machines.find(m => m.id === laptopId)?.status === 'changed', 'the desk to notice the changed keys');
-  assert.match(connected(desk).error ?? '', /keys other than the ones verified/);
+  assert.match(connected(desk).error ?? '', /keys other than the ones it had here before/);
   assert.equal(connected(desk).comparison.rows.every(r => !(laptopId in r.cells)), true, 'a changed machine is not compared');
   const rotations = cloud.calls.filter(c => c.name === 'devices:rotate').length;
   await t.run(async ctx => { const a = (await ctx.db.query('accounts').collect())[0]; await ctx.db.patch(a._id, { rotationNeeded: true }); });
@@ -111,9 +117,10 @@ test('substituted keys are refused: an inconsistent fingerprint, a man in the mi
   await desk.service.close(); await laptop.service.close();
 });
 
-test('a key handed out by a machine nobody verified is never used, not even by the founder', async () => {
+test('with approval on, a key handed out by a machine nobody approved is never used, not even by the founder', async () => {
   const t = backend(), cloud = new TestCloud(t);
   const desk = await founder(cloud, t);
+  await requireApproval(desk);
   await share(desk, { locations: ['agents'], skills: ['review'] });
   const deskId = selfId(desk), deskRecord = record(desk), accountId = deskRecord.accountId;
   // The server adds a "trusted device" of its own and gives the desk a newer key signed by it.
@@ -141,6 +148,7 @@ test('a key handed out by a machine nobody verified is never used, not even by t
 test('late work never acts on a newer session: sign-out during the dialog, and a revocation learnt by an older session', async () => {
   const t = backend(), cloud = new TestCloud(t);
   const desk = await founder(cloud, t);
+  await requireApproval(desk);
   const laptop = machine(cloud, laptopLocal()); laptop.service.start();
   await add(cloud, t, laptop, 'Laptop', 'ada');
   await until(cloud, () => connected(desk).machines.some(m => m.status === 'pending'), 'the waiting laptop');

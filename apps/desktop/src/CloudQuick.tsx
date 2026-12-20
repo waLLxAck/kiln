@@ -11,6 +11,7 @@ import { canCompareSkill } from './machine-skills';
 import { guideError, openGuidedSetup } from './GuidedStatus';
 import { CloudConflict } from './CloudConflict';
 import { useApproveDraft } from './CloudSkillApproval';
+import { JoinedNote, LinkingHelp, WithheldNote } from './MachineAccess';
 import { InlineError, Modal } from './components';
 
 function checkedAt(at: number | null | undefined) {
@@ -60,13 +61,18 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
   // Background checks run after focus, library changes and Cloud notices. Keep showing the last result while they run;
   // only a check started here, or the very first one, says it is checking.
   const reviewing = busy || (guide?.busy && !activity);
-  const summary = state.status === 'pending' || state.status === 'confirm' ? 'Finish linking this machine'
+  // Only an account that requires approval has machines that wait for the person.
+  const joining = state.status === 'connected' && state.approval ? state.machines.filter(m => m.status === 'pending' && !m.declined) : [];
+  const locked = state.status === 'pending' && state.library;
+  const summary = state.status === 'confirm' || locked ? 'Finish connecting in Machines'
+    : state.status === 'pending' ? 'Linking this machine…'
+    : joining.length ? 'A machine wants to join'
     : state.status === 'connecting' ? 'Connecting…' : !state.online ? 'Offline'
-    : issue ? 'Needs attention' : !ready ? 'Waiting for trust' : reviewing ? 'Checking changes…'
+    : issue ? 'Needs attention' : !ready ? 'Getting ready…' : reviewing ? 'Checking changes…'
     : guide?.setup === 'unavailable' ? 'Waiting for sync' : readOnly ? 'Read-only'
     : activity?.summary ?? 'Checking changes…';
   const count = online && activity?.total || 0;
-  const attention = Boolean(issue || activity?.conflicts.size || activity?.held.size);
+  const attention = Boolean(issue || joining.length || locked || state.status === 'confirm' || activity?.conflicts.size || activity?.held.size);
   const close = () => { show(false); compare(''); };
   const manage = () => { close(); machines(); };
   const settings = () => { close(); openGuidedSetup(); };
@@ -130,7 +136,10 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
       compare(''); void onSaved().then(refresh);
     }} /> : <Modal title="Kiln Cloud" subtitle={ready ? checkedAt(view?.refreshedAt) : summary} onClose={close}>
       <div className="cloud-quick-body">
-        {(!online || readOnly || !managed) && <p>{!online ? (ready ? 'Offline. Showing the last available information.' : 'Open Machines to finish connecting.') :
+        {state.status === 'pending' && !locked && <div className="cloud-linking" role="status"><Loader2 size={16} className="spin" aria-hidden="true" /><div><LinkingHelp code={state.code} /></div></div>}
+        {state.status === 'connected' && <JoinedNote machines={state.machines} />}
+        {joining.map(m => <p key={m.id}><span>A new machine wants to join your account. It shows the code <code className="join-code">{m.code}</code>. <button className="text-button" onClick={manage}>Review…</button></span></p>)}
+        {(state.status !== 'pending' || locked) && (!online || readOnly || !managed) && <p>{!online ? (ready ? 'Offline. Showing the last available information.' : state.status === 'connecting' ? 'Connecting to Kiln Cloud…' : 'Open Machines to finish connecting.') :
           readOnly ? 'Read-only access. Check your account in Machines.' : 'Choose your skills and where to install them on this machine.'}</p>}
         {activity && <>
           {Boolean(activity.conflicts.size || activity.held.size) && <section>
@@ -143,6 +152,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
             <ul>{list(activity.waiting, 'wait')}</ul></details>}
           {managed && online && !issue && !readOnly && !activity.total && <p className="cloud-quick-ok"><Check size={16} />{summary}</p>}
         </>}
+        {guide && managed && <WithheldNote guide={guide} />}
         {guide && guide.devices.length > 0 && <section><h3>Machines</h3>
           <ul>{guide.devices.map(d => {
             const counts = activity?.machines.get(d.id);

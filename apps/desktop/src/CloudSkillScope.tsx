@@ -107,7 +107,7 @@ export function CloudSkillScope({ row, view, guide, focusDeviceId, onClose, onDo
         {guide.localOnly.includes(itemId) && <p>Local only on this machine. {active && <button className="text-button" disabled={locked} onClick={() => void preview({ itemId, action: 'receive' }, 'Sync here')}>Review shared version…</button>}</p>}
         <fieldset className="skill-choices" disabled={locked}>
           <legend>Which machines should use this skill?</legend>
-          <Choice name="skill-scope" label="Core" checked={scope === 'core'} description="Include new trusted machines. Uncheck a machine below to exclude it."
+          <Choice name="skill-scope" label="Core" checked={scope === 'core'} description="Include machines you add later. Uncheck a machine below to exclude it."
             onChange={() => { setScope('core'); setIds(guide.devices.filter(d => !rule?.excluded.includes(d.id)).map(d => d.id)); }} />
           <Choice name="skill-scope" label="Selected machines" checked={scope === 'selected'} description="Share updates only with the machines checked below."
             onChange={() => { setScope('selected'); if (!rule) setIds([guide.thisDeviceId]); }} />

@@ -73,7 +73,7 @@ export function Choice({ name, label, description, checked, onChange, children, 
 export function MachineChoices({ guide, ids, onChange, itemId, focusDeviceId }: {
   guide: GuideState; ids: string[]; onChange: (ids: string[]) => void; itemId: string; focusDeviceId?: string;
 }) {
-  return <div className="skill-devices" role="group" aria-label="Trusted machines">
+  return <div className="skill-devices" role="group" aria-label="Linked machines">
     {guide.devices.map(device => {
       const variant = guide.rules[itemId]?.variants[device.id];
       return <label key={device.id}>

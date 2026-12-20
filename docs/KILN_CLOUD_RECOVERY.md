@@ -8,8 +8,8 @@ admission, key envelopes and rotation are unchanged. This slice adds three thing
   that signed under them. A machine that holds today's key can therefore read anything published under an older one, and can
   check who published it. This holds after any number of renewals, after restarts, and after the publisher was removed.
 - **A recovery key.** This is a high-entropy secret the person saves offline as a file. It can make a new machine the library's
-  key holder after every trusted machine has been removed.
-- **A locked library.** When no trusted machine is left, the library is never started again on its own. The person either
+  key holder after every linked machine has been removed.
+- **A locked library.** When no linked machine is left, the library is never started again on its own. The person either
   recovers it with the recovery key, or explicitly starts a new library after an irreversible warning.
 
 The server stays a relay. It verifies signatures and permissions and stores ciphertext, but it never sees a library key, a
@@ -333,7 +333,7 @@ The tables are in [convex/lib/recoveryTables.ts](../convex/lib/recoveryTables.ts
   invented older keys or signers. It still never learns the key made at recovery, and anything published after it was removed
   stays out of its reach. To limit this, the desktop suggests making a new recovery key once a machine has been removed since
   the current one was made (`removedSince`).
-- **An outdated recovery envelope.** If no trusted machine refreshed it after the last renewal (for example, the last renewal
+- **An outdated recovery envelope.** If no linked machine refreshed it after the last renewal (for example, the last renewal
   came from an old Kiln), recovery opens the newest sealed generation. It then says that anything encrypted after that can't be
   read.
 - **A forgotten signer.** A removed signer that no history writer knew about is not carried forward. Its releases do not verify

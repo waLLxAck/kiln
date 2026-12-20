@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { CLOUD_LIMITS, ENROLLMENT_REQUEST } from '../protocol/cloud';
+import { limitedReport, newMachines } from './machine-access';
 
 const b64 = (length: number) => z.string().regex(/^[A-Za-z0-9_-]+$/).length(Math.ceil((length * 4) / 3));
 const id = z.string().regex(/^[a-z0-9]{10,64}$/);
@@ -61,8 +62,12 @@ export const beginAnswer = z.strictObject({ inventoryId: id });
 
 export const skillLocations = ['agents', 'claude', 'codex', 'copilot'] as const;
 export const locationSchema = z.enum(skillLocations);
-/** A device's label (chosen by the person, never the hostname), platform and Kiln version. */
-export const profileSchema = z.strictObject({ schemaVersion: z.literal(1), name: z.string().trim().min(1).max(80), platform: z.enum(['win32', 'darwin', 'linux']).or(z.string().max(20)), appVersion: z.string().max(40) });
+/**
+ * A device's label (chosen by the person, never the hostname), platform and Kiln version. `newMachines` is the account's choice
+ * about approving new machines as this device knows it (machine-access.ts). Left out until someone changes it, because Kiln 0.31
+ * and earlier can't read a profile that has it.
+ */
+export const profileSchema = z.strictObject({ schemaVersion: z.literal(1), name: z.string().trim().min(1).max(80), platform: z.enum(['win32', 'darwin', 'linux']).or(z.string().max(20)), appVersion: z.string().max(40), newMachines: newMachines.optional() });
 export type DeviceProfile = z.infer<typeof profileSchema>;
 
 const copyState = z.enum(['installed', 'outdated', 'changed', 'external']);
@@ -110,6 +115,8 @@ export const inventorySchema = z.strictObject({
   }).optional(),
 });
 export type InventoryPayload = z.infer<typeof inventorySchema>;
+/** What a device uploads: its report for every linked machine, or one only some of them can open (machine-access.ts). */
+export const reportSchema = z.discriminatedUnion('schemaVersion', [inventorySchema, limitedReport]);
 
 /**
  * This machine's own personal-location inventory, worked out by the backend worker (DeploymentService.cloudInventory). It never
