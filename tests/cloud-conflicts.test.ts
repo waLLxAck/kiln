@@ -244,6 +244,13 @@ test('changed bundled files, secret material and private paths cannot reach the 
   const held = await privatePath.compare();
   assert.match(held.aiBlocked, /private paths/); assert.match(held.askBlocked, /private paths/);
   await assert.rejects(privatePath.conflicts.call('cloudConflict.ask', { token: held.token, confirm: true }), { code: 'SENSITIVE' });
+  // What changed? is told the title and gets every file, compiled ones too.
+  const titled = fixture(t), compiled = fixture(t), clean = fixture(t);
+  edit(titled.wb, titled.itemId, r => { r.title = '/Users/Example/private/work'; });
+  edit(compiled.wb, compiled.itemId, r => { r.files['tool.pyc'] = Buffer.from('\0\x01/home/example/project/tool.py\0').toString('base64'); });
+  edit(clean.wb, clean.itemId, r => { r.files['tool.pyc'] = Buffer.from('\0\x01tool.py\0').toString('base64'); });
+  assert.match((await titled.compare()).askBlocked, /private paths/); assert.match((await compiled.compare()).askBlocked, /private paths/);
+  assert.equal((await clean.compare()).askBlocked, '');
 });
 
 test('an edit made from the current Cloud version is compared with it, not called a conflict without an original', async t => {
@@ -312,6 +319,19 @@ test('an edit made against another Cloud version is an ordinary draft that claim
     compareAccept: (_: unknown, save: Function) => save({ content: body('edited'), files: f.cloud.authoring.files, summary: 'Edited' }, { itemId: f.itemId, revision: f.local.revision }) } as unknown as AgentService;
   const saved = acceptCloudEdit(agent, f.router, { id: 'any', summary: 'Edited', fingerprint: 'current', draft });
   assert.equal(f.wb.getRevision(f.itemId).content, body('edited'));
+  approve(f.wb, f.itemId);
+  assert.equal(f.router.cloudLocal.conflictBase({ libraryId, itemId: f.itemId, revision: saved.revision }), null);
+});
+
+test('an edit that takes Cloud’s bundled files is an ordinary draft, and one of another skill is refused', async t => {
+  const f = fixture(t, { changedFile: true }), other = f.wb.create({ title: 'Other', kind: 'skill', content: body('other') });
+  const draft = { expect: f.local.revision, bundle: f.cloud } as unknown as Parameters<typeof acceptCloudEdit>[2]['draft'];
+  const agent = (item: { id: string; revision: string }) => ({ job: () => ({ itemId: item.id, revision: item.revision, compare: { targetId: 'cloud', label: '', fingerprint: 'current' } }),
+    compareAccept: (_: unknown, save: Function) => save({ content: body('edited'), files: f.cloud.authoring.files, summary: 'Edited' }, { itemId: item.id, revision: item.revision }) }) as unknown as AgentService;
+  assert.throws(() => acceptCloudEdit(agent(other), f.router, { id: 'any', summary: 'Edited', fingerprint: 'current', draft }), { code: 'PREVIEW_STALE' });
+  assert.equal(f.wb.getItem(other.id).revision, other.revision);
+  const saved = acceptCloudEdit(agent({ id: f.itemId, revision: f.local.revision }), f.router, { id: 'any', summary: 'Edited', fingerprint: 'current', draft });
+  assert.deepEqual(f.wb.getRevision(f.itemId).files, f.cloud.authoring.files);
   approve(f.wb, f.itemId);
   assert.equal(f.router.cloudLocal.conflictBase({ libraryId, itemId: f.itemId, revision: saved.revision }), null);
 });

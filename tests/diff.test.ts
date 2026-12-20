@@ -48,6 +48,13 @@ test('two long unrelated texts are one replaced by the other, without holding th
   assert.ok(performance.now() - started < 15_000, 'bounded, even on a busy machine');
 });
 
+test('a long file only one version has shows no line for the other', () => {
+  for (const [before, after, kind] of [['', 'x\n'.repeat(4001), 'added'], ['x\n'.repeat(4001), '', 'removed']] as const) {
+    const { rows } = buildDiff(before, after);
+    assert.equal(rows.length, 4001); assert.ok(rows.every(row => row.kind === kind));
+  }
+});
+
 test('word marks are skipped when the replaced text is unrelated, and a missing final newline is not a change', () => {
   assert.equal(markWords('alpha beta gamma\n', 'completely different words here\n'), null);
   const marks = markWords('keep this word\nand this line\n', 'keep that word\nand this line\n');

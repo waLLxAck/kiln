@@ -262,6 +262,8 @@ test('portable checks: a URL with a password is a finding unless its host is a r
     'https://user:hunter2@acme.com/?next=maps.example', 'https://user:hunter2@example.com${SUFFIX}/x', 'https://user:hunter2@example.com{suffix}/x',
     // The reserved name is part of an unescaped password, or one host of several.
     'postgres://user:hunter2@example.com@db.acme.com/app', 'postgres://user:hunter2@example.com/9@db.acme.com/app', 'mongodb://user:hunter2@a.example:27017,db.acme.com:27017/app',
+    // Too much text after the reserved name to tell whether a later `@` names the real host.
+    'https://user:hunter2@example.com]' + 'a'.repeat(200) + '@db.acme.com/app',
     // A real one next to an example is still found.
     'https://user:secret@maps.example,https://ada:hunter2@acme.com',
   ]) assert.equal(flagged(text), 1, text);
