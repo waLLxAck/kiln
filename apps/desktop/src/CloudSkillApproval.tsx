@@ -137,7 +137,7 @@ export async function approveRevision<T>(item: Revision, displayed: ApprovalView
     return row;
   };
   const row = await check();
-  // Take Cloud and Keep as draft can leave the exact signed revision awaiting local approval.
+  // Use this version (Kiln Cloud’s) and Keep as draft can leave the exact signed revision awaiting local approval.
   // The legacy publisher also skips received and identical revisions. Keep every prior choice intact.
   if (row?.local?.revision === item.revision && matchesShared(row))
     return { value: await local(), note: ' The shared version and machine assignments are unchanged.' };

@@ -1,4 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads';
+import { acceptCloudEdit } from './cloud-edit';
 import { AgentService } from '../../packages/agent/service';
 import { runFinished } from '../../packages/agent/run-notice';
 import { Workbench } from '../../packages/domain/workbench';
@@ -69,7 +70,7 @@ function dispatch(request: WorkerRequest) {
       if (request.method === 'rpc' && ['settings.distill', 'settings.youtube'].includes(request.args[0]) && request.args[2] !== wb.canonical) {
         throw new WorkbenchError('LIBRARY_CHANGED', 'The library changed meanwhile.');
       }
-      if (request.method === 'rpc' && ['agent.start', 'agent.capture', 'agent.chat', 'agent.compare'].includes(request.args[0]) && router.clients.installing) throw new Error('Wait for the CLI installation or update to finish before starting an agent.');
+      if (request.method === 'rpc' && ['agent.start', 'agent.capture', 'agent.chat', 'agent.compare', 'cloudLocal.compare'].includes(request.args[0]) && router.clients.installing) throw new Error('Wait for the CLI installation or update to finish before starting an agent.');
       if (request.method === 'attach') {
         if (agent.running || agent.queued) throw new Error('Wait for or cancel active Codex runs before changing libraries.');
         if (router.publisher.busy) throw new Error('An approval is still being pushed to GitHub. Wait for it to finish before changing libraries.');
@@ -87,6 +88,9 @@ function dispatch(request: WorkerRequest) {
       else if (request.method === 'rpc' && request.args[0] === 'agent.chat') data = agent.chat(request.args[1]);
       // What changed?: the agent reads the same comparison the dialog shows, read again now, and again if the turn waits for a slot.
       else if (request.method === 'rpc' && request.args[0] === 'agent.compare') { const read = async () => (await router.call('deploy.compare', { ...request.args[1], full: true })) as Comparison; data = agent.compare(request.args[1], await read(), read); }
+      // The same about this machine's version and Kiln Cloud's, which only the main process can open: it sends the comparison it verified.
+      else if (request.method === 'rpc' && request.args[0] === 'cloudLocal.compare') { const { comparison, ...turn } = request.args[1]; data = agent.compare(turn, comparison); }
+      else if (request.method === 'rpc' && request.args[0] === 'cloudLocal.compareAccept') data = acceptCloudEdit(agent, router, request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.compareThread') data = agent.compareThread(request.args[1]);
       else if (request.method === 'rpc' && request.args[0] === 'agent.exportSession') data = agent.exportSession(request.args[1].id);
       else if (request.method === 'rpc' && request.args[0] === 'agent.jobs') data = agent.list();

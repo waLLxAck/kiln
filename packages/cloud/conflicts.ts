@@ -11,21 +11,24 @@ import { runClaude } from '../agent/claude';
 import type { CloudLocal } from '../domain/cloud-local';
 import { validateContent } from '../domain/content';
 import { privateTextLabel, scanFindings } from '../domain/portable';
+import { compareFiles } from '../deployment/compare-files';
+import type { Comparison } from '../deployment/service';
+import { comparisonFingerprint } from '../agent/compare';
 import { idSchema, type ItemDetail, type Revision } from '../protocol/schema';
 import { digest } from '../storage/files';
 import type { PortableBundle } from './bundles';
-import type { ConflictPreview, ConflictSave, ConflictSuggestion, ConflictVersion } from './conflict-contract';
+import type { ConflictAccept, ConflictAsk, ConflictPreview, ConflictSave, ConflictSuggestion, ConflictVersion } from './conflict-contract';
 import { hasMarkers, MAX_CONFLICT_CHARS, mergeResult, mergeSkill } from './conflict-merge';
 import type { GuidedSync } from './guided';
 import type { GuideState } from './guided-contract';
 import { SyncError, type CloudSync, type ReleaseView, type SyncDeps } from './sync';
 import { connectionKey } from './vault';
 
-type Provider = ReturnType<CloudLocal['conflictProvider']>;
+type Provider = Omit<ReturnType<CloudLocal['conflictProvider']>, 'edits'>;
 type History = Awaited<ReturnType<CloudSync['history']>>;
 type Deps = SyncDeps & { sync: CloudSync; guide: GuidedSync; runSuggestion?: (input: RunInput) => Promise<unknown> };
 type Review = {
-  scope: Scope; view: ConflictPreview; bundle: PortableBundle; provider: Provider;
+  scope: Scope; view: ConflictPreview; bundle: PortableBundle; provider: Provider; files: Record<string, string>;
   head: string; guide: string; current: boolean; expires: number; busy: boolean;
 };
 type Scope = { key: string; transport: object; epoch: number; library: string; device: string };
@@ -34,6 +37,8 @@ const REVIEW_TTL = 15 * 60_000;
 const content = z.string().max(MAX_CONFLICT_CHARS);
 const preview = z.strictObject({ itemId: idSchema, releaseId: token.optional() });
 const suggest = z.strictObject({ token, hunk: z.number().int().nonnegative(), confirm: z.literal(true) });
+const ask = z.strictObject({ token, question: z.string().max(4000).optional(), conversationId: idSchema.optional(), confirm: z.literal(true) });
+const accept = z.strictObject({ token, id: idSchema, summary: z.string().trim().max(500), confirm: z.literal(true) });
 const save = z.strictObject({
   token, confirm: z.literal(true),
   decision: z.union([
@@ -57,13 +62,18 @@ function version(revision: string, value: PortableBundle['authoring']): Conflict
   return { revision, content, metadata };
 }
 
+/** SKILL.md and the bundled files, as the installed-copy comparison names them. */
+const filesOf = (value: { content: string; files: Record<string, string> }) => ({ 'SKILL.md': Buffer.from(value.content).toString('base64'), ...value.files });
+
 /** A retained release may have been a dismissed candidate. Follow only signed predecessor links,
- * then walk the local parent chain. Stop at a gap or cycle instead of guessing from a timestamp. */
+ * then walk the local parent chain. Stop at a gap or cycle instead of guessing from a timestamp.
+ * The selected version counts too: an edit made here from it has it as its original, and only this side changed. */
 function commonRevision(detail: ItemDetail, releases: ReleaseView[], selected: string) {
   const local = new Map(detail.revisions.map(r => [r.hash, r]));
   const byId = new Map(releases.map(r => [r.releaseId, r]));
   const released = new Set<string>(), visited = new Set([selected]);
   let remote = byId.get(selected);
+  if (remote?.readable && remote.revision) released.add(remote.revision);
   while (remote?.prior && !visited.has(remote.prior)) {
     visited.add(remote.prior);
     remote = byId.get(remote.prior);
@@ -111,6 +121,13 @@ export class CloudConflicts {
     this.controller = undefined;
     this.held = undefined;
   }
+  /** A review ends after a while; asking about it starts that again. */
+  private extend(held: Review) {
+    held.expires = this.now() + REVIEW_TTL;
+    clearTimeout(this.expiry);
+    this.expiry = setTimeout(() => this.clear(), REVIEW_TTL);
+    this.expiry.unref();
+  }
   close() { this.closed = true; this.clear(); }
   libraryChanging() { this.changing = true; this.clear(); }
   libraryChanged() { this.changing = false; this.clear(); }
@@ -138,10 +155,13 @@ export class CloudConflicts {
     return state;
   }
   private async provider(scope: Scope) {
-    const provider = await this.deps.rpc('cloudLocal.conflictProvider', {}) as Provider;
+    return (await this.agent(scope)).provider;
+  }
+  private async agent(scope: Scope) {
+    const { edits, ...provider } = await this.deps.rpc('cloudLocal.conflictProvider', {}) as Provider & { edits: boolean };
     this.check(scope);
     if (!['codex', 'claude'].includes(provider.provider)) throw new SyncError('PROVIDER', 'Choose an agent in Settings.');
-    return provider;
+    return { provider, edits };
   }
 
   async call(method: string, input: unknown): Promise<unknown> {
@@ -151,16 +171,17 @@ export class CloudConflicts {
         if (z.strictObject({ token }).parse(input).token === this.held?.view.token) this.clear();
         return;
       }
-      if (method !== 'cloudConflict.save' && method !== 'cloudConflict.suggest') throw invalid();
-      const data = method === 'cloudConflict.save' ? save.parse(input) : suggest.parse(input);
+      const action = method === 'cloudConflict.save' ? { run: this.save, data: save.parse(input) } : method === 'cloudConflict.suggest' ? { run: this.suggest, data: suggest.parse(input) }
+        : method === 'cloudConflict.ask' ? { run: this.ask, data: ask.parse(input) } : method === 'cloudConflict.accept' ? { run: this.accept, data: accept.parse(input) } : null;
+      if (!action) throw invalid();
       const held = this.held;
-      if (!held || data.token !== held.view.token || held.expires <= this.now()) throw stale();
+      if (!held || action.data.token !== held.view.token || held.expires <= this.now()) throw stale();
       if (held.busy) throw new SyncError('BUSY', 'Wait for the current review to finish.');
       held.busy = true;
       try {
         await this.recheck(held);
-        if ('hunk' in data) return await this.suggest(held, data);
-        return await this.save(held, data);
+        // Each pair above matches a method with its own checked input.
+        return await (action.run as (held: Review, data: unknown) => Promise<unknown>).call(this, held, action.data);
       } finally { held.busy = false; }
     } catch (error) {
       if (error instanceof SyncError) throw error;
@@ -214,21 +235,33 @@ export class CloudConflicts {
       original = version(base, ancestor);
       filesChanged ||= digest(ancestor.files) !== digest(bundle.authoring.files);
     }
-    const provider = await this.provider(scope);
+    const { provider, edits } = await this.agent(scope), release = releases.find(r => r.releaseId === chosen.releaseId);
     const blocked = filesChanged ? 'Bundled files changed. Review the complete file list in Cloud History. Kiln cannot safely combine these versions here.' : '';
-    const sensitive = [local, original, cloud].some(v => v && scanFindings(v.content, {}).length);
+    const sensitive = [local, original, cloud].some(v => v && scanFindings(v.content, {}).length), privatePaths = 'AI is unavailable because these versions may contain private paths.';
+    const sides = { changedAt: detail.revision.createdAt, savedAt: release?.publishedAt ? new Date(release.publishedAt).toISOString() : null, approved: detail.item.status === 'approved',
+      changed: !original ? 'unknown' : original.revision === cloud.revision ? 'installed' : original.revision === local.revision ? 'library' : 'both',
+      by: release?.byThisMachine ? 'this machine' : '' } as const;
     const view: ConflictPreview = {
       token: randomBytes(16).toString('hex'), original, local, cloud, variant: Boolean(variant), options, releaseId: chosen.releaseId,
       parts: mergeSkill(original?.content ?? null, local.content, cloud.content), fileCount: Object.keys(bundle.authoring.files).length,
       copy: separate(bundle, new Set(sync.rows.map(r => r.name))), blocked,
       provider: provider.provider === 'claude' ? 'Claude Code' : 'Codex' + (provider.model ? ' · ' + provider.model : ''),
-      aiBlocked: blocked || (sensitive ? 'AI is unavailable because these versions may contain private paths.' : ''),
+      aiBlocked: blocked || (sensitive ? privatePaths : ''),
+      // What changed? reads every file, so files count here as well as SKILL.md.
+      askBlocked: sensitive || [detail.revision, bundle.authoring].some(v => scanFindings('', v.files).length) ? privatePaths : '', canEdit: edits,
+      comparison: this.comparison(detail.revision, bundle, sides),
     };
     const current = history.tip?.releaseId === chosen.releaseId && !history.candidates.length;
-    this.held = { scope, view, bundle, provider, current, head: headStamp(history), guide: guideStamp(state, itemId), expires: this.now() + REVIEW_TTL, busy: false };
-    this.expiry = setTimeout(() => this.clear(), REVIEW_TTL);
-    this.expiry.unref();
+    this.held = { scope, view, bundle, provider, files: detail.revision.files, current, head: headStamp(history), guide: guideStamp(state, itemId), expires: 0, busy: false };
+    this.extend(this.held);
     return structuredClone(view);
+  }
+
+  /** Both versions in the shape of an installed-copy comparison, this machine's on the installed side, so the same window and agent read them. */
+  private comparison(local: { hash?: string; revision?: string; content: string; files: Record<string, string> }, bundle: PortableBundle,
+    { changed, by, changedAt, savedAt, approved }: Pick<Comparison, 'changedAt' | 'savedAt' | 'approved'> & Pick<NonNullable<Comparison['cloud']>, 'changed' | 'by'>, full = false): Comparison {
+    return { destination: '', revision: local.hash ?? local.revision!, exists: true, installedHash: 'cloud:' + bundle.revision, linkedTo: null, wrote: null, same: null, changedAt, savedAt, approved,
+      files: compareFiles(filesOf(bundle.authoring), filesOf(local), full), cloud: { revision: bundle.revision, changed, by } };
   }
 
   private async recheck(held: Review) {
@@ -278,6 +311,31 @@ export class CloudConflicts {
       if (this.controller === controller) this.controller = undefined;
       fs.rmSync(folder, { recursive: true, force: true });
     }
+  }
+
+  /** "What changed?" about both versions, or a follow-up: the same conversation as for an installed copy, kept in this machine's private run records. */
+  private async ask(held: Review, { question, conversationId }: ConflictAsk) {
+    const { scope, view, bundle, files } = held, { comparison } = view;
+    if (view.askBlocked) throw new SyncError('SENSITIVE', view.askBlocked);
+    this.extend(held);
+    const job = await this.deps.rpc('cloudLocal.compare', { itemId: bundle.item, targetId: 'cloud', label: 'Kiln Cloud', ...(question ? { question } : {}), ...(conversationId ? { conversationId } : {}),
+      comparison: this.comparison({ ...view.local, files }, bundle, { ...comparison, ...comparison.cloud! }, true) });
+    this.check(scope);
+    return job;
+  }
+
+  /** Saves the version that conversation edited, as a merge of the two it was shown: a draft that records which Cloud version it took into account. */
+  private async accept(held: Review, { id, summary }: ConflictAccept) {
+    const { scope, view, bundle } = held, libraryId = this.deps.sync.libraryId();
+    if (!libraryId) throw stale();
+    const saved = await this.deps.rpc('cloudLocal.compareAccept', { id, summary, fingerprint: comparisonFingerprint(view.comparison), draft: {
+      expectedLibrary: scope.library, expect: view.local.revision, releaseId: view.releaseId, bundle, libraryId, current: held.current,
+      mode: 'merge', metadata: 'local', title: view.local.metadata.title, confirm: true,
+    } });
+    this.clear();
+    try { this.check({ ...scope, epoch: scope.epoch + 1 }); } catch { return saved; }
+    await this.deps.sync.refreshLocal().catch(() => {});
+    return saved;
   }
 
   private async save(held: Review, { decision }: ConflictSave) {

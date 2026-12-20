@@ -47,6 +47,8 @@ export type AgentStep = { id: string; at: string; kind: 'status' | 'message' | '
 export type AgentUsage = { input: number; cached: number; output: number; reasoning: number };
 /** An edited version a What changed? turn built in proposal/, against the library revision the turn was about. `invalid`: it has no SKILL.md, or Kiln cannot keep it. */
 export type CompareProposal = { changes: TuneProposal['changes']; skipped: string[]; state: 'ready' | 'unchanged' | 'invalid' | 'accepted' | 'discarded'; problem?: string; /** The draft revision an accepted version became. */ revision?: string };
+/** What a What changed? conversation compares the library version with: the copy in one target, or the version in Kiln Cloud. */
+const comparedWith = z.union([idSchema, z.literal('cloud')]);
 /** The folder in a What changed? conversation where the agent builds an edited version. */
 const PROPOSAL = 'proposal';
 export type AgentJob = { /** Selected project and input stay in machine-private job records. */ workspace?: string; context?: string; conversationId?: string; lastActivityAt?: string; process?: { pid: number; running: boolean }; id: string; itemId: string; revision: string; kind: AgentKind; provider: RunProviderId; /** queued: waiting for a free slot (two runs go at once). */ status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; startedAt: string; finishedAt?: string; phase: string; /** Model slug actually requested or reported; empty until known. */ model: string; /** Reasoning effort requested; empty when the model default applies. */ effort: string; threadId?: string; usage?: AgentUsage; steps: AgentStep[]; trialId?: string; createdItemId?: string; /** Items a distillation created, in result order. */ createdItemIds?: string[]; /** Collection the distilled entries were filed under. */ collection?: string; /** Distillations: the entry types asked for, from Settings when the run started. Older runs asked for every type. */ entryTypes?: EntryType[]; /** Chat turns: the run whose CLI session this turn continued, when it exists on this machine. */ parentJobId?: string; /** Chat turns: what the user asked. */ question?: string; /** Library chat turns: what the user had open when asking. */ focus?: { itemId?: string; title?: string; collection?: string }; /** Chat turns: other library items the user added as context, at the revision that was sent. */ contextItems?: { itemId: string; title: string; revision: string }[]; /** Chat turns: items whose revision changed while the turn ran (`from` is null for items it created). The agent edits through Kiln's CLI, so this is how its edits are found. */ changes?: ChatChange[]; /** The CLI's own transcript of this session, saved privately beside the run. */ session?: { file: string; bytes: number }; /** Tune runs: the changes proposed and whether the user took them. */ tune?: TuneProposal; /** Compare turns: which copy was compared, the comparison's fingerprint when the turn started, and what the agent could do (compare.ts `CompareMode`). */ compare?: { targetId: string; label: string; fingerprint: string; mode?: CompareMode }; /** Compare turns that could edit: the edited version the agent left in proposal/, and whether the user took it. */ proposal?: CompareProposal; error?: string; result?: z.infer<typeof captureResult> | z.infer<typeof trialResult> | z.infer<typeof deriveResult> | DistillResult | RepoDistillResult | ChatResult | ScoreResult | TuneResult | CompareResult };
@@ -478,7 +480,7 @@ export class AgentService {
    * for a skill: then it may build an edited version in proposal/, read back after each turn as `proposal` for `compareAccept`.
    */
   compare(input: unknown, comparison: Comparison, read?: () => Promise<Comparison>) {
-    const data = z.object({ itemId: idSchema, targetId: idSchema, label: z.string().trim().max(200).default(''), question: z.string().max(4000).default(''), conversationId: idSchema.optional() }).parse(input);
+    const data = z.object({ itemId: idSchema, targetId: comparedWith, label: z.string().trim().max(200).default(''), question: z.string().max(4000).default(''), conversationId: idSchema.optional() }).parse(input);
     const question = data.question.trim(), item = this.wb.getItem(data.itemId);
     if ([...this.jobs.values()].some(j => j.kind === 'compare' && j.itemId === item.id && j.compare?.targetId === data.targetId && activeRun(j))) throw new Error('Wait for the current answer before asking again.');
     if (question && !data.conversationId) throw new Error('Ask What changed? first, then ask about the answer.');
@@ -515,7 +517,7 @@ export class AgentService {
         }
         const material = comparisonMaterial(current, { title: item.title, label: data.label }, { whole });
         writeComparison(workdir, current, material);
-        const prompt = question ? (resume ? compareFollowUpPrompt(question, undefined, undefined, mode) : compareFollowUpPrompt(question, first, material, mode)) : compareTurnPrompt(material, mode);
+        const cloud = Boolean(current.cloud), prompt = question ? (resume ? compareFollowUpPrompt(question, undefined, undefined, mode, cloud) : compareFollowUpPrompt(question, first, material, mode, cloud)) : compareTurnPrompt(material, mode, cloud);
         // Editing: write access to the conversation's own folder (Tune's profile; on Windows Codex runs unsandboxed, as for Tune and chat).
         // However the turn ends, even cancelled, proposal/ is read back: a turn that stopped half way may have changed it.
         try { return await this.runners[provider]({ folder, workdir, prompt, ...(question ? {} : { schema: z.toJSONSchema(compareResult) }), images: [], model: job.model, effort: job.effort, persist: true, resume, ...(edit ? { workspaceWrite: true } : whole ? { textOnly: true } : {}), timeoutMs: 15 * 60_000, signal: controller.signal, onStatus: phase => this.progress(job, phase), onProcess: (pid, running) => this.observeProcess(job, pid, running), onEvent: event => { this.observe(job, event); this.log('agent.progress', { jobId: job.id, type: event.type }); } }); }
@@ -562,14 +564,16 @@ export class AgentService {
   /**
    * Saves a What changed? edited version as one new draft revision of the skill (SKILL.md plus every bundled file in proposal/), only
    * on the library revision the turn was about, so an edit made since is never overwritten. The approved revision stays approved.
+   * `save` writes it another way: an edit made while comparing with Kiln Cloud also records which Cloud version it took into account.
    */
-  compareAccept(input: unknown) {
+  compareAccept(input: unknown, save?: (edited: { content: string; files: Record<string, string>; summary: string }, job: AgentJob) => { revision: string }) {
     const data = z.object({ id: idSchema, summary: z.string().trim().max(500).optional() }).parse(input);
     const { job, proposal, dir, before } = this.proposalJob(data.id, true);
     if (proposal.state !== 'ready') throw new Error(proposal.state === 'accepted' ? 'This edited version is already a draft.' : proposal.state === 'discarded' ? 'This edited version was discarded. Ask for the changes again.' : 'There is no edited version to save.');
     if (this.wb.getItem(job.itemId).revision !== job.revision) throw new WorkbenchError('REVISION_CONFLICT', 'The library version has changed since this edit was made. Ask for the changes again.');
     const after = readTunedSkill(dir, before, [SESSION_FILE]);
-    const updated = this.wb.update({ id: job.itemId, expect: job.revision, summary: data.summary || 'Edited with What changed?', value: { ...this.wb.authoring(job.itemId), content: after.content, files: after.files } });
+    const summary = data.summary || 'Edited with What changed?';
+    const updated = save ? save({ content: after.content, files: after.files, summary }, job) : this.wb.update({ id: job.itemId, expect: job.revision, summary, value: { ...this.wb.authoring(job.itemId), content: after.content, files: after.files } });
     job.proposal = { ...proposal, state: 'accepted', revision: updated.revision }; this.save(job);
     // Gone, so a later answer offers only what it builds anew.
     this.removeProposal(job, dir);
@@ -593,7 +597,7 @@ export class AgentService {
   }
   /** The latest "What changed?" conversation about one copy, oldest turn first, or none. */
   compareThread(input: unknown): AgentJob[] {
-    const data = z.object({ itemId: idSchema, targetId: idSchema }).parse(input);
+    const data = z.object({ itemId: idSchema, targetId: comparedWith }).parse(input);
     const turns = this.compareTurns(data.itemId, data.targetId);
     const latest = turns.filter(j => !j.question).at(-1);
     return latest ? turns.filter(j => j.conversationId === latest.conversationId) : [];

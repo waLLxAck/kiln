@@ -5,7 +5,7 @@ import { WorkbenchError } from '../../packages/domain/errors';
 /** Only explicit agent actions ask for consent; ordinary desktop mutations never invoke a model. */
 export function usesAgent(method: string, args: unknown) {
   const value = (args ?? {}) as Record<string, unknown>;
-  return method === 'agent.chat' || method === 'agent.start' || method === 'agent.compare'
+  return method === 'agent.chat' || method === 'agent.start' || method === 'agent.compare' || method === 'cloudConflict.ask'
     || method === 'agent.capture' && value.analyze !== false;
 }
 

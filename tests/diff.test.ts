@@ -39,6 +39,15 @@ test('long unchanged runs collapse to context lines around each change and the h
   assert.deepEqual(middle, ['context', 'context', 'context', 'context', 'removed', 'added', 'context', 'context', 'context', 'collapsed', 'context', 'context', 'context', 'removed', 'added', 'context', 'context', 'context', 'context', 'context']);
 });
 
+test('two long unrelated texts are one replaced by the other, without holding the window', () => {
+  const text = (word: string, n: number) => Array.from({ length: n }, (_, i) => `${word}${i} ${word}${i * 7} and some more ${word}`).join('\n') + '\n';
+  const started = performance.now(), model = buildDiff(text('a', 4500), text('b', 4500));
+  assert.deepEqual([...new Set(model.rows.map(r => r.kind))], ['removed', 'added']);
+  assert.equal(model.rows.length, 9000);
+  assert.equal(markWords(text('a', 400), text('b', 400)), null);
+  assert.ok(performance.now() - started < 15_000, 'bounded, even on a busy machine');
+});
+
 test('word marks are skipped when the replaced text is unrelated, and a missing final newline is not a change', () => {
   assert.equal(markWords('alpha beta gamma\n', 'completely different words here\n'), null);
   const marks = markWords('keep this word\nand this line\n', 'keep that word\nand this line\n');

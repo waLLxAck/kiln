@@ -24,11 +24,12 @@ type Props = {
   machines: () => void; onSaved: () => Promise<unknown>;
   /** Opens one copy's dialog (compare, keep, replace or remove) over this panel. Settles when it closes. */
   onResolve?: (itemId: string, targetId: string) => Promise<void>;
+  onOpenItem?: (itemId: string) => void;
 };
 
 /** Keep the current workspace mounted. Every panel and conflict preview is scoped to the
  * library and enrollment by App's key. Opening the panel reads existing state only. */
-export function CloudQuick({ state, error, machines, onSaved, onResolve }: Props) {
+export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenItem }: Props) {
   const { guide, view, rows, refresh } = useCloudOverview();
   const activity = useMemo(() => guide && view ? cloudActivity(guide, rows) : null, [guide, view, rows]);
   const [open, show] = useState(false), [conflict, compare] = useState('');
@@ -110,7 +111,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve }: Props
       {count ? <span className="nav-count">{count}</span> : reviewing ? <Loader2 className="spin" /> :
         attention ? <TriangleAlert /> : managed && online && !readOnly && activity ? <Check className="cloud-quick-ok" /> : null}
     </button>
-    {open && (row && online && !readOnly ? <CloudConflict row={row} onClose={() => compare('')} onSaved={() => {
+    {open && (row && online && !readOnly ? <CloudConflict row={row} onOpenItem={onOpenItem && (id => { close(); onOpenItem(id); })} onClose={() => compare('')} onSaved={() => {
       compare(''); void onSaved().then(refresh);
     }} /> : <Modal title="Kiln Cloud" subtitle={ready ? checkedAt(view?.refreshedAt) : summary} onClose={close}>
       <div className="cloud-quick-body">

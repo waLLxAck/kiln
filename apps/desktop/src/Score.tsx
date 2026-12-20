@@ -100,11 +100,11 @@ const reviews = {
  * An edited skill, file by file against the revision it started from, with the run's report: what a Tune run proposes, or (`source`
  * compare) the edited version a What changed? answer built. Accept saves one draft revision.
  */
-export function TuneReview({ jobId, source = 'tune', onClose, onAccepted }: { jobId: string; source?: keyof typeof reviews; onClose: () => void; onAccepted: () => void }) {
+export function TuneReview({ jobId, source = 'tune', accept: save, onClose, onAccepted }: { jobId: string; source?: keyof typeof reviews; /** Saves the accepted version instead of the source's own call. */ accept?: (edit: { id: string; summary: string }) => Promise<unknown>; onClose: () => void; onAccepted: () => void }) {
   const copy = reviews[source];
   const [error, setError] = useState(''), [open, setOpen] = useState<string | null>(null), [busy, setBusy] = useState(false), [summary, setSummary] = useState('');
   const reading = useLoad(async () => { const p = await api<Proposal>(copy.proposal, { id: jobId }); setSummary(copy.note(p).slice(0, 500)); setOpen(p.files.find(f => f.status !== 'same')?.path ?? null); return p; }, [jobId, source]), data = reading.data;
-  const act = (accept: boolean) => { setBusy(true); setError(''); void api(accept ? copy.accept : copy.discard, { id: jobId, ...(accept ? { summary } : {}) }).then(() => { if (accept) onAccepted(); onClose(); }).catch(e => { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }); };
+  const act = (accept: boolean) => { setBusy(true); setError(''); void (accept ? save ? save({ id: jobId, summary }) : api(copy.accept, { id: jobId, summary }) : api(copy.discard, { id: jobId })).then(() => { if (accept) onAccepted(); onClose(); }).catch(e => { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }); };
   const differing = data?.files.filter(f => f.status !== 'same') ?? [];
   return <Modal title={copy.title} subtitle={data ? `From revision ${shortHash(data.revision)}` : undefined} onClose={onClose} wide>
     <InlineError error={error} />

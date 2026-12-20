@@ -776,11 +776,15 @@ A report tells your other machines which skill folders this machine has and in w
 
 In **Machines → Skills in Kiln Cloud**, choose **Needs a look** to find differences. If you edited an installed file outside Kiln, use **Compare… → Keep this version** on the skill page to bring that edit into your library first.
 
-Use **Compare changes…** on a conflicting or customized skill. Kiln compares **This machine**, **Original** and **Kiln Cloud**. Without a verified original, review the whole text together.
+Use **Compare changes…** on a conflicting or customized skill. It opens the same window as comparing an installed copy: **This machine** on the left, **Kiln Cloud** on the right, when each was made, which is newer, and every file that differs side by side.
 
-1. **Merge changes** combines independent edits to `SKILL.md`. For each overlapping section choose **Use local**, **Use Cloud**, **Use both** or **Edit manually**. Remove all Git conflict markers. If bundled files changed, inspect them in **History…**. The text editor can preserve unchanged attachments only.
-2. For an optional suggestion, choose **Resolve with AI** and confirm for that section. Your configured agent receives its original, local and Cloud text and whether the skill is customized. Kiln sends no attachments. Compare the suggestion and choose **Use suggestion for review** or **Discard suggestion**.
-3. Check the skill details and **Result compared with local**. Tick the review checkbox and choose **Save local draft**. Approve the skill separately in **Library** before use. **Keep local** preserves a customization or pauses incoming sync here for an ordinary skill. Resume with **Sync on this machine**.
+1. **What changed?** asks your configured agent to explain the differences in plain words and recommend a side. Ask follow-up questions in the same panel. With **What changed? can edit** on, ask for a change and review the edited version before it is saved as a draft. Kiln asks before your agent first reads versions in a session, and keeps this off when any file may contain private paths.
+2. **Keep this version** pauses incoming sync of the skill here, or leaves a customization as it is. Resume with **Sync on this machine**. If Kiln Cloud has nothing newer than what your draft was made from, there is nothing to resolve: the button opens the skill in **Library** to approve. **Use this version** saves Kiln Cloud's version as a local draft.
+3. When both sides changed, **What this machine changed** and **What Kiln Cloud changed** show each side against the original they both started from.
+4. **Combine them** keeps changes that don't overlap. For each place that does, choose **Use this machine's**, **Use Kiln Cloud's**, **Use both**, **Edit manually** or **Resolve with AI**, which asks before sending that place to your agent. Without a verified original, you choose at every place that differs. Check **Result**, then **Save combined draft**. If bundled files changed, inspect them in **History…** instead.
+5. **Keep both as separate skills** adds Kiln Cloud's version as a skill of its own.
+
+Everything saved here is a draft. Approve it in **Library** before use.
 
 - **Two machines publish at once.** The later publication waits beside the current version. **Compare versions…** shows both with their machine and time. **Review…** either, **Make current** for the one you want and **Set aside** the other, which stays in **History…**. Saving a merged draft leaves that account decision open.
 - **Withdraw from Kiln Cloud** stops offering a version for new installs. Copies already installed stay, and the version stays stored and keeps counting toward your storage. Publishing again over a withdrawal needs **replace the withdrawal** ticked, so an old publication can't undo it by accident.

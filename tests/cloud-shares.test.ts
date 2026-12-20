@@ -247,6 +247,27 @@ test('portable checks: a file under SKILL.md, synthetic provider keys, webhook s
   assert.deepEqual(Object.keys(scrubbed.value.files).sort(), ['.env.example', 'id_ed25519.pub', 'notes.md']);
 });
 
+test('portable checks: a URL with a password is a finding unless its host is a reserved example that can never be real', () => {
+  const flagged = (text: string) => scanFindings(text, {}).filter(f => f.kind === 'connection-string').length;
+  for (const text of [
+    "url: 'https://user:secret@maps.example/?key=map-secret&x=42#fragment'", 'https://user:secret@maps.example', 'See https://user:secret@example.com.', '[docs](https://user:secret@www.example.org)',
+    'postgres://user:secret@db.example.net:5432/app', 'HTTPS://user:secret@API.EXAMPLE.COM/v1', 'redis://user:secret@cache.test:6379', 'amqp://user:secret@queue.invalid, then',
+    'https://user:secret@maps.example @ada', 'https://user:secret@maps.example https://user:secret@example.com/x', '`https://user:secret@maps.example`',
+  ]) assert.equal(flagged(text), 0, text);
+  for (const text of [
+    // Real hosts, and local ones, where a password can be real.
+    'postgres://user:hunter2@db.acme.com/app', 'postgres://user:hunter2@localhost:5432/app', 'postgres://user:hunter2@10.0.0.4/app', 'postgres://user:hunter2@test:5432/app', 'postgres://user:hunter2@example/app',
+    // Names that only look reserved.
+    'https://user:hunter2@example.com.acme.io', 'https://user:hunter2@notexample.com', 'https://user:hunter2@my-example.com/x', 'https://user:hunter2@example.community', 'https://user:hunter2@db.testing/x',
+    'https://user:hunter2@acme.com/?next=maps.example', 'https://user:hunter2@example.com${SUFFIX}/x', 'https://user:hunter2@example.com{suffix}/x',
+    // The reserved name is part of an unescaped password, or one host of several.
+    'postgres://user:hunter2@example.com@db.acme.com/app', 'postgres://user:hunter2@example.com/9@db.acme.com/app', 'mongodb://user:hunter2@a.example:27017,db.acme.com:27017/app',
+    // A real one next to an example is still found.
+    'https://user:secret@maps.example,https://ada:hunter2@acme.com',
+  ]) assert.equal(flagged(text), 1, text);
+  assert.deepEqual(scanFindings('https://user:secret@maps.example/a\npostgres://ada:hunter2@db.acme.com/app', {}).map(f => [f.kind, f.line]), [['connection-string', 2]]);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // Server
 

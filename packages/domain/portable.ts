@@ -248,6 +248,12 @@ export type Finding = {
   excerpt: string;
 };
 const CREDENTIAL_FILE = /(?:^|\/)(?:\.env(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx|jks|keystore|ppk|asc|gpg)|id_(?:rsa|dsa|ecdsa|ed25519)|\.npmrc|\.pypirc|\.netrc|\.git-credentials|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml)|\.aws\/credentials|service[-_]account[^/]*\.json)$/i;
+/**
+ * A host nobody can own (RFC 2606, RFC 6761), as documentation and tests write it: a password for it opens nothing. A bare `test`
+ * or `example` can be a machine on a local network, so a name before the ending is required. The whole host must be reserved,
+ * and no later `@` may follow: then this one could be part of an unescaped password, with the real host after it.
+ */
+const EXAMPLE_HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,10}(?:example|test|invalid)|(?:[a-z0-9-]{1,63}\.){0,10}example\.(?:com|net|org))(?::\d{1,5})?[.,;:]*(?=$|[\s/?#'"\x60)<>\]}|\\])(?![^\s'"]{0,200}@)`;
 const TOKEN_PATTERNS: { kind: Finding['kind']; label: string; pattern: RegExp }[] = [
   { kind: 'private-key', label: 'Private key', pattern: /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/g },
   { kind: 'token', label: 'AWS access key', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
@@ -268,7 +274,7 @@ const TOKEN_PATTERNS: { kind: Finding['kind']; label: string; pattern: RegExp }[
   { kind: 'token', label: 'Google OAuth client secret', pattern: /\bGOCSPX-[A-Za-z0-9_-]{20,200}/g },
   { kind: 'token', label: 'Webhook URL', pattern: /\bhttps:\/\/(?:hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]{12,200}|(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{5,30}\/[A-Za-z0-9_-]{20,200})/g },
   { kind: 'token', label: 'JSON web token', pattern: /\beyJ[A-Za-z0-9_-]{10,2000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,2000}/g },
-  { kind: 'connection-string', label: 'Connection string with a password', pattern: /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@'"]{1,100}:[^\s@/'"]{3,200}@[^\s'"]{1,200}/gi },
+  { kind: 'connection-string', label: 'Connection string with a password', pattern: new RegExp(String.raw`\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@'"]{1,100}:[^\s@/'"]{3,200}@(?!${EXAMPLE_HOST})[^\s'"]{1,200}`, 'gi') },
   { kind: 'personal-path', label: 'Path in a home folder', pattern: /(?:\/(?:home|Users)\/[A-Za-z0-9._-]{1,64}\/|[A-Za-z]:\\(?:Users|Documents and Settings)\\[^\\\s]{1,64}\\)/g },
 ];
 const ASSIGNMENT = /\b(?:api[_-]?key|api[_-]?token|access[_-]?key|secret(?:[_-]?key)?|client[_-]?secret|(?:auth|access|refresh|session|id|bearer)[_-]?token|token|passw(?:or)?d|pwd|x-amz-(?:signature|credential|security-token)|sig)["']?\s*[:=]\s*["']?([A-Za-z0-9_\-/+=.~!@#%^&*]{12,200})/gi;

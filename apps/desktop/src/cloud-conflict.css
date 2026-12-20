@@ -1,36 +1,34 @@
-.modal.wide:has(.cc-review) { width: min(1120px, 96vw); }
-.cc-review, .cc-section, .cc-result, .cc-metadata, .cc-suggestion {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  overflow-wrap: anywhere;
-}
-.cc-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
-.cc-columns > div { min-width: 0; }
-.cc-columns > div + div { border-left: 1px solid var(--line); }
-.cc-columns > div:nth-child(2) { background: var(--subtle); }
-.cc-columns :is(h3, strong) { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
-.cc-columns :is(h3, strong) code { margin-left: auto; color: var(--text-2); font-weight: 400; }
-.cc-columns > div > :is(pre, span) { display: block; padding: 8px 10px; line-height: 1.6; overflow: auto; max-height: 250px; }
-.cc-review .diff { margin: 0; max-height: 340px; }
-.cc-columns .diff { border: 0; border-radius: 0; max-height: 250px; }
-.cc-columns .diff pre { padding: 0 10px; line-height: 1.6; min-height: 1.6em; }
-.cc-review .diff .removed { text-decoration: none; }
-.cc-review .field { margin: 0; }
-.cc-review .field textarea { font: 12px/1.6 var(--mono); white-space: pre-wrap; }
+/* Choosing between this machine's version and Kiln Cloud's (CloudConflictEditor.tsx). The window is compare.css; here is only what
+   combining the two adds. */
+.cc-review { overflow-wrap: anywhere; }
+.cc-review .field, .cc-review .notice { margin: 0; }
+.cc-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
 .cc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cc-tools [aria-pressed=true] { background: var(--accent-tint); border-color: var(--accent); color: var(--accent-text); }
-.cc-hint { background: var(--warn-bg); color: var(--warn); border-left: 3px solid var(--warn); padding: 8px 12px; }
-.cc-section, .cc-result, .cc-metadata { padding-top: 16px; border-top: 1px solid var(--line); }
-.cc-section > h3 { display: flex; gap: 12px; flex-wrap: wrap; }
-.cc-section > h3 span { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); }
-.cc-suggestion { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--accent-tint); }
-.cc-metadata table { width: 100%; text-align: left; table-layout: fixed; border-collapse: collapse; }
+.cc-tools > span { margin-right: 4px; font-size: 13px; color: var(--text-2); }
+.cc-review .button[aria-pressed=true] { background: var(--accent-tint); border-color: var(--accent); color: var(--accent-text); }
+.cc-review .cc-local { border-color: var(--copy-line); color: var(--copy); }
+.cc-review .cc-cloud { border-color: var(--lib-line); color: var(--lib); }
+.cc-review .cc-local[aria-pressed=true] { background: var(--copy-mark); border-color: var(--copy-solid); color: var(--text); }
+.cc-review .cc-cloud[aria-pressed=true] { background: var(--lib-mark); border-color: var(--lib-solid); color: var(--text); }
+/* The column that is neither side: the original in grey, a result in green. */
+.cc-original-left { --copy: var(--text-2); --copy-bg: var(--subtle); --copy-mark: var(--line-strong); --copy-solid: var(--muted); }
+.cc-original-right { --lib: var(--text-2); --lib-bg: var(--subtle); --lib-mark: var(--line-strong); --lib-solid: var(--muted); }
+.cc-result-right { --lib: var(--ok); --lib-bg: var(--ok-bg); --lib-mark: var(--ok-line); --lib-solid: var(--ok); }
+.choose-main > .split-diff, .cc-combine .split-diff { margin: 0; }
+.cc-combine, .cc-section, .cc-result, .cc-suggestion { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.cc-combine { gap: 14px; }
+.cc-combine p { margin: 0; }
+.cc-section { padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); }
+.cc-section.ready { border-color: var(--ok-line); }
+.cc-combine h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; font-size: 13.5px; }
+.cc-combine h3 span { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-weight: 500; }
+/* A place is shown on its own, so its lines have no numbers in the whole file. */
+.cc-section .split-no { font-size: 0; min-width: 0; }
+.cc-section details { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.modal .cc-section summary { display: list-item; margin: 0; }
+.cc-section details pre { margin: 6px 0 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--subtle); font: 12px/1.6 var(--mono); white-space: pre-wrap; max-height: 250px; overflow: auto; }
+.cc-suggestion { padding: 12px; border-left: 3px solid var(--accent); background: var(--accent-tint); }
+.cc-section .field textarea { font: 12px/1.6 var(--mono); white-space: pre-wrap; }
+.cc-metadata { width: 100%; margin: 4px 0 12px; text-align: left; table-layout: fixed; border-collapse: collapse; font-size: 12.5px; }
 .cc-metadata :is(th, td) { padding: 6px; vertical-align: top; border-bottom: 1px solid var(--line); }
-.cc-approve { display: flex; align-items: center; gap: 6px; }
-.cc-review .modal-actions { margin-top: 0; flex-wrap: wrap; }
-@media (max-width: 760px) {
-  .cc-columns { grid-template-columns: minmax(0, 1fr); }
-  .cc-columns > div + div { border-left: 0; border-top: 1px solid var(--line); }
-  .cc-review .modal-actions { justify-content: start; }
-}
+.cc-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; font-size: 13px; color: var(--text-2); }

@@ -213,7 +213,7 @@ export function MachinesView({ cloud: { state: cloud, guide, guideError, review 
     {peer && <RemoteMachineBar key={peer.id} machine={peer} perform={perform} onMessage={onMessage} />}
     {libraryView ? <CloudLibrary perform={perform} onMessage={onMessage} onOpenItem={itemId => onOpenItem?.(itemId)} onLibraryChanged={refresh} />
     : dashboard && connected ? <MachineDashboard key={session} state={connected} selected={selected} onSelect={setSelected}
-      remote={Boolean(remote)} perform={perform} onMessage={onMessage} refresh={refresh} />
+      remote={Boolean(remote)} perform={perform} onMessage={onMessage} refresh={refresh} onOpenItem={onOpenItem} />
     : cloudView ? <CloudCompare state={connected} selected={selected} /> : <>
 
     <div className="fleet-filters">
