@@ -42,20 +42,28 @@ export const requests = {
 
 /**
  * Which machine last changed what each assignment means here. Only the newest version of the map is kept in Kiln Cloud, signed
- * as a whole by its author, so a change made in a version this machine never read can be anyone's: `null`.
+ * as a whole by its author, so a change made in a version this machine never read can be anyone's: `null`. It counts as a change
+ * by every machine linked since, and `ask` when one of those may not change this machine, or has left and can't be asked about
+ * any more (`keyGeneration`: the library key is renewed whenever one is removed). Kept in a file of its own, which an older Kiln
+ * leaves as it is.
  */
-const assignments = z.strictObject({
-  version, rules: z.record(itemId, z.strictObject({ effect: z.string().max(40), by: z.string().min(1).max(64).nullable() })),
+export const assignments = z.strictObject({
+  version, keyGeneration: version,
+  rules: z.record(itemId, z.strictObject({ effect: z.string().max(40), by: z.string().min(1).max(64).nullable(), ask: z.literal(true).optional() })),
 });
 export type Assignments = z.infer<typeof assignments>;
+/** `keyGeneration`: the account's now. `open`: every linked machine may change this one. `lost`: there was a record that can't be read. */
+export type Linked = { keyGeneration: number; open: boolean; lost?: boolean };
 const effectOf = (rule: DistributionRule, device: string) => [assigned(rule, device) ? 'assigned' : 'not', rule.pending ? 'pending' : '', rule.variants[device] ? 'variant' : ''].join(' ').trim();
 /** The same record when nothing that matters here changed. `by`: who signed this version of the map. */
-export function attribute(old: Assignments | undefined, snapshot: { version: number; rules: Record<string, DistributionRule>; by: string | null }, device: string): Assignments {
-  if (old && old.version === snapshot.version) return old;
+export function attribute(old: Assignments | undefined, snapshot: { version: number; rules: Record<string, DistributionRule>; by: string | null }, device: string, linked: Linked): Assignments {
+  const { keyGeneration } = linked;
+  if (old && old.version === snapshot.version) return old.keyGeneration === keyGeneration ? old : { ...old, keyGeneration };
   const by = old && snapshot.version === old.version + 1 ? snapshot.by : null;
-  return { version: snapshot.version, rules: Object.fromEntries(Object.entries(snapshot.rules).map(([id, rule]) => {
+  const ask = !by && (!linked.open || (old ? old.keyGeneration !== keyGeneration : linked.lost));
+  return { version: snapshot.version, keyGeneration, rules: Object.fromEntries(Object.entries(snapshot.rules).map(([id, rule]) => {
     const effect = effectOf(rule, device), known = old?.rules[id];
-    return [id, known?.effect === effect ? known : { effect, by }];
+    return [id, known?.effect === effect ? known : { effect, by, ...(ask ? { ask: true as const } : {}) }];
   })) };
 }
 
@@ -67,7 +75,6 @@ export const savedGuide = z.strictObject({
   mappings: z.record(itemId, z.string().regex(/^[a-f\d]{32}$/)),
   managed: z.record(itemId, z.strictObject({ revision, targetIds, active: z.boolean() })),
   privateIds: z.record(itemId, z.literal(true)),
-  assignments: assignments.optional(),
 });
 export type SavedGuide = z.infer<typeof savedGuide>;
 export function initialGuide(): SavedGuide {

@@ -238,9 +238,9 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
         title={`Fingerprint ${m.keyId}${m.status === 'unverified' ? '\nLinked by a machine this one doesn’t know' : m.status === 'changed' ? '\nListed with different keys than before: not linked' : ''}`}>
         <span className="fleet-machine-icon">{m.status === 'changed' ? <ShieldAlert size={16} /> : <Laptop size={16} />}</span>
         <span className="fleet-machine-text"><b>{m.name}{m.status === 'unverified' && <AlertTriangle size={12} className="cloud-warn" aria-label="Not checked" />}</b>
-          <small>{m.status === 'pending' ? m.declined ? 'Not approved' : connected?.approval ? <>Wants to join · shows <code>{m.code}</code></> : 'Linking…' : m.status === 'changed' ? 'Keys changed · not linked' : <>{platformName(m.platform)} · {m.online ? <span className="fleet-live">online</span> : presence(m)}</>}</small></span>
+          <small>{m.status === 'pending' ? m.declined ? 'Not approved' : connected?.asking ? <>Wants to join · shows <code>{m.code}</code></> : 'Linking…' : m.status === 'changed' ? 'Keys changed · not linked' : <>{platformName(m.platform)} · {m.online ? <span className="fleet-live">online</span> : presence(m)}</>}</small></span>
       </button>
-      {m.status === 'pending' && connected?.approval && <>
+      {m.status === 'pending' && connected?.asking && <>
         <button className={`button ${m.declined ? '' : 'primary'} cloud-trust`} disabled={!connected.ready} title="Check that the new machine shows this code" onClick={() => trust(m)}><ShieldCheck size={14} />Approve…</button>
         {!m.declined && <button className="button cloud-trust" onClick={() => dontApprove(m)}>Don’t approve</button>}
       </>}

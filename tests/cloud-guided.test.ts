@@ -9,7 +9,7 @@ import { GuidedSync } from '../packages/cloud/guided';
 import { attribute, destinations } from '../packages/cloud/guided-policy';
 import type { MachineAccess } from '../packages/cloud/machine-access';
 import type { GuideApprovalInput, GuideBulkPreview, GuideChoice, GuidePreview, GuideSettings, GuideState } from '../packages/cloud/guided-contract';
-import { backend } from './cloud-fixture';
+import { backend, revoke } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
 import { approve, desk, edit, publish, skill, type Desk } from './cloud-sync-desk';
 import { selfId, until } from './cloud-machines';
@@ -1553,13 +1553,62 @@ test('what this machine does itself needs no access, and a version the other one
   assert.match(fs.readFileSync(a.copy('own-skill'), 'utf8'), /My own second edition/);
 });
 
+for (const open of [true, false]) test(`changes by a machine that may only view this one don’t go through once it has left, read before or after that (${open ? 'read before' : 'read after'})`, async t => {
+  const { a: guest, b: own, cloud } = await pair(t);
+  const id = own.create('kept-here');
+  const setup = await own.choose([{ itemId: id, action: 'core' }], true);
+  await own.call('dispatch', { version: setup.version, confirm: true });
+  await guest.join();
+  await guest.choose([{ itemId: id, action: 'receive' }], true);
+  const [guestId, ownId] = [guest.id(), own.id()];
+  own.m.service.setAccess({ deviceId: guestId, access: 'view' });
+  await own.refresh();
+  // While Kiln is closed here, the other machine unassigns the skill here in two versions, so the first one is never read.
+  own.guide.close();
+  for (const deviceIds of [[guestId, ownId], [guestId]]) {
+    const { version } = await guest.refresh();
+    await guest.call('scope', { version, itemId: id, scope: 'selected', deviceIds, confirm: true });
+  }
+  if (open) {
+    own.restart();
+    assert.equal((await own.refresh()).needsReview.length, 1, 'nobody can be named, and the machine that may not change this one is still linked');
+  }
+  guest.guide.close();
+  await revoke(cloud.t, 'user_ada', guestId);
+  await until(cloud, () => { const s = own.m.service.state(); return s.status === 'connected' && s.ready && !s.machines.some(m => m.id === guestId); }, 'it to leave', 8000);
+  if (!open) own.restart();
+  for (let i = 0; i < 5; i++) { await cloud.settle(3); await own.refresh(); }
+  const state = await own.refresh();
+  assert.deepEqual(state.needsReview.map(s => [s.itemId, s.action]), [[id, 'remove']]);
+  assert.match(state.needsReview[0].problem, /Another machine changed this/);
+  assert.ok(fs.existsSync(own.copy('kept-here')), 'nothing is removed without the person');
+  // Keeping that record apart from the sync choices lets an older Kiln read those.
+  const files = fs.readdirSync(own.m.folder), guide = files.find(f => f.startsWith('guide-'))!;
+  assert.ok(files.some(f => f.startsWith('authors-')));
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(own.m.folder, guide), 'utf8'))).sort(), ['managed', 'mappings', 'privateIds', 'settings', 'setup']);
+});
+
 test('a change nobody can be named for counts as every linked machine’s: attribution follows one version at a time', () => {
   const rule = (included: string[]) => ({ scope: 'selected' as const, included, excluded: [], pending: false, variants: {} });
-  const one = attribute(undefined, { version: 4, by: 'desk', rules: { x: rule(['me']) } }, 'me');
-  assert.equal(one.rules.x.by, null, 'assigned before this machine kept track');
-  const two = attribute(one, { version: 5, by: 'laptop', rules: { x: rule(['me', 'desk']), y: rule(['me']) } }, 'me');
+  const all = { keyGeneration: 1, open: true };
+  const one = attribute(undefined, { version: 4, by: 'desk', rules: { x: rule(['me']) } }, 'me', all);
+  assert.deepEqual(one.rules.x, { effect: 'assigned', by: null }, 'assigned before this machine kept track');
+  const two = attribute(one, { version: 5, by: 'laptop', rules: { x: rule(['me', 'desk']), y: rule(['me']) } }, 'me', all);
   assert.deepEqual([two.rules.x.by, two.rules.y.by], [null, 'laptop'], 'a change for another machine isn’t one here');
-  const three = attribute(two, { version: 7, by: 'desk', rules: { x: rule([]), y: rule(['me']) } }, 'me');
-  assert.deepEqual([three.rules.x.by, three.rules.y.by], [null, 'laptop'], 'version 6 was never read');
-  assert.equal(attribute(three, { version: 7, by: 'desk', rules: {} }, 'me'), three);
+  const skipped = { version: 7, by: 'desk', rules: { x: rule([]), y: rule(['me']) } };
+  const three = attribute(two, skipped, 'me', all);
+  assert.deepEqual([three.rules.x, three.rules.y.by], [{ effect: 'not', by: null }, 'laptop'], 'version 6 was never read');
+  assert.equal(attribute(three, { version: 7, by: 'desk', rules: {} }, 'me', all), three);
+
+  // Anyone linked meanwhile may have made it. One that may not change this machine, or that left, means the person decides.
+  for (const linked of [{ ...all, open: false }, { ...all, keyGeneration: 2 }]) {
+    const doubted = attribute(two, skipped, 'me', linked);
+    assert.equal(doubted.rules.x.ask, true);
+    assert.equal(attribute(doubted, { ...skipped, version: 8 }, 'me', all).rules.x.ask, true, 'remembered until it changes again');
+    assert.equal(attribute(two, { ...skipped, version: 6 }, 'me', linked).rules.x.ask, undefined, 'its author is known');
+  }
+  assert.equal(attribute(undefined, skipped, 'me', { ...all, lost: true }).rules.x.ask, true, 'a damaged record');
+  // Read again after a machine left, and unchanged: from then on only the ones still linked count.
+  const later = attribute(three, skipped, 'me', { ...all, keyGeneration: 2 });
+  assert.equal(attribute(later, { ...skipped, version: 9, rules: { x: rule(['me']) } }, 'me', { ...all, keyGeneration: 2 }).rules.x.ask, undefined);
 });

@@ -10,7 +10,8 @@ admission, key envelopes and rotation are unchanged. This slice adds three thing
 - **A recovery key.** This is a high-entropy secret the person saves offline as a file. It can make a new machine the library's
   key holder after every linked machine has been removed.
 - **A locked library.** When no linked machine is left, the library is never started again on its own. The person either
-  recovers it with the recovery key, or explicitly starts a new library after an irreversible warning.
+  recovers it with the recovery key, or explicitly starts a new library after an irreversible warning. Either way, new
+  machines need approval from then on, until the person turns that off: the account's earlier choice went with the old machines.
 
 The server stays a relay. It verifies signatures and permissions and stores ciphertext, but it never sees a library key, a
 recovery secret or the recovery file. Nothing the server sends is trusted unless the client can verify it itself.

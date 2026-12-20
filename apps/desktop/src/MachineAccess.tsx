@@ -72,7 +72,7 @@ function AccessDialog({ state, guide, focus, onClose, onMessage }: { state: Conn
       <input type="checkbox" role="switch" checked={state.approval} disabled={Boolean(busy) || !state.ready}
         onChange={event => { const required = event.target.checked; void run('approval', () => api('cloud.setApproval', { required })); }} />
       <span><strong>Require approval for new machines</strong>
-        <small>{state.approval ? 'A new machine waits until you approve it on one that’s already linked.' : 'A new machine links as soon as you sign in on it. It can view this one, but not change it.'} This applies to all your machines.</small></span>
+        <small>{state.approval ? 'A new machine waits until you approve it on one that’s already linked.' : state.asking ? 'Kiln can’t read yet what every linked machine uses, so a new machine waits for your approval here.' : 'A new machine links as soon as you sign in on it. It can view this one, but not change it.'} This applies to all your machines.</small></span>
     </label>
     <p className="muted small">Every linked machine can read your Kiln Cloud library, whatever you choose here. To stop that, remove the machine.</p>
     <InlineError error={error || state.error || ''} />

@@ -74,11 +74,11 @@ export function LockedLibrary({ library, keyId, perform, onMessage }: { library:
   const allow = (purpose: 'recover' | 'reset') => void perform(() => api('cloud.allowRecovery', { purpose }), 'Opened the account site. Allow this machine there, then come back.');
   const recover = () => void perform(async () => {
     const next = await api<CloudState>('cloud.recover');
-    if (next.status === 'connected') onMessage('Library recovered. Make a new recovery key if the old file might be exposed.');
+    if (next.status === 'connected') onMessage('Library recovered. New machines now need your approval; you can change that under “Access to this machine”. Make a new recovery key if the old file might be exposed.');
   });
   const startFresh = () => void perform(async () => {
     const next = await api<CloudState>('cloud.startFresh');
-    if (next.status === 'connected') onMessage('New library started. Make a recovery key for it next.');
+    if (next.status === 'connected') onMessage('New library started. New machines now need your approval; you can change that under “Access to this machine”. Make a recovery key for it next.');
   });
   return <div className="fleet-machine cloud-pending cloud-locked" role="status">
     <span className="fleet-machine-icon"><LockKeyhole size={16} /></span>

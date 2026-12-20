@@ -29,6 +29,7 @@ import { CloudError, CloudService, nameSchema } from '../../packages/cloud/servi
 import { convexTransport } from '../../packages/cloud/transport';
 import { AccessReader, billingUrl } from '../../packages/cloud/access';
 import { electronSecretBox } from '../../packages/cloud/vault';
+import { confirmOpenJoining } from './machine-dialogs';
 import { chooseRecoveryFile, confirmFreshStart, saveRecoveryFile } from './recovery-dialogs';
 import { reportTriggers } from '../../packages/fleet/triggers';
 import { inventoryRpc, paletteMayCall } from './call-policy';
@@ -612,11 +613,7 @@ if (singleInstance) void app.whenReady().then(async () => {
       return (await dialog.showMessageBox(main, { type: 'question', title: copy.title, message: copy.message, detail: `${copy.detail}\n\n${access}`, buttons: ['Cancel', copy.button], defaultId: 0, cancelId: 0 })).response === 1;
     },
     saveRecoveryFile: file => saveRecoveryFile(dialog, main, file),
-    confirmOpen: async () => (await dialog.showMessageBox(main, {
-      type: 'question', title: 'New machines', message: 'Let new machines join without approval?',
-      detail: 'Anyone who can sign in to your account can then link a machine, and it can read your Kiln Cloud library. This applies to all your machines.',
-      buttons: ['Cancel', 'Let them join'], defaultId: 0, cancelId: 0,
-    })).response === 1,
+    confirmOpen: waiting => confirmOpenJoining(dialog, main, waiting),
     onJoined: ({ name }) => notifyMachines('joined', `${name} joined your account. It can view this machine but not change it.`),
     onWaiting: ({ code }) => notifyMachines('joined', `A new machine wants to join your account. It shows the code ${code}.`),
     chooseRecoveryFile: () => chooseRecoveryFile(dialog, main),

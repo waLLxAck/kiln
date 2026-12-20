@@ -38,7 +38,7 @@ test('linked setup, Later, who may change this machine, joining, one batch revie
   const connected: Extract<CloudState, { status: 'connected' }> = {
     status: 'connected', name: 'Work laptop', keyId: 'local-key', account: 'w•••@example.com', ready: true, approval: false, online: true,
     machines: state.devices.map(d => ({ ...d, self: d.id === self, name: d.label, platform: 'linux', appVersion: '0.26.1', keyId: d.id,
-      lastSeenAt: 1, addedAt: 1, access: 'view', code: '0000-0000', sharing: null, status: 'trusted' })),
+      lastSeenAt: 1, addedAt: 1, access: 'view', code: '0000-0000', sharing: null, status: 'trusted', ...(d.label === 'Mac mini' ? { later: true as const } : {}) })),
     sharing: { enabled: false, locations: [], skills: [], excluded: [], later: false, sharedAt: null, status: 'off', removalPending: false },
     comparison: { rows: [], totals: { rows: 0, drift: 0, matching: 0, incomplete: 0, accountOnly: 0 } },
   };
@@ -172,9 +172,12 @@ test('linked setup, Later, who may change this machine, joining, one batch revie
     await expect(dialog).toContainText('can’t change this machine by itself yet');
     await expect(dialog).toContainText('encrypted status report');
     await skill('Apply removals my other machines request').uncheck();
-    // The machines already linked may change this one unless the person says otherwise, and nothing is saved before confirming.
+    // Machines linked before this one may change it unless the person says otherwise. One that joined later keeps the default.
+    // Nothing is saved before confirming.
     const level = (name: string) => dialog.getByRole('combobox', { name: `What ${name} can do to this machine` });
     await expect(level('Desktop')).toHaveValue('change');
+    await expect(level('Mac mini')).toHaveValue('view');
+    await level('Mac mini').selectOption({ label: 'Can change' });
     await level('Mac mini').selectOption({ label: 'Can view' });
     expect(access).toEqual([]);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1000, 650));

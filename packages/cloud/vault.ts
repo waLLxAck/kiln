@@ -127,6 +127,8 @@ export class Vault {
   }
   get file() { return path.join(this.folder, `device-${this.key}.bin`); }
   get settingsFile() { return path.join(this.folder, `settings-${this.key}.json`); }
+  /** What this machine keeps about the others (service.ts `Links`). A file of its own, which an older Kiln leaves as it is. */
+  get linksFile() { return path.join(this.folder, `links-${this.key}.json`); }
   /** Before files were named by deployment. Adopted when it decrypts and names this deployment; left alone otherwise. */
   private get legacyFile() { return path.join(this.folder, 'device.bin'); }
   unavailable() { return this.box.unavailable(); }

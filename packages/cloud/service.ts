@@ -44,7 +44,7 @@ import type { RequestDevice } from './requests';
 
 import { resolveCloudConfig, type CloudConfig, type CloudOrigins } from './origins.mjs';
 import { listenForEnrollment } from './enrollment-return';
-import { DEFAULT_ACCESS, joinCode, limitReport, machineAccess, newerChoice, newMachines, openLimited, OPEN, type LimitedReport, type MachineAccess, type NewMachines } from './machine-access';
+import { DEFAULT_ACCESS, joinCode, limitReport, machineAccess, newerChoice, newMachines, nextChoice, openLimited, OPEN, plausibleChoice, type LimitedReport, type MachineAccess } from './machine-access';
 import { confirmAnswer, inspectAnswer, reportSchema } from './schemas';
 export type { CloudConfig } from './origins.mjs';
 /**
@@ -65,8 +65,8 @@ export type CloudOptions = {
   localInventory: () => Promise<unknown>;
   /** Asks the person, in a dialog the renderer cannot answer for them, to compare codes. */
   confirmTrust: (check: TrustCheck) => Promise<boolean>;
-  /** Asks the person, the same way, before new machines may join without approval again. */
-  confirmOpen?: () => Promise<boolean>;
+  /** Asks the person, the same way, before new machines may join without approval again. `waiting`: the codes of those that join at once. */
+  confirmOpen?: (waiting: string[]) => Promise<boolean>;
   /** A machine joined the account by itself, for a notice. Display text from that machine: untrusted. */
   onJoined?: (machine: { id: string; name: string }) => void;
   /** A machine waits for approval in an account that requires it, for a notice. */
@@ -99,8 +99,11 @@ export type RemoteAccess = CloudOrigins & {
   /** Still this session. */
   alive: () => boolean;
 };
-/** `retryMs` is the first retry of a failed session request, doubling up to `maxRetryMs` (also the pace while the clock is off). */
-type Timing = { pollMs: number; heartbeatMs: number; publishDelayMs: number; retryMs: number; maxRetryMs: number; syncRetryMs: number };
+/**
+ * `retryMs` is the first retry of a failed session request, doubling up to `maxRetryMs` (also the pace while the clock is off).
+ * `namelessMs`: how long the notice about a machine that joined waits for its name.
+ */
+type Timing = { pollMs: number; heartbeatMs: number; publishDelayMs: number; retryMs: number; maxRetryMs: number; syncRetryMs: number; namelessMs: number };
 
 const nameSharing = z.object({
   enabled: z.boolean(),
@@ -139,16 +142,22 @@ const settingsSchema = nameSettings.extend({
     // Only these scope-bound keys decide consent. The folder names above are display labels, never a fallback.
     items: z.array(localKey), excludedItems: z.array(localKey),
   }),
-  /** The account's choice about approving new machines, as this machine last saw or made it (machine-access.ts). */
-  newMachines: newMachines.default(OPEN),
-  /** What each other machine may do to this one. Absent until a build that knows it first starts with these settings. */
-  access: z.record(deviceKey, machineAccess).optional(),
-  /** Machines that joined later: ones a notice was shown for, and ones whose access the person has seen. */
-  announced: z.array(deviceKey).max(500).default([]),
-  seen: z.array(deviceKey).max(500).default([]),
-  /** Waiting machines the person chose not to approve. */
-  notApproved: z.array(deviceKey).max(500).default([]),
 });
+/** What this machine keeps about the others. Not in the settings above, which an older Kiln writes back without what it doesn't know. */
+const linksSchema = z.object({
+  schemaVersion: z.literal(1),
+  /** The account's choice about approving new machines, as this machine last saw or made it (machine-access.ts). */
+  newMachines,
+  /** What each other machine may do to this one. */
+  access: z.record(deviceKey, machineAccess),
+  /** Machines that joined later: ones a notice was shown for, and ones whose access the person has seen. */
+  announced: z.array(deviceKey).max(500),
+  seen: z.array(deviceKey).max(500),
+  /** Waiting machines the person chose not to approve. */
+  notApproved: z.array(deviceKey).max(500),
+});
+type Links = z.infer<typeof linksSchema>;
+const defaultLinks = (): Links => ({ schemaVersion: 1, newMachines: OPEN, access: {}, announced: [], seen: [], notApproved: [] });
 type Settings = z.infer<typeof settingsSchema>;
 /** Neither generation of name-only consent can establish which item used a name at the time. */
 const legacySettingsSchema = z.object({
@@ -162,12 +171,11 @@ function parseSettings(value: unknown): Settings {
   const { name, sharing, inventoryGeneration } = old.data;
   const settings = defaultSettings(name);
   settings.inventoryGeneration = inventoryGeneration;
-  settings.access = undefined;
   settings.sharing = { ...settings.sharing, enabled: sharing.enabled, locations: sharing.locations, sharedAt: sharing.sharedAt };
   settings.removalPending = sharing.enabled || sharing.sharedAt !== null || (old.data.schemaVersion === 2 && old.data.removalPending);
   return settings;
 }
-const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, sharing: { enabled: false, scope: null, library: null, locations: [], skills: [], excluded: [], items: [], excludedItems: [], later: false, sharedAt: null }, removalPending: false, inventoryGeneration: 0, sharedDigest: '', sharedKeyGeneration: 0, sharedChoice: '', newMachines: OPEN, access: {}, announced: [], seen: [], notApproved: [] });
+const defaultSettings = (name: string): Settings => ({ schemaVersion: 3, name, sharing: { enabled: false, scope: null, library: null, locations: [], skills: [], excluded: [], items: [], excludedItems: [], later: false, sharedAt: null }, removalPending: false, inventoryGeneration: 0, sharedDigest: '', sharedKeyGeneration: 0, sharedChoice: '' });
 const choiceDigest = (s: Settings['sharing']) => sha256Hex(canonical({ scope: s.scope, library: s.library, locations: [...s.locations].sort(), items: [...s.items].sort(), excludedItems: [...s.excludedItems].sort(), later: s.later }));
 const sameLibrary = (s: Settings['sharing'], local: LocalInventory) => s.scope === local.scope && s.library === local.library;
 const itemKey = (scope: string, item: string) => sha256Hex(`kiln-report-item/1\n${scope}\n${item}`);
@@ -342,6 +350,10 @@ export class CloudService {
   private listed = '';
   /** Why a machine that signed in couldn't be linked, shown until it is or it is gone. */
   private linkIssue = '';
+  private linkRetry: ReturnType<typeof setTimeout> | null = null;
+  /** New machines that haven't said their name, and whether their notice has waited long enough for it. */
+  private nameless = new Map<string, boolean>();
+  private links = defaultLinks();
   private local: LocalInventory | null = null;
   private localSeq = 0;
   private comparison: CloudComparison | null = null;
@@ -376,7 +388,7 @@ export class CloudService {
     // No caller, environment change or later server selection can redirect an existing session.
     const config = this.origins = options.config ? resolveCloudConfig(options.config) : null;
     this.now = options.now ?? Date.now;
-    this.timing = { pollMs: 2000, heartbeatMs: CLOUD_LIMITS.heartbeatMs, publishDelayMs: 4000, retryMs: 5000, maxRetryMs: 300_000, syncRetryMs: 30_000, ...options.timing };
+    this.timing = { pollMs: 2000, heartbeatMs: CLOUD_LIMITS.heartbeatMs, publishDelayMs: 4000, retryMs: 5000, maxRetryMs: 300_000, syncRetryMs: 30_000, namelessMs: 20_000, ...options.timing };
     this.vault = config ? new Vault(options.folder, options.box, config) : null;
     this.cleanup = this.vault ? new SignOutCleanup(this.vault) : null;
     this.phase = config ? 'signedOut' : 'unconfigured';
@@ -438,11 +450,9 @@ export class CloudService {
     if (loaded.kind === 'unreadable') { this.phase = 'recovery'; this.reason = loaded.reason; this.changed(); return; }
     this.record = loaded.record;
     // Lost or damaged settings never cost the keys: a default label, and sharing off until the person chooses again.
-    this.settings = this.readSettings() ?? defaultSettings(`${({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[this.options.platform] ?? 'This'} machine`);
-    // Before per-machine access there was only this machine's Cloud sync settings, so the machines it already had keep exactly
-    // that. Lost or damaged settings start with the default instead.
-    const { access } = this.settings;
-    this.settings.access = access ?? Object.fromEntries(this.record.pins.filter(p => p.deviceId !== this.record!.deviceId).map(p => [p.deviceId, 'change' as const]));
+    const settings = this.readSettings();
+    this.settings = settings ?? defaultSettings(`${({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[this.options.platform] ?? 'This'} machine`);
+    this.links = this.readLinks(Boolean(settings));
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     this.reason = ''; this.notice = '';
     this.connect();
@@ -477,7 +487,7 @@ export class CloudService {
       case 'connecting': return { status: 'connecting', ...this.member() };
       case 'pending': return { status: 'pending', ...this.member(), code: joinCode(this.selfKeyId()), ...this.lifecycle.pendingView() };
       case 'confirm': return { status: 'confirm', ...this.member(), admitter: { id: this.admitter!.deviceId, keyId: fingerprintOf(this.admitter!) } };
-      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), approval: this.settings!.newMachines.approval, comparison: this.compare(), ...this.lifecycle.connectedView() };
+      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), approval: this.links.newMachines.approval, ...(this.linksByItself() ? {} : { asking: true as const }), comparison: this.compare(), ...this.lifecycle.connectedView() };
     }
   }
   /** What every state of a machine in the account shows. A session problem (`authIssue`) comes before anything else. */
@@ -503,16 +513,18 @@ export class CloudService {
       sharing: sharing.status === 'shared' ? { locations: sharing.locations, reportedAt: sharing.sharedAt!, complete: this.ownExcluded().length === 0 } : null,
     };
     if (!fleet || !view) return [self];
-    const { seen, notApproved, access = {} } = this.settings!;
+    const { seen, notApproved, access } = this.links;
     const others = fleet.devices.filter(d => d.id !== record.deviceId).map((d): CloudMachine => {
       const trust = view.status.get(d.id) ?? 'unverified';
       const status = trust === 'pending' ? 'pending' : trust === 'changed' ? 'changed' : trust === 'pinned' || trust === 'vouched' || trust === 'linked' ? 'trusted' : 'unverified';
       const profile = status === 'trusted' || status === 'unverified' ? this.profileOf(d) : null, inventory = this.inventoryOf(d.id), keyId = fingerprintOf(pinOf(d));
+      const later = d.createdAt > self.addedAt, chosen = Object.hasOwn(access, d.id);
       return {
         id: d.id, self: false, name: profile?.name ?? (d.status === 'pending' ? 'New machine' : unnamed), platform: profile?.platform ?? '', appVersion: profile?.appVersion ?? '',
-        status, keyId, code: joinCode(keyId), online: d.lastSeenAt !== null && now - d.lastSeenAt < CLOUD_LIMITS.offlineAfterMs, lastSeenAt: d.lastSeenAt, addedAt: d.createdAt, access: this.accessOf(d.id),
+        status, keyId, code: this.codeOf(d), online: d.lastSeenAt !== null && now - d.lastSeenAt < CLOUD_LIMITS.offlineAfterMs, lastSeenAt: d.lastSeenAt, addedAt: d.createdAt, access: this.accessOf(d.id),
         ...(status === 'pending' && notApproved.includes(d.id) ? { declined: true } : {}),
-        ...(status === 'trusted' && d.createdAt > self.addedAt && !seen.includes(d.id) && !Object.hasOwn(access, d.id) ? { isNew: true } : {}),
+        ...(status === 'trusted' && later && !chosen && !seen.includes(d.id) ? { isNew: true } : {}),
+        ...(later ? { later: true } : {}), ...(chosen ? { chosen: true } : {}),
         sharing: d.inventory ? inventory ? { locations: inventory.locations, reportedAt: inventory.reportedAt, complete: inventory.complete } : { locations: [], reportedAt: d.inventory.completedAt, complete: false, ...(this.hidden(d.id) ? { hidden: true } : { unreadable: true }) } : null,
       };
     });
@@ -776,7 +788,7 @@ export class CloudService {
       try { this.vault!.save(record); }
       catch { throw new CloudError('PROTECTED_STORAGE_UNAVAILABLE', 'Kiln couldn’t store this machine’s keys in protected storage. Unlock the keyring if it’s locked; Kiln keeps trying while the request lasts.'); }
       this.record = record; this.releaseEnrollment(); this.stored = true;
-      this.settings = defaultSettings(enrollment.name);
+      this.settings = defaultSettings(enrollment.name); this.links = defaultLinks();
       // The keys are stored, so the machine is added whatever happens next; settings that can't be written are only defaults.
       try { this.writeSettings(); } catch { this.log('enroll.settingsFailed'); }
       this.log('enroll.finished', { status: answer.status });
@@ -919,6 +931,12 @@ export class CloudService {
         const key = await unwrapLibraryKey(envelope, record.secrets.encryption, { accountId: me.accountId, deviceId: me.deviceId, keyGeneration: envelope.keyGeneration });
         if (generation !== this.generation) return;
         this.keys.set(envelope.keyGeneration, { key, encrypt: encrypt.get(envelope.keyGeneration)! }); this.keysVersion++;
+        // Its first key is one it made itself for a library that was there before: recovered or started over (lifecycle.ts). Nobody
+        // is left who can say whether new machines needed approval, so they do until the person decides.
+        if (!record.keyGeneration && envelope.by === record.deviceId && envelope.keyGeneration > 1) {
+          this.links.newMachines = nextChoice(this.links.newMachines, true);
+          try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
+        }
         if (envelope.encrypt && envelope.keyGeneration > record.keyGeneration) { record.keyGeneration = envelope.keyGeneration; this.saveRecord(generation); }
       } catch { this.log('envelope.unreadable', { keyGeneration: envelope.keyGeneration }); }
     }
@@ -933,7 +951,7 @@ export class CloudService {
     else if (!current?.encrypt) {
       // Handed over by a machine this one doesn't know yet: the one that linked it, or one that renewed the key.
       const candidate = admitterToConfirm(me, record.secrets.encryption.x, record, this.declined), s = this.session();
-      if (candidate && s && !this.settings!.newMachines.approval) {
+      if (candidate && s && !this.links.newMachines.approval) {
         this.pin(s, candidate); this.log('device.linked');
         void this.openKeys(generation, me).then(() => this.afterKeys(generation, me));
         return;
@@ -952,9 +970,12 @@ export class CloudService {
     if (me.rotationNeeded) this.rotate(generation);
     this.syncSoon(0);
     this.lifecycle.keysOpened();
-    this.linkWaiting();
+    // What the other machines say (the choice about new ones, say) can be read only now, so the list is gone through again first.
+    this.reviewFleet(generation);
     this.changed();
   }
+  /** Goes through the machines again after keys were opened. A list from before a key renewal is left alone: the new one is on its way. */
+  private reviewFleet(generation: number) { if (this.fleet && this.fleet.keyGeneration === this.me?.keyGeneration) this.onFleet(generation, this.fleet); }
   private establish(generation: number, me: Me) { if (!this.busy.establish) this.track(this.establishKey(generation, me)); }
   private rotate(generation: number) {
     if (this.busy.rotate) { this.again.rotate = true; return; }
@@ -1035,7 +1056,7 @@ export class CloudService {
     const fleet = this.fleet = parsed.data;
     // Rollback: a generation older than one this machine already opened.
     if (fleet.keyGeneration < record.keyGeneration) { this.error = 'Kiln Cloud offered an older library key than this machine already has, so nothing is shared until that is resolved.'; this.changed(); return; }
-    const view = this.trustView = evaluateTrust(fleet, record, !this.settings!.newMachines.approval);
+    const view = this.evaluate(generation, fleet);
     let dirty = false;
     for (const pin of view.newPins) if (!record.pins.some(p => samePin(p, pin))) { record.pins = [...record.pins.filter(p => p.deviceId !== pin.deviceId), pin].slice(-200); dirty = true; }
     for (const gone of view.newlyRemoved) {
@@ -1048,7 +1069,12 @@ export class CloudService {
     if (dirty) {
       this.saveRecord(generation);
       // Keys from a device found removed may still be read, but never encrypted with again.
-      if (this.me) void this.openKeys(generation, this.me).then(() => { if (generation === this.generation) this.changed(); });
+      const version = this.keysVersion;
+      if (this.me) void this.openKeys(generation, this.me).then(() => {
+        if (generation !== this.generation) return;
+        if (version !== this.keysVersion) this.reviewFleet(generation);
+        this.changed();
+      });
     }
     if ([...view.status.values()].includes('changed')) this.error = 'Kiln Cloud listed a machine with keys other than the ones it had here before. It isn’t linked; remove it on the account site if you don’t recognise it.';
     else if (this.error.startsWith('Kiln Cloud listed a machine')) this.error = '';
@@ -1059,7 +1085,6 @@ export class CloudService {
       if (device.id !== record.deviceId && device.inventory && (!held || device.inventory.generation > held.generation)) void this.readInventory(generation, device.id);
     }
     for (const pin of view.needsVouch) void this.vouch(generation, pin);
-    this.followChoice(generation);
     this.linkWaiting();
     this.announce();
     void this.ensureProfile();
@@ -1077,6 +1102,20 @@ export class CloudService {
     this.listed = listed;
     if ((settings.sharing.enabled && (reseal || !mine?.inventory || settings.sharedKeyGeneration !== fleet.keyGeneration)) || settings.removalPending) this.syncSoon(0);
     this.changed();
+  }
+  /**
+   * Which machines this one accepts. First by its own pins and what accepted machines signed, so the account's choice about new
+   * machines is known before anything is taken from the list on its own; with approval on, nothing is.
+   */
+  private evaluate(generation: number, fleet: Fleet): TrustView {
+    const record = this.record!, signed = this.trustView = evaluateTrust(fleet, record);
+    this.followChoice(generation);
+    if (!this.linksByItself()) return signed;
+    this.trustView = evaluateTrust(fleet, record, true);
+    // One that nobody signed for has to say what the others say. Otherwise the person checks it.
+    if (!this.linksByItself() || this.choice().approval) return this.trustView = signed;
+    this.followChoice(generation);
+    return this.trustView;
   }
   /** States, signed, that an accepted device is the person's, so devices admitted elsewhere can accept it too. */
   private async vouch(generation: number, pin: Pin) {
@@ -1161,7 +1200,7 @@ export class CloudService {
     if (this.busy.profile) { this.again.profile = true; return; }
     const settings = this.settings!, mine = fleet.devices.find(d => d.id === s.record.deviceId);
     const current = mine?.profile?.keyGeneration === key.generation ? this.profileOf(mine) : null;
-    const choice = settings.newMachines;
+    const choice = this.links.newMachines;
     if (current?.name === settings.name && current.appVersion === this.options.appVersion && current.platform === this.options.platform
       && (choice.version ? current.newMachines?.version === choice.version && current.newMachines.approval === choice.approval : !current.newMachines)) return;
     this.busy.profile = true;
@@ -1193,18 +1232,23 @@ export class CloudService {
     // The server's own fingerprint must agree with its keys; otherwise the account site would show a different machine.
     if (listed.keyId !== keyId || this.trustView?.status.get(deviceId) !== 'pending') throw new CloudError('CLOUD_MISMATCH', 'Kiln Cloud listed that machine with keys that don’t match its fingerprint. Nothing was linked; remove it on the account site.');
     if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key is being renewed. Try again in a moment.');
-    if (!await this.options.confirmTrust({ kind: 'admit', keyId, code: joinCode(keyId), addedAt: listed.createdAt, selfKeyId: this.selfKeyId() })) return this.state();
+    const code = this.codeOf(listed);
+    // The code is half a fingerprint. Two machines don't share one by accident, so comparing it would prove nothing.
+    if (this.fleet!.devices.some(d => d.id !== deviceId && d.status === 'pending' && this.codeOf(d) === code))
+      throw new CloudError('CLOUD_MISMATCH', 'Two waiting machines show the same code, which doesn’t happen by accident. Nothing was linked; remove both on the account site, and sign in again on yours.');
+    if (!await this.options.confirmTrust({ kind: 'admit', keyId, code, addedAt: listed.createdAt, selfKeyId: this.selfKeyId() })) return this.state();
     // While the person was looking: the session, the machine and the key must all be as they were.
     const now = this.fleet?.devices.find(d => d.id === deviceId);
     if (!this.alive(s) || !now || now.status !== 'pending' || !samePin(pinOf(now), target)) throw new CloudError('CLOUD_STATE', 'Kiln Cloud changed while you were checking. Nothing was linked; try again.');
     if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key was renewed while you were checking. Try again.');
     try { await this.admit(s, target); }
     catch (error) { throw error instanceof CloudError ? error : new CloudError(cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', cloudErrorMessage(error)); }
-    if (this.alive(s) && this.settings!.notApproved.includes(deviceId)) { this.settings!.notApproved = this.settings!.notApproved.filter(id => id !== deviceId); this.writeSettings(); }
+    if (this.alive(s) && this.links.notApproved.includes(deviceId)) { this.links.notApproved = this.links.notApproved.filter(id => id !== deviceId); this.writeSettings(); }
     return this.state();
   }
-  /** Hands the library key to exactly this device and signs for it, so the rest of the account accepts it too. */
-  private async admit(s: Session, target: Pin) {
+  private codeOf(device: Pick<Fleet['devices'][number], 'id' | 'signingKey' | 'encryptionKey'>) { return joinCode(fingerprintOf(pinOf(device))); }
+  /** Hands the library key to exactly this device and signs for it, so the rest of the account accepts it too. `wanted`: checked right before. */
+  private async admit(s: Session, target: Pin, wanted = () => true) {
     const key = this.encryptionKey();
     if (!key) this.stale();
     const { accountId, deviceId: by, secrets } = s.record;
@@ -1212,11 +1256,28 @@ export class CloudService {
     const envelope = await wrapLibraryKey(key!.key, context);
     const signature = signEnvelope(secrets.signing, envelope, { ...context, by });
     const admission = signStatement(secrets.signing, 'device.admit', { ...context, signingKey: target.signingKey, envelope: envelopeDigest(envelope), by });
-    if (!this.alive(s)) this.stale();
+    if (!this.alive(s) || !wanted()) this.stale();
     await s.transport.mutation('devices:admit', { deviceId: target.deviceId, keyGeneration: key!.generation, ...envelope, signature, admission });
     if (!this.alive(s)) return;
     this.pin(s, target);
     this.log('device.linked');
+  }
+  /** The newest choice about new machines among this machine and the ones it accepts. */
+  private choice() {
+    let choice = this.links.newMachines;
+    for (const device of this.fleet?.devices ?? []) if (this.trustView?.accepted.has(device.id)) {
+      const theirs = this.profileOf(device)?.newMachines;
+      if (theirs && plausibleChoice(this.links.newMachines, theirs)) choice = newerChoice(choice, theirs);
+    }
+    return choice;
+  }
+  /**
+   * This machine may link others without asking: approval is off, and it can read that from every machine it accepts. It can't
+   * right after it wakes up or after the key was renewed. One it let in itself says the same as this one until it says more.
+   */
+  private linksByItself() {
+    return !this.links.newMachines.approval && Boolean(this.fleet) && this.fleet!.devices.every(d => d.id === this.record!.deviceId
+      || !this.trustView?.accepted.has(d.id) || Boolean(this.profileOf(d)) || (!d.profile && d.trustedBy === this.record!.deviceId));
   }
   /**
    * Signing in is enough to join, unless the person wants to approve new machines: hands every waiting machine the library key.
@@ -1224,7 +1285,8 @@ export class CloudService {
    */
   private linkWaiting() {
     const s = this.session();
-    if (this.linking || !s || this.phase !== 'connected' || this.settings!.newMachines.approval || !this.encryptionKey()) return;
+    const may = () => this.online && this.linksByItself();
+    if (this.linking || !s || this.phase !== 'connected' || !may() || !this.encryptionKey()) return;
     const waiting = () => (this.fleet?.devices ?? []).filter(d => d.status === 'pending' && this.trustView?.status.get(d.id) === 'pending' && d.keyId === fingerprintOf(pinOf(d)));
     if (!waiting().length) { if (this.linkIssue) { this.linkIssue = ''; this.changed(); } return; }
     this.linking = true;
@@ -1233,7 +1295,7 @@ export class CloudService {
       let again = false;
       for (let next; (next = waiting().find(d => !tried.has(d.id)));) {
         tried.add(next.id);
-        try { await this.admit(s, pinOf(next)); if (this.alive(s)) this.linkIssue = ''; }
+        try { await this.admit(s, pinOf(next), may); if (this.alive(s)) this.linkIssue = ''; }
         catch (error) {
           if (!this.alive(s)) return;
           const code = error instanceof CloudError ? error.code : cloudErrorCode(error);
@@ -1242,24 +1304,23 @@ export class CloudService {
           if (code && code !== 'CLOUD_STATE') this.linkIssue = `Another machine signed in, but it couldn’t be linked: ${cloudErrorMessage(error)}`;
           again ||= !waitsForAccess(error);
         }
-        if (!this.alive(s) || this.settings!.newMachines.approval || !this.encryptionKey()) break;
+        if (!this.alive(s) || !may() || !this.encryptionKey()) break;
       }
       if (!this.alive(s)) return;
-      if (again) this.later(this.timing.syncRetryMs, () => { if (this.alive(s)) this.linkWaiting(); });
+      if (again) this.linkLater();
       this.changed();
     })().finally(() => { if (this.alive(s)) this.linking = false; });
   }
+  /** One retry at a time. Offline it waits on: right after reconnecting, the list of machines here can still be the old one. */
+  private linkLater() {
+    this.linkRetry ??= this.later(this.timing.syncRetryMs, () => { this.linkRetry = null; if (this.online) this.linkWaiting(); else this.linkLater(); });
+  }
   /** Takes over the newest choice about new machines that any linked machine carries, and passes it on in this one's profile. */
   private followChoice(generation: number) {
-    const settings = this.settings!, view = this.trustView;
-    if (generation !== this.generation || !view) return;
-    let choice = settings.newMachines;
-    for (const device of this.fleet!.devices) if (view.accepted.has(device.id)) {
-      const theirs = this.profileOf(device)?.newMachines;
-      if (theirs) choice = newerChoice(choice, theirs);
-    }
-    if (choice.version === settings.newMachines.version && choice.approval === settings.newMachines.approval) return;
-    settings.newMachines = { ...choice };
+    if (generation !== this.generation || !this.trustView) return;
+    const choice = this.choice(), mine = this.links.newMachines;
+    if (choice.version === mine.version && choice.approval === mine.approval) return;
+    this.links.newMachines = { ...choice };
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     void this.ensureProfile();
   }
@@ -1267,13 +1328,14 @@ export class CloudService {
   async setApproval(input: { required: boolean }) {
     const { required } = z.object({ required: z.boolean() }).parse(input);
     this.requirePhase(['connected']);
-    const s = this.session(), settings = this.settings!;
+    const s = this.session();
     if (!s || !this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'This machine isn’t ready yet. Try again in a moment.');
-    if (settings.newMachines.approval === required) return this.state();
-    if (!required && !await (this.options.confirmOpen?.() ?? true)) return this.state();
+    if (this.links.newMachines.approval === required) return this.state();
+    // Every linked machine links who waits once this is off, also one that wasn't approved here.
+    if (!required && !await (this.options.confirmOpen?.(this.machines().filter(m => m.status === 'pending').map(m => m.code)) ?? true)) return this.state();
     if (!this.alive(s)) this.stale();
     this.followChoice(s.generation);
-    settings.newMachines = { approval: required, version: settings.newMachines.version + 1 };
+    this.links.newMachines = nextChoice(this.links.newMachines, required);
     this.writeSettings();
     this.log('approval.changed', { required });
     this.changed();
@@ -1286,16 +1348,14 @@ export class CloudService {
     const { deviceId } = z.object({ deviceId: deviceKey }).parse(input);
     this.requirePhase(['connected']);
     if (this.fleet?.devices.find(d => d.id === deviceId)?.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to join any more.');
-    const settings = this.settings!;
-    settings.notApproved = [...settings.notApproved.filter(id => id !== deviceId), deviceId].slice(-500);
+    this.links.notApproved = [...this.links.notApproved.filter(id => id !== deviceId), deviceId].slice(-500);
     this.writeSettings(); this.changed();
     return this.state();
   }
   /** What another machine may do to this one. Kept here and applied here; Kiln Cloud never learns it. */
   accessOf(deviceId: string): MachineAccess {
-    if (!this.record || !this.settings || deviceId === this.record.deviceId) return 'change';
-    const chosen = this.settings.access ?? {};
-    if (Object.hasOwn(chosen, deviceId)) return chosen[deviceId];
+    if (!this.record || deviceId === this.record.deviceId) return 'change';
+    if (Object.hasOwn(this.links.access, deviceId)) return this.links.access[deviceId];
     // A machine that has left the account has no setting any more. What it published before is still the person's: ask.
     return this.fleet && !this.fleet.devices.some(d => d.id === deviceId) ? 'ask' : DEFAULT_ACCESS;
   }
@@ -1303,8 +1363,10 @@ export class CloudService {
     const { deviceId, access } = z.object({ deviceId: deviceKey, access: machineAccess }).parse(input);
     this.requirePhase(['connected']);
     if (deviceId === this.record!.deviceId || this.trustView?.accepted.has(deviceId) !== true) throw new CloudError('CLOUD_STATE', 'That machine isn’t linked any more.');
-    const settings = this.settings!;
-    settings.access = { ...settings.access, [deviceId]: access };
+    const before = this.accessOf(deviceId), settings = this.settings!;
+    this.links.access = { ...this.links.access, [deviceId]: access };
+    // What it could read is withdrawn first: that always works, sending a report it can't read may have to wait.
+    if (access === 'none' && before !== 'none' && (settings.sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === this.record!.deviceId)?.inventory)) settings.removalPending = true;
     this.writeSettings();
     this.log('access.changed', { access });
     this.changed();
@@ -1312,29 +1374,32 @@ export class CloudService {
     this.syncSoon(0);
     return this.state();
   }
-  /** One notice per machine that joined, once it has told its name. A machine nobody expected should not go unnoticed. */
+  /** One notice per machine that joined, with its name if it says one soon. A machine nobody expected should not go unnoticed. */
   private announce() {
-    const settings = this.settings!;
-    const fresh = this.machines().filter(m => !settings.announced.includes(m.id) &&
-      (m.status === 'pending' ? settings.newMachines.approval && !m.declined : m.isNew && m.name !== unnamed));
+    const links = this.links;
+    const fresh = this.machines().filter(m => !links.announced.includes(m.id) && (m.status === 'pending' ? links.newMachines.approval && !m.declined : m.isNew))
+      .filter(m => {
+        if (m.status === 'pending' || m.name !== unnamed || this.nameless.get(m.id)) return true;
+        if (!this.nameless.has(m.id)) { this.nameless.set(m.id, false); this.later(this.timing.namelessMs, () => { this.nameless.set(m.id, true); this.announce(); }); }
+        return false;
+      });
     if (!fresh.length) return;
-    settings.announced = [...settings.announced, ...fresh.map(m => m.id)].slice(-500);
+    links.announced = [...links.announced, ...fresh.map(m => m.id)].slice(-500);
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     for (const { id, name, code, status } of fresh) if (status === 'pending') this.options.onWaiting?.({ id, code }); else this.options.onJoined?.({ id, name });
   }
   /** The person has seen that these machines joined. They keep the default access until something else is chosen. */
   machinesSeen() {
     this.requirePhase(['connected']);
-    const settings = this.settings!, ids = this.machines().filter(m => m.isNew).map(m => m.id);
+    const ids = this.machines().filter(m => m.isNew).map(m => m.id);
     if (!ids.length) return this.state();
-    settings.seen = [...settings.seen, ...ids].slice(-500);
+    this.links.seen = [...this.links.seen, ...ids].slice(-500);
     this.writeSettings(); this.changed();
     return this.state();
   }
   private forgetMachine(id: string) {
-    const settings = this.settings!;
-    if (settings.access) { const { [id]: _, ...rest } = settings.access; settings.access = rest; }
-    settings.seen = settings.seen.filter(x => x !== id);
+    const { [id]: _, ...access } = this.links.access;
+    this.links = { ...this.links, access, seen: this.links.seen.filter(x => x !== id) };
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
   }
   /**
@@ -1855,11 +1920,11 @@ export class CloudService {
     this.guided = null;
     const transport = this.transport; this.transport = null; this.active = null;
     this.phase = this.vault ? 'signedOut' : 'unconfigured'; this.error = ''; this.reason = '';
-    this.record = null; this.settings = null; this.me = null; this.token = null; this.releaseEnrollment(); this.admitter = null; this.stored = false; this.offer = null;
+    this.record = null; this.settings = null; this.links = defaultLinks(); this.me = null; this.token = null; this.releaseEnrollment(); this.admitter = null; this.stored = false; this.offer = null;
     this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
     this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
     this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };
-    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkIssue = ''; this.listed = '';
+    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkRetry = null; this.linkIssue = ''; this.listed = ''; this.nameless.clear();
     this.chain = Promise.resolve(); this.queued = null; this.queuedForce = false;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear(); this.syncTimer = null;
@@ -1898,10 +1963,25 @@ export class CloudService {
       return settings;
     } catch { return null; }
   }
+  /** `before`: there are settings, so without this file they are an older Kiln's. */
+  private readLinks(before: boolean): Links {
+    try {
+      const value = JSON.parse(fs.readFileSync(this.vault!.linksFile, 'utf8'));
+      if (value.enrollment === this.settingsOwner()) return linksSchema.parse(value);
+    } catch (error) {
+      // Before per-machine access there was only this machine's Cloud sync settings, so the machines it already had keep exactly that.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...defaultLinks(),
+        ...(before ? { access: Object.fromEntries(this.record!.pins.filter(p => p.deviceId !== this.record!.deviceId).map(p => [p.deviceId, 'change' as const])) } : {}) };
+    }
+    // Damaged, or another enrollment's: the other machines start again with viewing, and new ones ask until a linked machine says otherwise.
+    return { ...defaultLinks(), newMachines: { approval: true, version: 0 } };
+  }
   private writeSettings() {
     if (!this.settings || !this.record) return;
     try {
       fs.mkdirSync(this.options.folder, { recursive: true, mode: 0o700 });
+      // First, so settings without it are always an older Kiln's.
+      atomicWrite(this.vault!.linksFile, JSON.stringify({ ...this.links, enrollment: this.settingsOwner() }, null, 2));
       // A previous build, damaged guide store or stale selection must not turn guided items into
       // manual consent. Only GuidedSync can authorize reporting again, even for the same library.
       const sharing = this.settings.guided

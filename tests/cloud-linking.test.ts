@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { backend, everything, revoke, type Backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { add, admit, approveJoin, connected, deskLocal, digest, keyIdOf, laptopLocal, machine, selfId, settingsFile, share, status, until, vaultFile, type Machine } from './cloud-machines';
+import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, selfId, share, status, until, vaultFile, waiting, type Machine } from './cloud-machines';
 import { createDeviceSecrets } from '../packages/cloud/crypto';
 import { leastAccess, limitReport, newerChoice, openLimited } from '../packages/cloud/machine-access';
 import { evaluateTrust, type TrustRecord } from '../packages/cloud/trust';
@@ -18,20 +18,8 @@ import { keyFingerprint, utf8 } from '../packages/protocol/cloud';
 type Doc = Record<string, any>;
 const table = async (t: Backend, name: string) => ((await everything(t))[name] as Doc[]);
 const record = (m: Machine) => JSON.parse(m.box.decrypt(fs.readFileSync(vaultFile(m.folder))));
-const settings = (m: Machine) => JSON.parse(fs.readFileSync(settingsFile(m.folder), 'utf8'));
-const other = (m: Machine, id: string) => connected(m).machines.find(x => x.id === id);
+const links = (m: Machine) => JSON.parse(fs.readFileSync(linksFile(m.folder), 'utf8'));
 const admissions = (cloud: TestCloud) => cloud.calls.filter(c => c.name === 'devices:admit').length;
-async function founder(cloud: TestCloud, t: Backend) {
-  const desk = machine(cloud, deskLocal()); desk.service.start();
-  await add(cloud, t, desk, 'Desk', 'ada');
-  await until(cloud, () => status(desk) === 'connected' && connected(desk).ready, 'the founder to hold the library key');
-  return desk;
-}
-async function joins(cloud: TestCloud, t: Backend, name: string, scope = '2') {
-  const m = machine(cloud, { ...laptopLocal(), scope: digest(scope) }); m.service.start();
-  await add(cloud, t, m, name, 'ada');
-  return m;
-}
 
 test('a machine that signs in links by itself, can’t change the others, and is pointed out on them', async () => {
   const t = backend(), cloud = new TestCloud(t);
@@ -43,6 +31,9 @@ test('a machine that signs in links by itself, can’t change the others, and is
   assert.deepEqual(laptop.joined, [], 'the machine that joined gets none about the ones that were there');
   assert.equal(other(desk, laptopId)!.isNew, true);
   assert.equal(other(laptop, deskId)!.isNew, undefined);
+  // Setting up Cloud sync offers "Can change" only for a machine that was there first and has no choice yet.
+  const facts = (m: Machine, id: string) => [other(m, id)!.later, other(m, id)!.chosen];
+  assert.deepEqual([facts(desk, laptopId), facts(laptop, deskId)], [[true, undefined], [undefined, undefined]]);
   for (const [m, id] of [[desk, laptopId], [laptop, deskId]] as const) {
     assert.equal(other(m, id)!.status, 'trusted');
     assert.equal(m.service.accessOf(id), 'view', 'linked, but with no say over this machine');
@@ -67,9 +58,9 @@ test('a new machine waits while no other is running, shows its code, and links a
   await desk.service.close();
   const laptop = await joins(cloud, t, 'Laptop');
   await cloud.settle();
-  const waiting = laptop.service.state();
-  assert.ok(waiting.status === 'pending');
-  assert.equal(waiting.code, keyIdOf(laptop).slice(0, 9));
+  const state = laptop.service.state();
+  assert.ok(state.status === 'pending');
+  assert.equal(state.code, keyIdOf(laptop).slice(0, 9));
   const again = desk.restart(); again.service.start();
   await admit(cloud, again, laptop);
   await again.service.close(); await laptop.service.close();
@@ -82,29 +73,31 @@ test('approval: every linked machine follows the choice, a code is compared once
   const before = admissions(cloud);
   await desk.service.setApproval({ required: true });
   await until(cloud, () => connected(laptop).approval, 'the laptop to follow');
-  assert.equal(settings(laptop).newMachines.approval, true, 'and to remember it');
+  assert.equal(links(laptop).newMachines.approval, true, 'and to remember it');
 
   const mini = await joins(cloud, t, 'Mini', '3');
-  await until(cloud, () => connected(desk).machines.some(m => m.status === 'pending') && connected(laptop).machines.some(m => m.status === 'pending'), 'both to see the mini waiting');
+  await until(cloud, () => waiting(desk).length > 0 && waiting(laptop).length > 0, 'both to see the mini waiting');
   await cloud.settle();
   assert.equal(admissions(cloud), before, 'neither links it by itself');
-  const waiting = connected(desk).machines.find(m => m.status === 'pending')!;
+  const [{ id: miniId }] = waiting(desk);
 
   // "Don't approve" leaves it out here; it stays in the list, still without a key.
-  desk.service.dontApprove({ deviceId: waiting.id });
-  assert.equal(other(desk, waiting.id)!.declined, true);
+  desk.service.dontApprove({ deviceId: miniId });
+  assert.equal(other(desk, miniId)!.declined, true);
   desk.answer = false;
-  await desk.service.trust({ deviceId: waiting.id });
+  await desk.service.trust({ deviceId: miniId });
   assert.equal(admissions(cloud), before, 'cancelled in the dialog: nothing was sent');
   desk.answer = true;
   await approveJoin(cloud, desk, mini);
   await until(cloud, () => connected(mini).approval, 'the mini to follow the choice too');
-  assert.equal(other(desk, waiting.id)!.declined, undefined);
+  assert.equal(other(desk, miniId)!.declined, undefined);
 
   // Turned off on another machine than it was turned on: the newest choice wins, and who waits is linked.
   const tablet = await joins(cloud, t, 'Tablet', '4');
-  await until(cloud, () => connected(mini).machines.some(m => m.status === 'pending'), 'the tablet to wait');
+  await until(cloud, () => waiting(mini).length > 0, 'the tablet to wait');
+  const [{ code }] = waiting(mini);
   await mini.service.setApproval({ required: false });
+  assert.deepEqual(mini.opened, [[code]], 'the dialog names who joins right away');
   await admit(cloud, mini, tablet);
   await until(cloud, () => !connected(desk).approval && !connected(laptop).approval, 'the others to follow');
   await Promise.all([desk, laptop, mini, tablet].map(m => m.service.close()));
@@ -157,11 +150,11 @@ test('access is this machine’s own list: “No access” seals the report to t
 
   desk.service.setAccess({ deviceId: laptopId, access: 'change' });
   await until(cloud, () => reads(laptop)?.locations.length === 1, 'the laptop to read it again');
-  assert.deepEqual(settings(desk).access, { [laptopId]: 'change' });
+  assert.deepEqual(links(desk).access, { [laptopId]: 'change' });
   assert.equal(JSON.stringify(await everything(t)).includes('"change"'), false, 'Kiln Cloud never sees the list');
   await revoke(t, 'ada', laptopId);
   await until(cloud, () => !other(desk, laptopId) && connected(desk).ready, 'the laptop to leave');
-  assert.deepEqual(settings(desk).access, {});
+  assert.deepEqual(links(desk).access, {});
   assert.equal(desk.service.accessOf(laptopId), 'ask', 'what it published before waits for the person');
   assert.throws(() => desk.service.setAccess({ deviceId: laptopId, access: 'change' }), /isn’t linked/);
   await Promise.all([desk, mini, tablet].map(m => m.service.close()));
@@ -172,9 +165,8 @@ test('machines linked before per-machine access keep what they could do; later o
   const desk = await founder(cloud, t), laptop = await joins(cloud, t, 'Laptop');
   await admit(cloud, desk, laptop);
   await desk.service.close();
-  // As Kiln 0.31 left them: settings that don't know about access.
-  const { access: _, announced: _a, seen: _s, notApproved: _n, newMachines: _m, ...old } = settings(desk);
-  fs.writeFileSync(settingsFile(desk.folder), JSON.stringify(old));
+  // As Kiln 0.31 left it: nothing about access.
+  fs.rmSync(linksFile(desk.folder));
   const again = desk.restart(); again.service.start();
   await until(cloud, () => status(again) === 'connected' && Boolean(other(again, selfId(laptop))), 'the desk to start again');
   assert.equal(again.service.accessOf(selfId(laptop)), 'change');

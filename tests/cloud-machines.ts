@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { approve, type Backend } from './cloud-fixture';
 import type { TestCloud, TestTransport } from './cloud-transport';
-import { CloudService, type CloudConfig, type TrustCheck } from '../packages/cloud/service';
+import { CloudService, type CloudConfig, type CloudOptions, type TrustCheck } from '../packages/cloud/service';
 import type { RecoveryIO } from '../packages/cloud/lifecycle';
 import { connectionKey, type SecretBox } from '../packages/cloud/vault';
 import type { LocalInventory } from '../packages/cloud/schemas';
@@ -22,6 +22,7 @@ export const CONFIG = { convexUrl: 'https://kiln-test.convex.cloud', accountUrl:
 export const digest = (seed: string) => seed.repeat(64).slice(0, 64);
 export const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const vaultFile = (folder: string, config: CloudConfig = CONFIG) => path.join(folder, `device-${connectionKey(config)}.bin`);
+export const linksFile = (folder: string, config: CloudConfig = CONFIG) => path.join(folder, `links-${connectionKey(config)}.json`);
 export const settingsFile = (folder: string, config: CloudConfig = CONFIG) => path.join(folder, `settings-${connectionKey(config)}.json`);
 
 /** A stand-in for the OS keyring: real AES-GCM under a key that lives only in this test process. `locked` mimics a locked keyring. */
@@ -38,7 +39,7 @@ export function testBox(key = randomBytes(32)): TestBox {
 export type Machine = {
   service: CloudService; folder: string; box: TestBox; urls: string[]; local: LocalInventory; transport: () => TestTransport | undefined;
   /** Every approval dialog shown, and how the next ones are answered (a function may wait). `joined`: names from join notices. */
-  joined: string[]; checks: TrustCheck[]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
+  joined: string[]; checks: TrustCheck[]; /** What the dialog that turns approval off listed, each time. */ opened: string[][]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
   /** While set, reads of the local inventory wait for it, then answer with `local` as it is then. `reading`: reads waiting. */
   hold: Promise<void> | null; reading: number;
   /** Added to the real time for this machine's clock. */
@@ -49,18 +50,18 @@ export type Machine = {
   io: RecoveryIO;
   restart(): Machine;
 };
-export function machine(cloud: TestCloud | null, local: LocalInventory, options: { config?: CloudConfig | null; box?: TestBox; folder?: string; io?: RecoveryIO; /** The service's change notices, as the desktop main process receives them. */ onChange?: () => void; requestFacts?: () => FactSource[] | null } = {}): Machine {
+export function machine(cloud: TestCloud | null, local: LocalInventory, options: { config?: CloudConfig | null; box?: TestBox; folder?: string; io?: RecoveryIO; /** The service's change notices, as the desktop main process receives them. */ onChange?: () => void; requestFacts?: () => FactSource[] | null; canReport?: CloudOptions['canReport'] } = {}): Machine {
   const folder = options.folder ?? fs.mkdtempSync(path.join(process.env.KILN_TEST_TMP ?? os.tmpdir(), 'kiln-cloud-'));
   const made: TestTransport[] = [];
   const config = options.config === undefined ? CONFIG : options.config;
   const self: Machine = {
-    folder, box: options.box ?? testBox(), urls: [], local, joined: [], checks: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
+    folder, box: options.box ?? testBox(), urls: [], local, joined: [], checks: [], opened: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
     transport: () => made.at(-1),
     service: undefined as never,
-    restart() { void self.service.close(); return machine(cloud, self.local, { config, box: self.box, folder, io: self.io, onChange: options.onChange, requestFacts: options.requestFacts }); },
+    restart() { void self.service.close(); return machine(cloud, self.local, { config, box: self.box, folder, io: self.io, onChange: options.onChange, requestFacts: options.requestFacts, canReport: options.canReport }); },
   };
   self.service = new CloudService({
-    config, folder, box: self.box, onChange: options.onChange, requestFacts: options.requestFacts,
+    config, folder, box: self.box, onChange: options.onChange, requestFacts: options.requestFacts, canReport: options.canReport,
     transport: url => { if (!cloud) throw new Error('no network in this test'); const t = cloud.factory(url) as TestTransport; made.push(t); return t; },
     openUrl: async url => { if (self.browserFails) throw new Error('No browser could be opened.'); self.urls.push(url); },
     localInventory: async () => {
@@ -69,12 +70,13 @@ export function machine(cloud: TestCloud | null, local: LocalInventory, options:
       return self.local;
     },
     onJoined: ({ name }) => { self.joined.push(name); },
+    confirmOpen: async codes => { self.opened.push(codes); return self.answer !== false; },
     confirmTrust: async check => { self.checks.push(check); return typeof self.answer === 'function' ? self.answer(check) : self.answer; },
     saveRecoveryFile: file => self.io.saveRecoveryFile ? self.io.saveRecoveryFile(file) : Promise.reject(new Error('no save dialog in this test')),
     chooseRecoveryFile: () => self.io.chooseRecoveryFile ? self.io.chooseRecoveryFile() : Promise.reject(new Error('no open dialog in this test')),
     confirmFreshStart: info => self.io.confirmFreshStart ? self.io.confirmFreshStart(info) : Promise.resolve(false),
     platform: 'linux', appVersion: '0.26.0', now: () => Date.now() + self.clockOffset,
-    timing: { pollMs: 5, heartbeatMs: 3_600_000, publishDelayMs: 5, retryMs: 20, maxRetryMs: 150, syncRetryMs: 30 },
+    timing: { pollMs: 5, heartbeatMs: 3_600_000, publishDelayMs: 5, retryMs: 20, maxRetryMs: 150, syncRetryMs: 30, namelessMs: 1500 },
   });
   return self;
 }
@@ -88,6 +90,9 @@ export type Connected = Extract<CloudState, { status: 'connected' }>;
 export const connected = (m: Machine) => { const s = m.service.state(); assert.equal(s.status, 'connected', `expected connected, got ${JSON.stringify(s).slice(0, 300)}`); return s as Connected; };
 export const selfId = (m: Machine) => connected(m).machines.find(x => x.self)!.id;
 export const keyIdOf = (m: Machine) => (m.service.state() as { keyId: string }).keyId;
+/** Another machine as `m` lists it. */
+export const other = (m: Machine, id: string) => connected(m).machines.find(x => x.id === id);
+export const waiting = (m: Machine) => connected(m).machines.filter(x => x.status === 'pending');
 
 /**
  * Shares as the dialog does: reads the preview, then sends the choice with its token. Names and locations must be ones the
@@ -112,6 +117,19 @@ export async function add(cloud: TestCloud, t: Backend, m: Machine, name: string
   const approval = await approve(t, subject, { request, code: (state as { code: string }).code });
   assert.equal(approval.ok, true);
   await until(cloud, () => ['connected', 'pending'].includes(status(m)), `${name} to finish enrolling`);
+}
+/** A first machine, "Desk", which makes the library. */
+export async function founder(cloud: TestCloud, t: Backend, options: Parameters<typeof machine>[2] = {}) {
+  const desk = machine(cloud, deskLocal(), options); desk.service.start();
+  await add(cloud, t, desk, 'Desk', 'ada');
+  await until(cloud, () => status(desk) === 'connected' && connected(desk).ready, 'the founder to hold the library key');
+  return desk;
+}
+/** Another machine signs in to the founder's account. */
+export async function joins(cloud: TestCloud, t: Backend, name: string, scope = '2') {
+  const m = machine(cloud, { ...laptopLocal(), scope: digest(scope) }); m.service.start();
+  await add(cloud, t, m, name, 'ada');
+  return m;
 }
 /** `newcomer` signed in to the same account: `host` (any linked machine that is running) links it without anybody confirming. */
 export async function admit(cloud: TestCloud, host: Machine, newcomer: Machine) {

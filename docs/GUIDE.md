@@ -698,12 +698,12 @@ Open **Machines → Kiln Cloud → Access to this machine…**. Each machine kee
 | **Can change, ask me first** | Its updates, installs and removals wait here until you accept them. |
 | **Can change** | Its updates, installs and removals are applied by themselves, following [your sync settings](#set-up-cloud-sync). Public builds and the hosted pilot still ask you to confirm each one. |
 
-- **During Cloud sync setup** Kiln shows the same choices, with **Can change** selected for machines that were already linked. Change them before you confirm.
+- **During Cloud sync setup** Kiln shows the same choices. It selects **Can change** for machines linked before this one, unless you already chose something for them. Check this before you confirm.
 - **A change that isn’t allowed** stays in your account library. Machines shows how many are held back and from which machine, with **Change access**.
 - **Every linked machine can read the account library**, whatever you choose here. To stop that, choose **Remove…**, which opens the account site.
 - **Machines on Kiln 0.31 or earlier** show a report you closed to a machine as unreadable, and don’t have these choices.
 
-**Require approval for new machines** is off by default and applies to all your machines. Turn it on in the same place if you want to approve each new machine. A new machine then shows a short code. On a linked machine, choose **Approve…** only if the codes match. With approval off, anyone who can sign in to your account can link a machine that reads your library. A removed machine can link again if its browser is still signed in, so sign out there too or turn approval on.
+**Require approval for new machines** is off by default and applies to all your machines. Turn it on in the same place if you want to approve each new machine. A new machine then shows a short code. On a linked machine, choose **Approve…** only if the codes match. **Don’t approve** keeps it waiting, without access. After you recover a locked library or start a new one, approval is on until you turn it off. Turning it off lets every waiting machine join, so Kiln first shows their codes. With approval off, anyone who can sign in to your account can link a machine that reads your library. A removed machine can link again if its browser is still signed in, so sign out there too or turn approval on.
 
 ### Set up Cloud sync
 

@@ -15,7 +15,7 @@ import { GuidedTransfer } from './guided-transfer';
 import { guidedDelivery } from './guided-delivery';
 import { leastAccess, offersChanges, type MachineAccess } from './machine-access';
 import {
-  assigned, attribute, bulkProblem, changedBy, changeRule, chosenTargets, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
+  assignments, assigned, attribute, bulkProblem, changedBy, changeRule, chosenTargets, cloudProblem, destinations, initialGuide, localProblem, proposedTask, requests, savedGuide, stepFor,
   type Assignments, type SavedGuide, type Task,
 } from './guided-policy';
 import type {
@@ -42,7 +42,7 @@ type Live = Binding & {
   libraryId: string | null; initialized: boolean; creating: boolean; local: SavedGuide; mappings: SavedGuide['mappings'];
   distribution: DistributionSnapshot; withheld: GuideWithheld[]; changed: number;
   /** Who last changed each assignment here. Kept beside `local`, which an action copies, edits and saves as a whole. */
-  assignments: { saved?: Assignments; now?: Assignments }; stops: (() => void)[]; reported?: string; plan?: Plan;
+  assignments: { saved?: Assignments; now?: Assignments; lost?: boolean }; stops: (() => void)[]; reported?: string; plan?: Plan;
   /** Announced assignment changes this session has not read yet. Publications alone don't count. */
   announced: number;
   approvals: Map<string, ReturnType<CloudLocal['catalog']>['skills'][number]['approved']>;
@@ -169,16 +169,23 @@ export class GuidedSync {
   private file(live: Live, libraryId = live.libraryId) {
     return path.join(this.deps.folder, `guide-${hash([live.scope, libraryId])}.json`);
   }
-  private load(live: Live) {
-    const file = this.file(live);
+  private authorsFile(live: Live) { return path.join(this.deps.folder, `authors-${hash([live.scope, live.libraryId])}.json`); }
+  private loadAuthors(live: Live): Live['assignments'] {
+    const file = this.authorsFile(live);
     try {
       noLinks(file);
-      const { assignments, ...local } = savedGuide.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
-      live.assignments = { saved: assignments, now: assignments };
-      return local;
+      const saved = assignments.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+      return { saved, now: saved };
+    } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? {} : { lost: true }; }
+  }
+  private load(live: Live) {
+    const file = this.file(live);
+    live.assignments = this.loadAuthors(live);
+    try {
+      noLinks(file);
+      return savedGuide.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
     } catch (error) {
       const local = initialGuide();
-      live.assignments = {};
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         live.problem = 'Review setup again. Kiln could not read the saved sync choices on this machine.';
       } else if (live.libraryId) {
@@ -199,16 +206,24 @@ export class GuidedSync {
     this.guard(live);
     const file = this.file(live);
     fs.mkdirSync(this.deps.folder, { recursive: true, mode: 0o700 });
-    const assignments = live.assignments.now;
-    atomicWrite(file, JSON.stringify(savedGuide.parse({ ...local, ...(assignments ? { assignments } : {}) })));
+    atomicWrite(file, JSON.stringify(savedGuide.parse(local)));
     fs.chmodSync(file, 0o600);
     live.local = local;
-    live.assignments.saved = assignments;
+    const { now } = live.assignments;
+    if (!now || now === live.assignments.saved) return;
+    const authors = this.authorsFile(live);
+    atomicWrite(authors, JSON.stringify(assignments.parse(now)));
+    fs.chmodSync(authors, 0o600);
+    live.assignments = { saved: now, now };
   }
   /** Every version of the assignments this machine reads or writes passes here, so it knows who changed what. */
   private assign(live: Live, snapshot: DistributionSnapshot) {
     live.distribution = snapshot;
-    live.assignments.now = attribute(live.assignments.now, snapshot, live.device);
+    // Until setup is done the person decides about each assignment there, so no doubt about an author has to be remembered.
+    const settingUp = live.local.setup !== 'complete';
+    live.assignments.now = attribute(live.assignments.now, snapshot, live.device, {
+      keyGeneration: this.deps.cloud.libraryAccess()?.keyGeneration() ?? 0, open: settingUp || this.open(), lost: !settingUp && live.assignments.lost,
+    });
   }
   private async report(live: Live) {
     this.guard(live);
@@ -947,15 +962,20 @@ export class GuidedSync {
       this.usedUp(live, itemId, revision, row.copies.filter(c => c.current || c.matchesCurrent).map(c => c.targetId));
   }
 
+  private accessOf(deviceId: string): MachineAccess { return this.deps.cloud.accessOf?.(deviceId) ?? 'change'; }
+  /** Every linked machine may change this one. */
+  private open() {
+    const state = this.deps.cloud.state();
+    return state.status === 'connected' && state.machines.every(m => m.self || m.status === 'pending' || this.accessOf(m.id) === 'change');
+  }
   /** What the machines behind a task may do here, the least of them, and which one that is. */
   private allowed(live: Live, task: Task, row: SyncRow): { access: MachineAccess; by: string } {
-    const linked = this.devices().filter(d => d.id !== live.device).map(d => d.id), levels = (ids: string[]) => ids.map(id => this.deps.cloud.accessOf?.(id) ?? 'change');
-    const { itemId } = row, makers = changedBy(task, row, live.local.managed[itemId], live.assignments.now?.rules[itemId]?.by ?? null);
+    const { itemId } = row, assignment = live.assignments.now?.rules[itemId], makers = changedBy(task, row, live.local.managed[itemId], assignment?.by ?? null);
     const found = makers.map((id): { access: MachineAccess; by: string } => {
       if (id === live.device) return { access: 'change', by: id };
-      if (id) return { access: levels([id])[0], by: id };
+      if (id) return { access: this.accessOf(id), by: id };
       // Nobody can say who made this one. Every linked machine may change this one, or the person decides.
-      return { access: levels(linked).every(level => level === 'change') ? 'change' : 'ask', by: '' };
+      return { access: !assignment?.ask && this.open() ? 'change' : 'ask', by: '' };
     });
     const access = leastAccess(found.map(f => f.access));
     return found.find(f => f.access === access) ?? { access, by: live.device };

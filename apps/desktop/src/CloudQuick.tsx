@@ -61,8 +61,8 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
   // Background checks run after focus, library changes and Cloud notices. Keep showing the last result while they run;
   // only a check started here, or the very first one, says it is checking.
   const reviewing = busy || (guide?.busy && !activity);
-  // Only an account that requires approval has machines that wait for the person.
-  const joining = state.status === 'connected' && state.approval ? state.machines.filter(m => m.status === 'pending' && !m.declined) : [];
+  // Waiting machines need the person only while this one doesn't link them by itself.
+  const joining = state.status === 'connected' && state.asking ? state.machines.filter(m => m.status === 'pending' && !m.declined) : [];
   const locked = state.status === 'pending' && state.library;
   const summary = state.status === 'confirm' || locked ? 'Finish connecting in Machines'
     : state.status === 'pending' ? 'Linking this machine…'

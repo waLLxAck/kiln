@@ -292,6 +292,7 @@ npx tsx --test tests/cloud-guards.test.ts    # signed session challenges (nothin
 npx tsx --test tests/cloud-account.test.ts tests/cloud-account-disclosure.test.ts   # the account site: unconfigured page, presence ageing, request kept across sign-in, approving account, "Don't add it", reverification retry
 npx tsx --test tests/cloud-service.test.ts   # two desktops end to end over a convex-test transport, with a test-only secret box: protected storage, reconnects, a clock far off, a browser that won't open
 npx tsx --test tests/cloud-linking.test.ts   # automatic linking, approval for new machines, access between machines, reports only some machines can open
+npx tsx --test tests/cloud-approval.test.ts  # the approval choice on a machine that just woke up, after recovery, a downgrade or a damaged file, and against a made-up one
 npx tsx --test tests/cloud-trust.test.ts     # with approval on: substituted keys, chains of trust, key renewal, sharing consent bound to the preview, and late answers (saves, session requests, sign-outs) against newer state
 npx tsx --test tests/cloud-sign-out.test.ts  # failed deletion, restart, stale cleanup retries and pending remote writes
 npx tsx --test tests/cloud-local.test.ts     # local inventory, comparison, local library mode, configuration

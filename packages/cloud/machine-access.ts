@@ -29,11 +29,12 @@ export const leastAccess = (levels: readonly MachineAccess[]) => levels.reduce((
 /** Changes from this machine are offered here at all. */
 export const offersChanges = (access: MachineAccess) => rank[access] >= rank.ask;
 
+const maxVersion = 1_000_000_000;
 export const newMachines = z.strictObject({
   /** The person approves each new machine on one that is already linked. */
   approval: z.boolean(),
   /** Counts the changes, so machines agree on the newest. 0: never changed. */
-  version: z.number().int().nonnegative().max(1_000_000_000),
+  version: z.number().int().nonnegative().max(maxVersion),
 });
 export type NewMachines = z.infer<typeof newMachines>;
 export const OPEN: NewMachines = { approval: false, version: 0 };
@@ -42,6 +43,10 @@ export function newerChoice(a: NewMachines, b: NewMachines): NewMachines {
   if (a.version !== b.version) return a.version > b.version ? a : b;
   return a.approval ? a : b;
 }
+/** What a change made here counts as. */
+export const nextChoice = (now: NewMachines, approval: boolean): NewMachines => ({ approval, version: Math.min(now.version + 1, maxVersion) });
+/** Nobody changes this choice a thousand times while a machine is away. A linked machine that claims so is ignored, or it could end the counting. */
+export const plausibleChoice = (now: NewMachines, theirs: NewMachines) => theirs.version - now.version <= 1000;
 
 /** The first half of a machine's fingerprint: short enough to compare at a glance on two screens. */
 export const joinCode = (keyId: string) => keyId.slice(0, 9);

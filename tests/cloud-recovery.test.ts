@@ -19,7 +19,7 @@ import { convexTest } from 'convex-test';
 import schema from '../convex/schema';
 import { asToken, backend as configure, call, challenge, clerkToken, enroll, newDevice, person, revoke, session, type Backend, type TestDevice } from './cloud-fixture';
 import { TestCloud, type TestTransport } from './cloud-transport';
-import { CONFIG, add, admit, connected, deskLocal, laptopLocal, machine, status, until, type Machine } from './cloud-machines';
+import { CONFIG, add, admit, approveJoin, connected, deskLocal, laptopLocal, machine, status, until, type Machine } from './cloud-machines';
 import { chooseRecoveryFile, confirmFreshStart, saveRecoveryFile } from '../apps/desktop/recovery-dialogs';
 import { CloudError } from '../packages/cloud/service';
 import { Vault, deploymentKey, type DeviceRecord } from '../packages/cloud/vault';
@@ -497,13 +497,14 @@ test('interrupted recovery: a failed write changes nothing, a lost answer finish
   await until(w.cloud, () => ready(first), 'the first machine to hold the key');
   assert.equal((await rows(w.t, 'accounts'))[0].keyGeneration, 2);
   assert.deepEqual((await rows(w.t, 'keyHistory')).map(h => h.keyGeneration).sort(), [1, 2], 'one record for the new generation');
-  // The second machine's records arrive after: refused, it stays waiting, to be trusted by the first like any new machine.
+  // The second machine's records arrive after: refused, it stays waiting, for the person to approve: a recovered library asks.
   release();
   await rejects(racing, 'CONFLICT', /trusted machine is in this account/);
   w.cloud.gate = null;
   assert.equal(status(second), 'pending');
   await until(w.cloud, () => lockOf(second) === undefined, 'the second machine to see the library is no longer locked');
-  await admit(w.cloud, first, second);
+  assert.equal(connected(first).approval, true);
+  await approveJoin(w.cloud, first, second);
   assert.ok(second.service.libraryAccess()?.keys(1), 'the second machine reads the old key through history');
 
   // All three answers lost: the person sees a network error, but Kiln Cloud did it, and the machine finds out by itself; a

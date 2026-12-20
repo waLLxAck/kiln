@@ -61,10 +61,11 @@ const applyingLabel = 'Applying confirmed changes…';
 const inventory = 'Kiln automatically shares an encrypted status report for Cloud-managed skills with your linked machines, except ones you give no access. Local only skills and drafts stay private.';
 /**
  * Setting up sync is when the person decides who may change this machine. The machines already there are why they sync, so those
- * start at "Can change", shown and confirmed here. One that joined later keeps what it has until the person says otherwise.
+ * start at "Can change", shown and confirmed here. One that joined later, or whose access the person chose before, keeps what it
+ * has until they say otherwise.
  */
 const initialAccess = (connection: Connected, setup: boolean) => Object.fromEntries(connection.machines.filter(m => !m.self && m.status === 'trusted')
-  .map(m => [m.id, setup && m.access === 'view' && !m.isNew ? 'change' : m.access]));
+  .map(m => [m.id, setup && m.access === 'view' && !m.later && !m.chosen ? 'change' : m.access]));
 
 function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOpenItem, onResolve, onClose }: Props & { connection: Connected; onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>();

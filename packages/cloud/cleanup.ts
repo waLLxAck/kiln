@@ -88,7 +88,7 @@ export class SignOutCleanup {
       catch { return before; }
     };
     p.keys = remove(this.vault.file, p.keys, () => this.vault.clear());
-    p.settings = remove(this.vault.settingsFile, p.settings, () => fs.rmSync(this.vault.settingsFile, { force: true }));
+    p.settings = remove(this.vault.settingsFile, p.settings, () => { for (const file of [this.vault.linksFile, this.vault.settingsFile]) fs.rmSync(file, { force: true }); });
     if (!p.keys && !p.settings) {
       if (this.persisted) {
         try { fs.rmSync(this.file, { force: true }); } catch { return; }

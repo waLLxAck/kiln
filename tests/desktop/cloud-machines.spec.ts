@@ -253,6 +253,9 @@ test('guided Machines focuses linked machines and what each may do here, manages
     // It links by itself, so there is nothing to press. Only an account that requires approval asks, with the short code.
     await expect(page.locator('.cloud-waiting')).toContainText('Linking…');
     await expect(button('Approve…')).toHaveCount(0);
+    // A machine that can't read yet what the account chose asks too, and the switch says why.
+    connected.asking = true; await changed();
+    await expect(button('Approve…')).toBeVisible();
     connected.approval = true; await changed();
     await expect(page.locator('.cloud-waiting')).toContainText('shows 0000-0000');
     await expect(page.getByRole('button', { name: 'Kiln Cloud sync status' })).toContainText('A machine wants to join');
@@ -261,7 +264,7 @@ test('guided Machines focuses linked machines and what each may do here, manages
     await button('Approve…').click();
     await button('Don’t approve').click();
     expect(chosen.splice(0).map(([m]) => m)).toEqual(['cloud.trust', 'cloud.dontApprove']);
-    connected.approval = false; await changed();
+    connected.approval = false; delete connected.asking; await changed();
     await expect(cards.getByRole('button')).toHaveCount(3);
     await cell(/Careful review on Desktop/).click();
     await expect(dialog).toContainText('Manage machines');

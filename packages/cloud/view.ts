@@ -22,6 +22,8 @@ export type CloudMachine = {
   declined?: true;
   /** Joined after this machine, and the person hasn't looked at its access yet. */
   isNew?: true;
+  /** Joined after this machine. `chosen`: the person chose what it may do here, rather than it having the default. */
+  later?: true; chosen?: true;
   /** This machine's fingerprint for it, to compare with its own screen and the account site's list. */
   keyId: string;
   online: boolean; lastSeenAt: number | null; addedAt: number;
@@ -88,7 +90,7 @@ export type CloudState =
   | ({ status: 'pending'; code: string; library?: CloudLibraryLock } & Member)
   /** This account requires approval, and a machine this one doesn't know renewed its key: the person checks its fingerprint. */
   | ({ status: 'confirm'; admitter: { id: string; keyId: string } } & Member)
-  | ({ status: 'connected'; /** Holds the current library key: it can link machines and share. */ ready: boolean; machines: CloudMachine[]; /** New machines join only after approval. */ approval: boolean; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
+  | ({ status: 'connected'; /** Holds the current library key: it can link machines and share. */ ready: boolean; machines: CloudMachine[]; /** New machines join only after approval. */ approval: boolean; /** Waiting machines need the person here: approval is on, or this machine can’t read yet whether it is. */ asking?: true; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
 /** Everything in this machine's personal skill locations, exactly as it would be sent, for the sharing dialog. */
 export type CloudPreview = {
   /**
