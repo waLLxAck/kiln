@@ -9,7 +9,9 @@ export type ConflictVersion = {
 export type ConflictPreview = {
   token: string; original: ConflictVersion | null; local: ConflictVersion; cloud: ConflictVersion;
   variant: boolean; parts: MergePart[]; copy: { title: string; content: string } | null;
-  fileCount: number; blocked: string; provider: string; aiBlocked: string;
+  /** Why the two can't be combined line by line. Either one can still be taken whole. */
+  mergeBlocked: string;
+  fileCount: number; provider: string; aiBlocked: string;
   releaseId: string; options: { releaseId: string; revision: string; candidate: boolean }[];
   /** Both versions file by file, in the shape of an installed-copy comparison: this machine's on the installed side. */
   comparison: Comparison;

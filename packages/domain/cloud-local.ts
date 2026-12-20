@@ -390,7 +390,8 @@ export class CloudLocal {
       content: z.string().min(1).max(MAX_CONFLICT_CHARS), title: z.string().min(1).max(160), summary: z.string().max(500).optional(), confirm: z.literal(true),
     }).parse(input);
     const bundle = validateBundle(data.bundle), item = this.wb.getItem(bundle.item), local = this.wb.getRevision(item.id, data.expect);
-    invariant(local.kind === 'skill' && digest(local.files) === digest(bundle.authoring.files), 'FILES_CHANGED', 'Review the bundled files separately.');
+    invariant(local.kind === 'skill', 'PREVIEW_STALE', 'This library changed. Compare again.');
+    invariant(data.mode !== 'merge' || digest(local.files) === digest(bundle.authoring.files), 'FILES_CHANGED', 'Files besides SKILL.md differ, so the two can’t be combined.');
     const copy = data.mode === 'copy', itemId = copy ? randomUUID() : item.id;
     const source = data.metadata === 'cloud' ? bundle.authoring : pickAuthoring(local);
     const resolved = { ...source, kind: 'skill' as const, collection: item.collection, content: data.content, title: data.title };

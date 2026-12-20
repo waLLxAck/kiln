@@ -38,7 +38,7 @@ function around(part: MergePart | undefined, end: 'before' | 'after') {
 }
 
 export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest, talk, onRefresh, onOpenItem }: Props) {
-  const { local, original, cloud, parts, copy, blocked, variant, comparison } = view, changed = comparison.cloud!.changed;
+  const { local, original, cloud, parts, copy, mergeBlocked, variant, comparison } = view, changed = comparison.cloud!.changed;
   const hunks = useMemo(() => parts.flatMap((part, at) => typeof part === 'string' ? [] : [{ hunk: part as ConflictHunk, at }]), [parts]);
   const [shown, show] = useState<'both' | 'local' | 'cloud' | 'combine'>('both');
   const [metadata, setMetadata] = useState<'local' | 'cloud'>('local');
@@ -72,12 +72,12 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
   const keep: SideAction = { label: 'Keep this version', disabled: busy, onChoose: () => ahead ? ahead() : void save({ mode: 'local' }),
     note: ahead ? 'Opens it in Library, where you approve it to use and share it.' : variant ? 'It stays a customization of the shared version. Nothing is changed.'
       : 'Pauses Kiln Cloud updates to this skill on this machine, until you turn “Sync on this machine” back on.' };
-  const take: SideAction = { label: 'Use this version', disabled: busy || Boolean(blocked), onChoose: () => void save({ mode: 'cloud' }),
+  const take: SideAction = { label: 'Use this version', disabled: busy, onChoose: () => void save({ mode: 'cloud' }),
     note: 'Saved here as a draft to approve in Library. This machine’s version stays in its history.' };
 
   const combined = mergeResult(parts, resolved), combining = shown === 'combine';
   // When one side's text is the whole result, its own button saves it.
-  const canCombine = !blocked && (hunks.length > 0 || combined !== local.content && combined !== cloud.content);
+  const canCombine = !mergeBlocked && (hunks.length > 0 || combined !== local.content && combined !== cloud.content);
   const left = resolved.filter((d, i) => !d || hasMarkers(resolveHunk(hunks[i].hunk, d))).length;
   const details = (Object.keys(fields) as (keyof typeof fields)[]).filter(k => JSON.stringify(local.metadata[k]) !== JSON.stringify(cloud.metadata[k]));
   const problem = left ? `Choose for ${left} more ${left === 1 ? 'place' : 'places'} to see the result.`
@@ -86,17 +86,17 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
 
   const lead = <>
     <InlineError error={error} />
-    {blocked && <p role="alert" className="notice warning">{blocked}</p>}
     {changed === 'unknown' && <p className="muted small">Kiln has no earlier version that both started from, so it can’t tell which side made each change.</p>}
     <div className="cc-more">
       {original && changed === 'both' && <div className="cc-tools" role="group" aria-label="Show">
         {([['both', 'Both versions'], ['local', 'What this machine changed'], ['cloud', 'What Kiln Cloud changed']] as const).map(([key, label]) => <button key={key} className="button" aria-pressed={shown === key} onClick={() => show(key)}>{label}</button>)}
       </div>}
-      {(canCombine || copy && !blocked) && <div className="cc-tools" role="group" aria-label="Other choices"><span>{changed === 'both' && !hunks.length ? 'Each side changed different parts.' : 'Want something from both?'}</span>
+      {(canCombine || copy) && <div className="cc-tools" role="group" aria-label="Other choices"><span>{canCombine && changed === 'both' && !hunks.length ? 'Each side changed different parts.' : 'Want something from both?'}</span>
         {canCombine && <button className="button" aria-pressed={combining} disabled={busy} onClick={() => show(combining ? 'both' : 'combine')}><Merge size={14} />Combine them</button>}
-        {copy && !blocked && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
+        {copy && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
       </div>}
     </div>
+    {mergeBlocked && (changed === 'both' || changed === 'unknown') && <p className="muted small">{mergeBlocked}{talk && view.canEdit && !view.askBlocked && <> <strong>What changed?</strong> can: tell it what to keep from each.</>}</p>}
   </>;
 
   const places = <section className="cc-combine" aria-label="Combine them">
