@@ -90,7 +90,7 @@ export type CloudState =
   | ({ status: 'pending'; code: string; library?: CloudLibraryLock } & Member)
   /** This account requires approval, and a machine this one doesn't know renewed its key: the person checks its fingerprint. */
   | ({ status: 'confirm'; admitter: { id: string; keyId: string } } & Member)
-  | ({ status: 'connected'; /** Holds the current library key: it can link machines and share. */ ready: boolean; machines: CloudMachine[]; /** New machines join only after approval. */ approval: boolean; /** Waiting machines need the person here: approval is on, or this machine can’t read yet whether it is. */ asking?: true; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
+  | ({ status: 'connected'; /** Holds the current library key: it can link machines and share. */ ready: boolean; machines: CloudMachine[]; /** New machines join only after approval. */ approval: boolean; /** Waiting machines need the person here: approval is on, or this machine can’t read yet whether it is. */ asking?: true; /** The other machines couldn’t be told of that choice yet. Kiln keeps trying. */ approvalUnsent?: true; comparison: CloudComparison; recoveryKey?: CloudRecoveryKey } & Member);
 /** Everything in this machine's personal skill locations, exactly as it would be sent, for the sharing dialog. */
 export type CloudPreview = {
   /**

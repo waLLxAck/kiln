@@ -143,6 +143,10 @@ test('guided Machines focuses linked machines and what each may do here, manages
     await changed();
     await expect(dialog).toContainText('Can’t see what’s installed here');
     await page.screenshot({ path: info.outputPath('access.png') });
+    await expect(dialog).not.toContainText('don’t know this yet');
+    connected.approvalUnsent = true; await changed();
+    await expect(dialog.getByRole('status').filter({ hasText: 'Your other machines don’t know this yet' })).toBeVisible();
+    delete connected.approvalUnsent; await changed();
     await dialog.getByRole('switch', { name: /Require approval for new machines/ }).click();
     await changed();
     await expect(dialog.getByRole('switch')).toBeChecked();

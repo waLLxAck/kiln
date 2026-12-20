@@ -54,7 +54,7 @@ import { factsCache } from './revision-facts';
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
 import type { Workbench } from './workbench';
 import { EXPORT_LIMITS } from '../cloud/export-plan';
-import { ACCOUNT_APPROVAL } from '../cloud/machine-access';
+import { approvedByAccount } from '../cloud/machine-access';
 import { ExportText, exportEntry, writeNewFile } from './cloud-export';
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -241,7 +241,7 @@ export class CloudLocal {
       return {
         itemId: item.id, title: item.title, name, revision: item.revision, status: item.status, deleted: Boolean(item.deletedAt),
         rendered: current?.rendered ?? null,
-        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, byAccount: approved.scope === ACCOUNT_APPROVAL, received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
+        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, byAccount: approvedByAccount(approved), received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
         received: holds.receivedRevisions(item.id, approved?.revision ?? null),
         // The Kiln Cloud version the current revision was combined with in Resolve changes, whether or not it is approved yet.
         combined: combined.get(item.id)?.flatMap(libraryId => this.resolution({ libraryId, itemId: item.id, revision: item.revision }) ?? [])[0] ?? null,

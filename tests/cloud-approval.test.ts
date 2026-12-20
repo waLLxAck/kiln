@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { backend, call, clerkToken, person, revoke, type Backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, runOn031, selfId, share, status, until, waiting, type Machine } from './cloud-machines';
+import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, runOn031, selfId, settingsFile, share, status, until, waiting, type Machine } from './cloud-machines';
 import { newerChoice, nextChoice } from '../packages/cloud/machine-access';
 import { profileSchema } from '../packages/cloud/schemas';
 import { confirmOpenJoining } from '../apps/desktop/machine-dialogs';
@@ -170,6 +170,57 @@ test('a choice that can’t be saved doesn’t count, so it can be made again', 
   fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, saved);
   await desk.service.setApproval({ required: true });
   assert.deepEqual(links(desk).newMachines, { approval: true, version: 1 });
+  await until(cloud, () => connected(laptop).approval, 'the laptop to follow');
+  await close(desk, laptop);
+});
+
+test('a choice is the same after a restart, also when only the settings beside it couldn’t be saved', async () => {
+  const { cloud, desk, laptop } = await pair(), laptopId = selfId(laptop), file = settingsFile(desk.folder);
+  const saved = fs.readFileSync(file);
+  fs.rmSync(file); fs.mkdirSync(`${file}/full`, { recursive: true });
+  const says = (m: Machine) => [connected(m).approval, m.service.accessOf(laptopId)], stored = () => [links(desk).newMachines.approval, links(desk).access[laptopId] ?? 'view'];
+  await desk.service.setApproval({ required: true }).catch(() => {});
+  assert.deepEqual(stored(), says(desk));
+  try { desk.service.setAccess({ deviceId: laptopId, access: 'ask' }); } catch { /* Either way, both must say the same. */ }
+  assert.deepEqual(stored(), says(desk));
+  assert.deepEqual(says(desk), [true, 'ask'], 'what was saved counts');
+  fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, saved);
+  const again = desk.restart(); again.service.start();
+  await until(cloud, () => status(again) === 'connected' && connected(again).ready && Boolean(other(again, laptopId)), 'the desk to start again');
+  assert.deepEqual(says(again), [true, 'ask']);
+  await close(again, laptop);
+});
+
+test('“No access” is never saved without the report that must go, so a restart right then withdraws it', async () => {
+  const { cloud, desk, laptop } = await pair(), [deskId, laptopId] = [selfId(desk), selfId(laptop)];
+  await share(desk, { locations: ['agents'], skills: ['review'] });
+  await until(cloud, () => other(laptop, deskId)?.sharing?.locations.length === 1, 'the laptop to read the report');
+  // Kiln stops while it saves the choice: whatever is on disk whenever the choice is there must say that the report goes.
+  const settings = JSON.parse(fs.readFileSync(settingsFile(desk.folder), 'utf8')) as { removalPending: boolean };
+  assert.equal(settings.removalPending, false);
+  const moments: { access?: string; removalPending: boolean }[] = [], write = fs.renameSync;
+  fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+    write(from, to);
+    moments.push({ access: links(desk).access[laptopId], removalPending: JSON.parse(fs.readFileSync(settingsFile(desk.folder), 'utf8')).removalPending });
+  }) as typeof fs.renameSync;
+  try { desk.service.setAccess({ deviceId: laptopId, access: 'none' }); } finally { fs.renameSync = write; }
+  assert.ok(moments.some(m => m.access === 'none'));
+  assert.deepEqual(moments.filter(m => m.access === 'none' && !m.removalPending), []);
+  await close(desk, laptop);
+});
+
+test('turning approval on reaches the others even when telling them fails at first, and Kiln says so until then', async () => {
+  const { cloud, desk, laptop } = await pair();
+  const unsent = () => (connected(desk) as { approvalUnsent?: true }).approvalUnsent;
+  assert.equal(unsent(), undefined);
+  let failing = true;
+  cloud.gate = async name => { if (failing && name === 'devices:setProfile') throw new Error('fetch failed: the connection was reset'); };
+  await desk.service.setApproval({ required: true });
+  assert.deepEqual([connected(desk).approval, unsent()], [true, true]);
+  failing = false;
+  // Nothing else happens on the account: no machine joins, leaves or reconnects.
+  for (let i = 0; i < 200 && unsent(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(unsent(), undefined);
   await until(cloud, () => connected(laptop).approval, 'the laptop to follow');
   await close(desk, laptop);
 });
@@ -353,6 +404,30 @@ test('an old library key can’t turn approval off: a removed machine may know i
   const back = laptop.restart(); back.service.start();
   await until(cloud, () => !connected(desk).approval, 'the desk to follow');
   await close(desk, back);
+});
+
+test('a choice written with an older key doesn’t beat a newer key’s “approval on”, in whichever order the machines are listed', async () => {
+  const { t, cloud, desk, laptop } = await pair(), mini = await joins(cloud, t, 'Mini', '6');
+  await admit(cloud, desk, mini);
+  const [laptopId, miniId] = [selfId(laptop), selfId(mini)];
+  await laptop.service.close();
+  await renewKey(t, cloud, desk, '7');
+  type Device = { id: string; profile?: { keyGeneration: number } | null };
+  const service = desk.service as unknown as { profileOf(device: Device): object | null; choice(): unknown; fleet: { keyGeneration: number; devices: Device[] } };
+  const generation = (id: string) => service.fleet.devices.find(d => d.id === id)!.profile!.keyGeneration;
+  await until(cloud, () => generation(miniId) === service.fleet.keyGeneration, 'the mini to use the new key');
+  assert.ok(generation(laptopId) < service.fleet.keyGeneration);
+  const says: Record<string, object> = { [laptopId]: { approval: false, version: 9 }, [miniId]: { approval: true, version: 1 } };
+  service.profileOf = device => says[device.id] ? { name: 'x', newMachines: says[device.id] } : null;
+  const order = [...service.fleet.devices];
+  for (const devices of [order, [...order].reverse()]) {
+    service.fleet.devices = devices;
+    assert.deepEqual(service.choice(), { approval: true, version: 1 });
+  }
+  // With approval off anyway, its count still matters: the next change made here must be newer.
+  says[miniId] = { approval: false, version: 1 };
+  assert.deepEqual(service.choice(), { approval: false, version: 9 });
+  await close(desk, mini);
 });
 
 test('losing the list of the others raises nothing, while an update from an older Kiln keeps what they could do', async () => {

@@ -1299,7 +1299,7 @@ export class CloudSync {
     check();
     const approved = await this.deps.rpc('cloudLocal.approve', {
       itemId: held.itemId, revision: held.revision, guided, confirm: true,
-      reviewer: 'Kiln Cloud', scope: ACCOUNT_APPROVAL,
+      ...ACCOUNT_APPROVAL,
       note: `Approved on trusted machine ${release.author}. Verified signed release ${held.releaseId} for this exact revision.`,
       waivedChecks: 'This machine relies on the account approval for the same signed version. No local trials were run.',
     }) as ReturnType<CloudLocal['approve']>;

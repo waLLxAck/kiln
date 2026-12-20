@@ -55,6 +55,22 @@ test('off by default, late native Enable and Grant cannot undo Disable, includin
   assert.deepEqual(A.view().held, []);
 });
 
+test('a machine with “No access” can’t ask for a refresh it couldn’t read, also when access ends while the request waits', async t => {
+  const f = await remotePair(), { A, B } = f;
+  t.after(f.close);
+  await share(B.m, { locations: ['agents'], skills: [], later: true });
+  await f.enable(); await f.grant();
+  await f.refresh(); const waiting = await f.review();
+  const asked = B.prompts.length;
+  B.m.service.setAccess({ deviceId: A.id(), access: 'none' });
+  await f.wait(() => { const s = B.m.service.state(); return s.status === 'connected' && s.sharing.status === 'shared'; }, 'the report for the others');
+  await B.call('confirm', waiting);
+  await f.wait(() => A.view().batches[0].entries[0].status === 'skipped', 'an answer');
+  await f.refresh();
+  await f.wait(() => A.view().batches.length === 2 && A.view().batches.every(b => b.entries[0].status === 'skipped'), 'the next one to be turned down');
+  assert.equal(B.prompts.slice(asked).filter(p => p.kind === 'refresh').length, 0, 'nobody is asked to show what stays hidden');
+});
+
 test('unsigned desktops can request a shared refresh only, decline, cancel, and revoke offline', async t => {
   const f = await remotePair(), { A, B } = f;
   t.after(f.close);

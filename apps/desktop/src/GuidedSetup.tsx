@@ -12,7 +12,7 @@ import { GuidedLocations, hasDestinations, initialDestinations, prepareDestinati
 import { GuidedSkills } from './GuidedSkills';
 import { guideChanged, guideError, GuideOutcomes } from './GuidedStatus';
 import { guideChoices, guideItems, initialPicks, type GuideItem, type Picks } from './guided-model';
-import { accessText, AccessSelect } from './MachineAccess';
+import { allowsLess, accessText, AccessSelect } from './MachineAccess';
 import './guided-setup.css';
 
 export { openGuidedSetup } from './GuidedStatus';
@@ -197,24 +197,31 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     setDraft({ ...current, view, items: [...current.items, ...discovered], picks });
     setPreview(plan); setExpired(false); setStage('review');
   });
-  /** After the plan, so what was confirmed is applied first. Sync itself is set up by then, whatever happens here. */
-  const saveAccess = async () => {
+  /**
+   * What the other machines may do here. `less`: only what takes something away. That goes first, so this machine reports and
+   * applies nothing in between that the person just ruled out. The rest comes after the plan, so what was confirmed is applied first.
+   */
+  const saveAccess = async (less: boolean) => {
     const failed: string[] = [];
     for (const m of connection.machines) {
       const access = draft?.access[m.id];
       // A choice that happens to be the default is kept too, so a later setup doesn't offer more again.
       if (m.self || !access || (access === m.access && (m.chosen || m.later))) continue;
+      if (less !== allowsLess(access, m.access)) continue;
       try { await api('cloud.setAccess', { deviceId: m.id, access }); } catch { failed.push(m.name); }
     }
-    if (failed.length) throw new Error(`Cloud sync is set up, but Kiln couldn’t save what ${failed.join(' and ')} can do here. Choose it again under Machines, Access to this machine.`);
+    if (failed.length) throw new Error(less ? `Kiln couldn’t save what ${failed.join(' and ')} can do here, so nothing was synced. Try again.`
+      : `Cloud sync is set up, but Kiln couldn’t save what ${failed.join(' and ')} can do here. Choose it again under Machines, Access to this machine.`);
   };
   const apply = (plan: GuidePreview) => void run(applyingLabel, async () => {
+    // Nothing was sent if this fails, so the same review can be confirmed again.
+    await saveAccess(true);
     // A token is single use, including after a failed or uncertain reply.
     setPreview(undefined); setApplying(plan);
     try {
       const result = await api<GuideState>('cloudGuide.apply', { token: plan.token, confirm: true });
       setOutcome(result); setStage('done');
-      await saveAccess();
+      await saveAccess(false);
     } finally {
       setApplying(undefined);
       guideChanged();

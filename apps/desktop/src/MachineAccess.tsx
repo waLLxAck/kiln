@@ -19,7 +19,9 @@ export const accessText: Record<MachineAccess, { label: string; hint: string }> 
   ask: { label: 'Can change, ask me first', hint: 'Its changes wait here until you accept them.' },
   change: { label: 'Can change', hint: 'Its changes are installed here by themselves, as set in Cloud sync.' },
 };
+/** From the least to the most. */
 const levels = Object.keys(accessText) as MachineAccess[];
+export const allowsLess = (a: MachineAccess, b: MachineAccess) => levels.indexOf(a) < levels.indexOf(b);
 
 /** Opens "Access to this machine" from anywhere in the main window. `deviceId`: the machine to start at. */
 export const openMachineAccess = (deviceId = '') => { window.dispatchEvent(new CustomEvent('kiln:machine-access', { detail: deviceId })); };
@@ -72,7 +74,7 @@ function AccessDialog({ state, guide, focus, onClose, onMessage }: { state: Conn
       <input type="checkbox" role="switch" checked={state.approval} disabled={Boolean(busy) || !state.ready}
         onChange={event => { const required = event.target.checked; void run('approval', () => api('cloud.setApproval', { required })); }} />
       <span><strong>Require approval for new machines</strong>
-        <small>{state.approval ? 'A new machine waits until you approve it on one that’s already linked.' : state.asking ? 'Kiln can’t read yet what every linked machine uses, so a new machine waits for your approval here.' : 'A new machine links as soon as you sign in on it. It can view this one, but not change it.'} This applies to all your machines.</small></span>
+        <small>{state.approval ? 'A new machine waits until you approve it on one that’s already linked.' : state.asking ? 'Kiln can’t read yet what every linked machine uses, so a new machine waits for your approval here.' : 'A new machine links as soon as you sign in on it. It can view this one, but not change it.'} This applies to all your machines.{state.approvalUnsent && <em role="status"> Your other machines don’t know this yet. Kiln keeps trying to tell them.</em>}</small></span>
     </label>
     <p className="muted small">Every linked machine can read your Kiln Cloud library, whatever you choose here. To stop that, remove the machine.</p>
     <InlineError error={error || state.error || ''} />

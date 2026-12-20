@@ -29,8 +29,10 @@ export const leastAccess = (levels: readonly MachineAccess[]) => levels.reduce((
 /** Changes from this machine are offered here at all. */
 export const offersChanges = (access: MachineAccess) => rank[access] >= rank.ask;
 
-/** The scope of an approval Kiln records here because it follows a linked machine's version, rather than the person approving it. */
-export const ACCOUNT_APPROVAL = 'Trusted account approval';
+/** How Kiln records an approval here because it follows a linked machine's version, rather than the person approving it. */
+export const ACCOUNT_APPROVAL = { reviewer: 'Kiln Cloud', scope: 'Trusted account approval' };
+/** Both must match: a person's approval can have any scope, this one too. */
+export const approvedByAccount = (a: { reviewer: string; scope: string }) => a.reviewer === ACCOUNT_APPROVAL.reviewer && a.scope === ACCOUNT_APPROVAL.scope;
 
 const maxVersion = 1_000_000_000;
 export const newMachines = z.strictObject({

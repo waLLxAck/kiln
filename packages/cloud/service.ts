@@ -44,7 +44,7 @@ import type { RequestDevice } from './requests';
 
 import { resolveCloudConfig, type CloudConfig, type CloudOrigins } from './origins.mjs';
 import { listenForEnrollment } from './enrollment-return';
-import { DEFAULT_ACCESS, joinCode, limitReport, machineAccess, newerChoice, newMachines, nextChoice, openLimited, OPEN, plausibleChoice, type LimitedReport, type MachineAccess } from './machine-access';
+import { DEFAULT_ACCESS, joinCode, limitReport, machineAccess, newerChoice, newMachines, nextChoice, openLimited, OPEN, plausibleChoice, type LimitedReport, type MachineAccess, type NewMachines } from './machine-access';
 import { confirmAnswer, inspectAnswer, reportSchema } from './schemas';
 export type { CloudConfig } from './origins.mjs';
 /**
@@ -353,6 +353,9 @@ export class CloudService {
   /** Why a machine that signed in couldn't be linked, shown until it is or it is gone. */
   private linkIssue = '';
   private linkRetry: ReturnType<typeof setTimeout> | null = null;
+  private profileRetry: ReturnType<typeof setTimeout> | null = null;
+  /** The other machines couldn't be told this one's choice about new machines yet. */
+  private unsent = false;
   /** Machines whose notice waits, and whether it has waited long enough (`waited`). */
   private waits = new Map<string, boolean>();
   private links = defaultLinks();
@@ -490,7 +493,7 @@ export class CloudService {
       case 'connecting': return { status: 'connecting', ...this.member() };
       case 'pending': return { status: 'pending', ...this.member(), code: joinCode(this.selfKeyId()), ...this.lifecycle.pendingView() };
       case 'confirm': return { status: 'confirm', ...this.member(), admitter: { id: this.admitter!.deviceId, keyId: fingerprintOf(this.admitter!) } };
-      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), approval: this.links.newMachines.approval, ...(this.linksByItself() ? {} : { asking: true as const }), comparison: this.compare(), ...this.lifecycle.connectedView() };
+      case 'connected': return { status: 'connected', ...this.member(), ready: Boolean(this.encryptionKey()), machines: this.machines(), approval: this.links.newMachines.approval, ...(this.linksByItself() ? {} : { asking: true as const }), ...(this.unsent ? { approvalUnsent: true as const } : {}), comparison: this.compare(), ...this.lifecycle.connectedView() };
     }
   }
   /** What every state of a machine in the account shows. A session problem (`authIssue`) comes before anything else. */
@@ -1206,15 +1209,26 @@ export class CloudService {
     if (this.busy.profile) { this.again.profile = true; return; }
     const settings = this.settings!, mine = fleet.devices.find(d => d.id === s.record.deviceId);
     const current = mine?.profile?.keyGeneration === key.generation ? this.profileOf(mine) : null;
-    const choice = this.links.newMachines;
+    const choice = this.links.newMachines, told = current?.newMachines?.version === choice.version && current.newMachines.approval === choice.approval;
     if (current?.name === settings.name && current.appVersion === this.options.appVersion && current.platform === this.options.platform
-      && (choice.version ? current.newMachines?.version === choice.version && current.newMachines.approval === choice.approval : !current.newMachines)) return;
+      && (choice.version ? told : !current.newMachines)) {
+      if (this.unsent) { this.unsent = false; this.changed(); }
+      return;
+    }
     this.busy.profile = true;
     try {
       const profile: DeviceProfile = { schemaVersion: 1, name: settings.name, platform: this.options.platform, appVersion: this.options.appVersion, ...(choice.version ? { newMachines: choice } : {}) };
       const ciphertext = encryptPayload(key.key, utf8(JSON.stringify(profile)), payloadAad('profile', { accountId: s.record.accountId, deviceId: s.record.deviceId, keyGeneration: key.generation }));
       await s.transport.mutation('devices:setProfile', { ciphertext, keyGeneration: key.generation });
-    } catch (error) { if (cloudErrorCode(error) !== 'CONFLICT') this.log('profile.failed', { code: cloudErrorCode(error) ?? 'NETWORK' }); }
+      if (this.alive(s) && this.unsent) { this.unsent = false; this.changed(); }
+    } catch (error) {
+      // After a key renewal the next list of machines brings the new key, and this runs again.
+      if (cloudErrorCode(error) === 'CONFLICT') return;
+      this.log('profile.failed', { code: cloudErrorCode(error) ?? 'NETWORK' });
+      if (!this.alive(s)) return;
+      if (choice.version && !told && !this.unsent) { this.unsent = true; this.changed(); }
+      if (!waitsForAccess(error)) this.profileRetry ??= this.later(this.timing.syncRetryMs, () => { this.profileRetry = null; void this.ensureProfile(); });
+    }
     finally {
       if (this.alive(s)) this.busy.profile = false;
       if (this.again.profile && this.alive(s)) { this.again.profile = false; void this.ensureProfile(); }
@@ -1249,7 +1263,7 @@ export class CloudService {
     if (!this.encryptionKey()) throw new CloudError('CLOUD_STATE', 'The library key was renewed while you were checking. Try again.');
     try { await this.admit(s, target); }
     catch (error) { throw error instanceof CloudError ? error : new CloudError(cloudErrorCode(error) ?? 'CLOUD_UNREACHABLE', cloudErrorMessage(error)); }
-    if (this.alive(s) && this.links.notApproved.includes(deviceId)) { this.links.notApproved = this.links.notApproved.filter(id => id !== deviceId); this.writeSettings(); }
+    if (this.alive(s) && this.links.notApproved.includes(deviceId)) { this.links.notApproved = this.links.notApproved.filter(id => id !== deviceId); try { this.writeLinks(); } catch { this.log('settings.saveFailed'); } }
     return this.state();
   }
   private codeOf(device: Pick<Fleet['devices'][number], 'id' | 'signingKey' | 'encryptionKey'>) { return joinCode(fingerprintOf(pinOf(device))); }
@@ -1273,15 +1287,16 @@ export class CloudService {
    * never turns approval off: a machine removed since may know that key. The one that renewed the key says it with the new one.
    */
   private choice() {
-    const mine = this.links.newMachines;
+    const mine = this.links.newMachines, older: NewMachines[] = [];
     let choice = mine;
     for (const device of this.fleet?.devices ?? []) if (this.trustView?.accepted.has(device.id)) {
       const theirs = this.profileOf(device)?.newMachines;
       if (!theirs || !plausibleChoice(mine, theirs)) continue;
-      if (mine.approval && !theirs.approval && device.profile!.keyGeneration < this.fleet!.keyGeneration) continue;
-      choice = newerChoice(choice, theirs);
+      if (!theirs.approval && device.profile!.keyGeneration < this.fleet!.keyGeneration) older.push(theirs);
+      else choice = newerChoice(choice, theirs);
     }
-    return choice;
+    // Where approval is off anyway they only count on, so that the next change made here is newer than theirs.
+    return choice.approval ? choice : older.reduce(newerChoice, choice);
   }
   /**
    * This machine may link others without asking: approval is off, and no machine it accepts says something it can't read. That
@@ -1379,7 +1394,13 @@ export class CloudService {
       // What it could read is withdrawn first: that always works, sending a report it can't read may have to wait. An upload on its
       // way stops before its next step, and one that is completing right now is withdrawn after it.
       this.shareEpoch++;
-      if (settings.sharing.enabled || settings.sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === this.record!.deviceId)?.inventory) settings.removalPending = true;
+      const shared = settings.sharing.enabled || settings.sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === this.record!.deviceId)?.inventory;
+      if (shared) {
+        const pending = settings.removalPending;
+        settings.removalPending = true;
+        // On disk before the choice: stopping in between withdraws a report for nothing, but never leaves one that must go.
+        try { this.writeSettings(); } catch (error) { settings.removalPending = pending; throw error; }
+      }
     }
     this.saveLinks({ access: { ...this.links.access, [deviceId]: access } });
     this.log('access.changed', { access });
@@ -1421,7 +1442,9 @@ export class CloudService {
   private saveLinks(change: Partial<Links>) {
     const before = this.links;
     this.links = { ...before, ...change };
-    try { this.writeSettings(); } catch (error) { this.links = before; this.changed(); throw error; }
+    try { this.writeLinks(); } catch (error) { this.links = before; this.changed(); throw error; }
+    // Saved from here on. The settings only get the mark that this file goes with them.
+    try { this.writeOwnSettings(); } catch { this.log('settings.saveFailed'); }
   }
   private forgetMachine(id: string) {
     const { [id]: _, ...access } = this.links.access;
@@ -1950,7 +1973,7 @@ export class CloudService {
     this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
     this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
     this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };
-    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkRetry = null; this.linkIssue = ''; this.listed = ''; this.waits.clear();
+    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkRetry = null; this.profileRetry = null; this.unsent = false; this.linkIssue = ''; this.listed = ''; this.waits.clear();
     this.chain = Promise.resolve(); this.queued = null; this.queuedForce = false;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear(); this.syncTimer = null;
@@ -2004,17 +2027,26 @@ export class CloudService {
     return defaultLinks();
   }
   private writeSettings() {
+    // First, so settings without it are always an older Kiln's.
+    this.writeLinks(); this.writeOwnSettings();
+  }
+  private writeLinks() {
     if (!this.settings || !this.record) return;
+    this.writeStored(this.vault!.linksFile, this.links);
+  }
+  private writeOwnSettings() {
+    if (!this.settings || !this.record) return;
+    // A previous build, damaged guide store or stale selection must not turn guided items into
+    // manual consent. Only GuidedSync can authorize reporting again, even for the same library.
+    const sharing = this.settings.guided
+      ? { ...defaultSettings(this.settings.name).sharing, sharedAt: this.settings.sharing.sharedAt }
+      : this.settings.sharing;
+    this.writeStored(this.vault!.settingsFile, { ...this.settings, sharing, links: true });
+  }
+  private writeStored(file: string, value: object) {
     try {
       fs.mkdirSync(this.options.folder, { recursive: true, mode: 0o700 });
-      // First, so settings without it are always an older Kiln's.
-      atomicWrite(this.vault!.linksFile, JSON.stringify({ ...this.links, enrollment: this.settingsOwner() }, null, 2));
-      // A previous build, damaged guide store or stale selection must not turn guided items into
-      // manual consent. Only GuidedSync can authorize reporting again, even for the same library.
-      const sharing = this.settings.guided
-        ? { ...defaultSettings(this.settings.name).sharing, sharedAt: this.settings.sharing.sharedAt }
-        : this.settings.sharing;
-      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, sharing, links: true, enrollment: this.settingsOwner() }, null, 2));
+      atomicWrite(file, JSON.stringify({ ...value, enrollment: this.settingsOwner() }, null, 2));
     } catch { throw new CloudError('CLOUD_SETTINGS', 'Kiln couldn’t save this machine’s Cloud settings. Check file permissions and try again.'); }
   }
 }

@@ -178,7 +178,7 @@ test('linked setup, Later, who may change this machine, joining, one batch revie
     await expect(level('Desktop')).toHaveValue('change');
     await expect(level('Mac mini')).toHaveValue('view');
     await level('Mac mini').selectOption({ label: 'Can change' });
-    await level('Mac mini').selectOption({ label: 'Can view' });
+    await level('Mac mini').selectOption({ label: 'No access' });
     expect(access).toEqual([]);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1000, 650));
     await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
@@ -188,7 +188,7 @@ test('linked setup, Later, who may change this machine, joining, one batch revie
     await button('Review changes').click();
     await expect(dialog).toContainText('New script requires review');
     await expect(dialog).toContainText('~/.claude/skills');
-    await expect(dialog).toContainText('Desktop: Can change · Mac mini: Can view');
+    await expect(dialog).toContainText('Desktop: Can change · Mac mini: No access');
     await expect(dialog).toContainText('Mac mini (offline)');
     await expect(button('Confirm and sync')).toBeInViewport();
     expect(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
@@ -203,7 +203,9 @@ test('linked setup, Later, who may change this machine, joining, one batch revie
     await expect(dialog).toContainText('New script requires review');
     await button('Done').click();
     expect(applied).toEqual([{ token: 'one-time-token', confirm: true }]);
-    expect(access).toEqual([{ deviceId: desk, access: 'change' }]);
+    // Taking access away comes first: the plan starts this machine's reports. Giving more waits until the plan is done.
+    expect(access).toEqual([{ deviceId: mini, access: 'none' }, { deviceId: desk, access: 'change' }]);
+    expect(calls.filter(c => c === 'cloud.setAccess' || c === 'cloudGuide.apply')).toEqual(['cloud.setAccess', 'cloudGuide.apply', 'cloud.setAccess']);
     await expect(page.getByRole('button', { name: 'Share…', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Kiln Cloud', exact: true }).click();
     await expect(page.getByRole('menuitem', { name: 'Share this machine’s skills…' })).toHaveCount(0);

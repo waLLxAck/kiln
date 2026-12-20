@@ -94,7 +94,8 @@ async function checkStatic(run) {
     if (version === '0.26.0') {
       assert.match(faq, /enter the code from Kiln/, `${label}: manual approval on 0.26.0`);
     } else {
-      assert.match(faq, /Google sign-in[^]*back to Kiln to confirm the account and add this machine/, `${label}: confirm hosted sign-in in Kiln`);
+      if (major > 0 || minor >= 32) assert.match(faq, /Google sign-in[^]*back to Kiln\. Each further machine links by itself while Kiln is open[^]*require approval[^]*approve it there/, `${label}: machines link after sign-in`);
+      else assert.match(faq, /Google sign-in[^]*back to Kiln to confirm the account and add this machine/, `${label}: confirm hosted sign-in in Kiln`);
       assert.doesNotMatch(faq, /enter the code/, `${label}: no code required by default`);
     }
     assert.match(faq, /expiring links work[^]*Email restrictions are off and remote requests are paused/, `${label}: hosted feature limits`);

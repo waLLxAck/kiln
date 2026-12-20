@@ -1509,6 +1509,29 @@ test('a machine that may only view this one can’t update, install or remove an
   assert.ok(!fs.existsSync(b.copy('assigned-later')));
 });
 
+test('a person’s approval isn’t taken for one Kiln made by following another machine, whatever its scope says', async t => {
+  const { a } = await pair(t), id = a.create('own-words', false);
+  a.wb.approve({ id, revision: a.wb.getItem(id).revision, reviewer: 'Ada', scope: 'Trusted account approval', note: 'Read it.', waivedChecks: 'Read it.' });
+  await a.refresh();
+  assert.deepEqual([a.row(id).local!.approved, a.row(id).local!.approvedByAccount], [a.wb.getItem(id).revision, false]);
+});
+
+test('taking access away between the review and confirming it keeps the reviewed plan, and holds back what comes later', async t => {
+  const { a, b } = await pair(t), id = a.create('from-desk');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  const plan = await b.preview([{ itemId: id, action: 'receive' }], true);
+  // Setup saves it first, so nothing is reported to that machine or taken from it in between.
+  b.m.service.setAccess({ deviceId: a.id(), access: 'none' });
+  assert.deepEqual((await b.apply(plan)).outcomes.map(o => o.ok), [true]);
+  const first = fs.readFileSync(b.copy('from-desk'), 'utf8');
+  a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  assert.deepEqual((await b.refresh()).withheld?.map(w => [w.itemId, w.by]), [[id, a.id()]]);
+  assert.equal(fs.readFileSync(b.copy('from-desk'), 'utf8'), first);
+});
+
 test('taking away “change” while an update is being prepared stops it before anything is written here', async t => {
   const { a, b, cloud } = await pair(t);
   const id = a.create('taken-away');

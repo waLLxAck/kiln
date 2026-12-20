@@ -48,6 +48,7 @@ import { cloudErrorCode } from './transport';
 import { connectionKey, type SecretBox } from './vault';
 import { RemoteStore, remoteStoreFile, type GrantMapping, type OpEvidence } from './remote-store';
 import { planInstalls, sameOffer, type FactSource, type PlanCell, type PlanRow } from './remote-inventory';
+import type { MachineAccess } from './machine-access';
 import type { InventoryPayload } from './schemas';
 import type { RemoteAccess } from './service';
 import type { CloudState } from './view';
@@ -74,6 +75,8 @@ export type RemoteDeps = {
     libraryAccess(): LibraryAccess | null;
     machineInventory(deviceId: string): { generation: number; inventory: InventoryPayload; stale: boolean } | null;
     remoteSharingEpoch(): number;
+    /** What another machine may do to this one. One without access can't read what this one shares. */
+    accessOf(deviceId: string): MachineAccess;
     shareNow(request?: { valid(): boolean; authorize(): Promise<void> }): Promise<number | null>;
     ownerSession(): CloudOrigins & { accountId: string; deviceId: string; session: number; token(): Promise<string | null> } | null;
     localChanged(): void;
@@ -661,7 +664,7 @@ export class CloudRemote {
     if (ev && (ev.request !== r.request || ev.phase !== 'proposed' && ev.phase !== 'ended')) { live.incoming.delete(r.op); return; }
     if (r.action === 'inventory.refresh') {
       const state = this.deps.cloud.state();
-      if (state.status !== 'connected' || !state.sharing.enabled || state.sharing.removalPending) return this.answerUnclaimed(live, card, 'skipped', 'not-allowed');
+      if (state.status !== 'connected' || !state.sharing.enabled || state.sharing.removalPending || !this.reads(r.sender.deviceId)) return this.answerUnclaimed(live, card, 'skipped', 'not-allowed');
       live.store.setOp({ op: r.op, request: r.request, grantId: r.grantId, sender: r.sender.deviceId, action: r.action, itemId: null, revision: null, rendered: null, location: null, targetId: null, worker: null, attempt: 0, operation: null, intent: null, phase: 'proposed', at: this.now() });
       card.phase = 'ready'; card.note = null;
       await client.acknowledge(r).catch(() => {});
@@ -842,6 +845,8 @@ export class CloudRemote {
     card.phase = 'confirming'; this.changed();
     let reconcile = false;
     try {
+      // Access can end while the request waits. Nobody is asked to show what that machine can't read.
+      if (!install && !this.reads(r.sender.deviceId)) { await this.answerUnclaimed(live, card, 'skipped', 'not-allowed'); return this.view(); }
       const confirmed = await this.ask(this.prompt(card));
       if (!install && same() && live.incoming.get(op) === card && sharing !== this.deps.cloud.remoteSharingEpoch()) {
         await this.answerUnclaimed(live, card, 'skipped', 'not-allowed');
@@ -901,6 +906,7 @@ export class CloudRemote {
       this.changed();
     }
   }
+  private reads(deviceId: string) { return this.deps.cloud.accessOf(deviceId) !== 'none'; }
   /** What could have changed while the prompt was open. `end`: answer the request with that reason; otherwise wait (`note`). */
   private async recheck(live: Live, card: Card, valid: () => boolean): Promise<{ end: ResultReason | null; note: string } | null> {
     const client = live.client, r = card.request;
@@ -974,7 +980,7 @@ export class CloudRemote {
       && result.itemId === ev.itemId && result.revision === ev.revision && result.location === ev.location && result.receipt.revision === ev.revision && result.receipt.hash === ev.rendered && result.receipt.status === 'applied';
     if (verified) {
       const inventory = report?.valid() ? await this.deps.cloud.shareNow(report).catch(() => null) : null;
-      return { outcome: 'installed', revision: ev.revision!, rendered: ev.rendered!, receipt: result.receipt!.id, inventory };
+      return { outcome: 'installed', revision: ev.revision!, rendered: ev.rendered!, receipt: result.receipt!.id, inventory: this.reads(ev.sender) ? inventory : null };
     }
     if (result.written) return { outcome: 'failed', reason: result.state === 'verified' ? 'changed' : 'error' };
     if (result.state === 'skipped') return { outcome: 'skipped', reason: reasonOf(result.code) };
