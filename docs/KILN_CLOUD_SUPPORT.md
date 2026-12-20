@@ -1,6 +1,6 @@
 # Kiln Cloud help
 
-The [regular Kiln 0.31.4 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
+The [regular Kiln 0.32.0 download](../README.md#download) is for everyone. The desktop, CLI, local libraries and GitHub workflows including `kiln sync` are free. You don’t need a Cloud account or subscription.
 
 **The hosted pilot is invitation-only.** It runs in development. Use only synthetic, non-sensitive test data. There’s no public signup or payment. Personal, expiring links work. Email-restricted links are disabled and remote requests are paused. You can also [run your own server](KILN_SELF_HOST.md) without a Kiln subscription and cover your own provider costs.
 

@@ -1,6 +1,6 @@
 # Kiln Cloud setup
 
-**Testing the hosted pilot?** Use the regular [0.31.4 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running while you sign in in the browser. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
+**Testing the hosted pilot?** Use the regular [0.32.0 download](../README.md#download) and [connect from the welcome screen or sidebar](GUIDE.md#link-two-machines). Keep Kiln running while you sign in in the browser. The hosted addresses are built in. The pilot runs in development for invited testers using only synthetic, non-sensitive data. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. Remote requests are paused.
 
 Once linked, [review guided setup](GUIDE.md#set-up-cloud-sync) or choose **Later** for [manual sync](GUIDE.md#publish-approve-and-sync-here). The hosted pilot requires local confirmation for installs, updates and removals. Local libraries, the CLI and GitHub workflows need no Cloud account.
 
