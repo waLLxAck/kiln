@@ -6,6 +6,7 @@ import type { SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { shortHash } from './api';
 import { platformName, since, type Connected } from './Cloud';
 import { CloudConflict } from './CloudConflict';
+import { useApproveDraft } from './CloudSkillApproval';
 import { CloudSkillScope } from './CloudSkillScope';
 import { HistoryDialog, ReviewDialog, SyncDialog } from './CloudSync';
 import { RemoteMachineBar } from './Remote';
@@ -110,6 +111,7 @@ function SkillMatrix({ view, guide, online, rows, skills, machines, onChanged, o
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [dialog, setDialog] = useState<Dialog>();
+  const approve = useApproveDraft(onOpenItem);
   const opener = useRef<HTMLElement | null>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
   const current = dialog && rows.get(dialog.itemId);
@@ -172,11 +174,12 @@ function SkillMatrix({ view, guide, online, rows, skills, machines, onChanged, o
               </th>
               {machines.map(machine => {
                 const cell = cells.get(machine.id)!;
+                const draft = machine.self && online && row.approveIn;
                 const conflict = machine.self && cell.kind === 'conflict' && online && compare(row);
                 const review = canReview && (!manage || (machine.self && row.relation === 'cloud-newer' && cell.kind === 'pending'));
                 return <Cell key={machine.id} cell={cell} skill={row.title} machine={machine}
-                  action={conflict ? 'Compare changes' : review ? 'Review shared version' : manage ? 'Manage machines' : ''}
-                  onOpen={() => show(conflict ? 'conflict' : review ? 'review' : 'manage', itemId, { focusDeviceId: machine.id })} />;
+                  action={draft ? 'Approve it here' : conflict ? 'Compare changes' : review ? 'Review shared version' : manage ? 'Manage machines' : ''}
+                  onOpen={() => draft ? void approve(row) : show(conflict ? 'conflict' : review ? 'review' : 'manage', itemId, { focusDeviceId: machine.id })} />;
               })}
             </tr>;
           })}</tbody>

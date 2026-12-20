@@ -13,7 +13,7 @@ export function canCompareSkill(guide: GuideState, view: SyncView, row: SyncRow)
   const draftDiffers = row.local && row.local.approved !== row.local.revision &&
     row.cloud.current?.revision && row.cloud.current.revision !== row.local.revision;
   return Boolean(view.status === 'ready' && view.access === 'active' && !view.readOnly && !guide.readOnly && !view.error &&
-    row.local && !row.local.deleted && (row.cloud.current?.readable || row.cloud.candidates.some(c => c.readable)) &&
+    row.local && !row.local.deleted && [row.cloud.current, ...row.cloud.candidates].some(c => c?.readable && c.revision !== row.local!.revision) &&
     (draftDiffers || guide.conflicts.includes(row.itemId) || guide.rules[row.itemId]?.variants[guide.thisDeviceId] ||
       row.relation === 'diverged' || row.cloud.state === 'conflict'));
 }

@@ -24,6 +24,22 @@ test('only verified Core publications are ready and a conflict does not hold the
   assert.equal(activity.waiting.size, 0);
 });
 
+test('a draft that only needs approving says so wherever it is listed, and a skill whose updates are paused is listed nowhere', () => {
+  const guide = guideState(); guide.setup = 'complete'; guide.devices = guide.devices.filter(d => d.id === self);
+  const received = skill('received', 'Taken from Cloud', 'both'), combined = skill('combined', 'Combined', 'both'), paused = skill('paused', 'Kept here', 'both');
+  for (const row of [received, combined, paused]) { guide.rules[row.itemId] = rule(); row.relation = 'diverged'; row.local!.approved = 'b'.repeat(64); }
+  received.approveIn = 'review'; combined.approveIn = 'library'; combined.local!.revision = 'c'.repeat(64);
+  paused.included = false; paused.local!.revision = 'b'.repeat(64);
+  guide.rules.combined.variants[self] = { base: 'd'.repeat(64), revision: 'b'.repeat(64) };
+  guide.needsReview = [{ itemId: 'received', title: 'Taken from Cloud', action: 'receive', revision: null, targetIds: [], detail: '', problem: 'Saved here from Kiln Cloud. Approve it to use it.', review: 'incoming' }];
+  const rows = new Map([received, combined, paused].map(row => [row.itemId, row])), activity = cloudActivity(guide, rows);
+  assert.deepEqual([[...activity.held].sort(), activity.conflicts.size, activity.updates.size, activity.summary], [['combined', 'received'], 0, 0, '2 to review']);
+  assert.deepEqual([received, combined, paused].map(row => deviceStatus(guide, row, self).label), ['To approve', 'To approve', 'Paused']);
+  assert.deepEqual(guideItems([...rows.values()], guide).map(item => [item.row.itemId, item.group, item.review]), [['received', 'blocked', 'incoming'], ['combined', 'blocked', undefined], ['paused', 'private', undefined]]);
+  guide.localOnly = ['received']; guide.needsReview = [];
+  assert.ok(!cloudActivity(guide, rows).held.has('received'), 'Local only skills stay private');
+});
+
 test('only a matching report can identify the installed revision on an offline machine', () => {
   const guide = guideState(), row = skill('review', 'Review', 'cloud');
   const previous = 'b'.repeat(64);

@@ -1,4 +1,4 @@
-import type { DistributionRule, GuideChoice, GuideState, GuideStep } from '../../../packages/cloud/guided-contract';
+import { approveText, type DistributionRule, type GuideChoice, type GuideState, type GuideStep } from '../../../packages/cloud/guided-contract';
 import type { SyncLocation, SyncRow } from '../../../packages/cloud/sync';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 
@@ -49,6 +49,7 @@ const newerHere = 'Newer here than in Kiln Cloud. Publish it to update the share
 
 function blocked(row: SyncRow, state: GuideState) {
   if (row.local?.deleted) return 'In the trash here';
+  if (row.approveIn) return approveText[row.approveIn];
   if (state.rules[row.itemId]?.variants[state.thisDeviceId]) return 'Customized here. Compare versions in your Cloud library.';
   if (state.conflicts.includes(row.itemId) || row.relation === 'diverged' || row.cloud.state === 'conflict' || row.cloud.candidates.length)
     return 'Different versions. Compare them in your Cloud library.';
@@ -75,10 +76,13 @@ export function guideItems(rows: SyncRow[], state: GuideState): GuideItem[] {
     if (local && !local.approved && !local.deleted && row.cloud.state === 'none') return copies.length
       ? unselected('approval', 'Installed here. Approve the exact version in Library first.')
       : unselected('private', 'Draft');
+    // Keep this version pauses updates: nothing here needs a look until they are turned back on.
+    if (!row.included && !row.approveIn && row.relation === 'diverged') return unselected('private', 'Updates from Kiln Cloud are paused here');
     const issue = blocked(row, state);
     if (issue) {
       const copies = copyIssues(row);
       return { ...unselected('blocked', issue), ...(copies.length && issue === issuesText(copies) ? { resolve: copies[0] } : {}),
+        ...(row.approveIn === 'review' ? { review: 'incoming' as const } : {}),
         ...(issue === newerHere && rule && rule.scope !== 'removed' ? { review: 'publish' as const } : {}) };
     }
     // Ticking it would only be refused again: these settle in their own review.

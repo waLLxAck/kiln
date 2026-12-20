@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { SyncRow } from '../../../packages/cloud/sync';
 import type { ConflictPreview } from '../../../packages/cloud/conflict-contract';
 import { api } from './api';
 import { InlineError, Modal } from './components';
-import { CloudConflictEditor } from './CloudConflictEditor';
+import { CloudConflictEditor, isWaiting } from './CloudConflictEditor';
+import { SkillCloud } from './CloudSkillApproval';
 import './cloud-conflict.css';
 
 /** The review the main process holds: its token, and what it is about. Reading the versions again replaces it, so reads and actions take turns. */
@@ -20,6 +21,7 @@ export function CloudConflict({ row, onClose, onSaved, onOpenItem }: { row: Pick
   const [retry, reload] = useState(0);
   const [saving, setSaving] = useState(false);
   const review = useRef<Review>(null);
+  const cloud = useContext(SkillCloud);
   useEffect(() => {
     let active = true;
     const cancel = (token: string) => { void api('cloudConflict.cancel', { token }).catch(quiet); };
@@ -40,7 +42,7 @@ export function CloudConflict({ row, onClose, onSaved, onOpenItem }: { row: Pick
     review.current = held;
     show(undefined);
     fail('');
-    held.read().catch(e => { if (active) fail(e instanceof Error ? e.message : 'Could not compare these versions.'); });
+    held.read().catch(e => { if (active) fail(e instanceof Error ? e.message.replace(/^[A-Z_]+: /, '') : 'Could not compare these versions.'); });
     return () => { active = false; if (held.token) cancel(held.token); };
   }, [row.itemId, releaseId, retry]);
   /** Runs an action on the versions shown. After an ended review they are read again, so the next try goes through unless they changed. */
@@ -72,6 +74,8 @@ export function CloudConflict({ row, onClose, onSaved, onOpenItem }: { row: Pick
         try {
           await act(token => api('cloudConflict.save', { token, decision, confirm: true }));
           onSaved();
+          // Taking Kiln Cloud's current version leaves one step, so it opens right away. Closing it leaves Approve… in Kiln Cloud.
+          if (decision.mode === 'cloud' && !isWaiting(preview.view)) void cloud.review(row.itemId);
         } finally { setSaving(false); }
       }} />}
   </Modal>;

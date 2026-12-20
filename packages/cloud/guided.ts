@@ -309,9 +309,11 @@ export class GuidedSync {
       pending: Object.keys(rules).filter(id => rules[id].pending),
       conflicts: rows.filter(row => {
         if (row.cloud.state === 'conflict') return true;
+        // Decided already: only the approval is missing, or updates are paused here.
+        if (row.approveIn || !row.included) return false;
         const variant = live && rules[row.itemId]?.variants[live.device];
         const current = row.cloud.current?.revision;
-        if (variant) return variant.base !== current;
+        if (variant) return variant.base !== current && row.local?.approved !== current;
         return row.relation === 'diverged' || Boolean(current && row.local && row.local.revision !== current &&
           row.local.approved !== row.local.revision);
       }).map(row => row.itemId),
@@ -378,7 +380,7 @@ export class GuidedSync {
     }
     if (method === 'cloudGuide.bulkPreview') return this.bulkPreview(live, requests.bulkPreview.parse(input));
     const approval = method === 'cloudGuide.afterApproval' ? requests.approval.parse(input) : null;
-    if (approval && this.deps.sync.view().rows.some(r => r.itemId === approval.itemId && r.follow)) {
+    if (approval && approval.action !== 'receive' && this.deps.sync.view().rows.some(r => r.itemId === approval.itemId && r.follow)) {
       // An old Publish future approvals opt-in would otherwise run during the refresh itself.
       await this.deps.sync.setFollow(approval.itemId, false);
       this.guard(live);
@@ -431,6 +433,12 @@ export class GuidedSync {
         break;
       }
       case 'cloudGuide.scope': await this.scope(live, view, requests.scope.parse(input)); break;
+      case 'cloudGuide.keep': {
+        const { version, itemId, revision } = requests.keep.parse(input), rule = live.distribution.rules[itemId], variant = rule?.variants[live.device];
+        if (version !== live.distribution.version || !variant || view.rows.find(r => r.itemId === itemId)?.cloud.current?.revision !== revision) throw stale();
+        await this.write(live, { ...live.distribution.rules, [itemId]: { ...rule, variants: { ...rule.variants, [live.device]: { ...variant, base: revision } } } });
+        break;
+      }
       case 'cloudGuide.afterApproval': await this.afterApproval(live, view, approval!, basis!); break;
       default: throw new SyncError('UNKNOWN_METHOD', 'Unknown Kiln Cloud action.');
     }
@@ -583,7 +591,8 @@ export class GuidedSync {
       if (!outgoing && (action === 'selected' || action === 'core')) return assign('Keep the customized version here.');
       return block('Return to the shared version before replacing this customization.');
     }
-    if (action === 'returnCore' && (!variant || variant.revision !== row.local?.revision || old.scope === 'removed'))
+    const follows = row.local?.revision === row.cloud.current?.revision;
+    if (action === 'returnCore' && (!variant || (variant.revision !== row.local?.revision && !follows) || old.scope === 'removed'))
       return block('Review the current customization first.');
     if (old?.scope === 'removed' && action === 'receive') return block('Choose Core or selected machines to restore this skill.');
     if (!outgoing && !old && action === 'core') rule.pending = false;
@@ -845,6 +854,22 @@ export class GuidedSync {
     const before = new Set(basis.row ? chosenTargets(basis.row, defaults) : basis.places === this.deps.sync.placesVersion() ? defaults : []);
     const folders = Object.fromEntries(chosenTargets(row, live.local.settings.targetIds)
       .filter(id => now[id] && before.has(id) && (basis.mappings[id] ?? now[id]) === now[id]).map(id => [id, now[id]]));
+    // Only a version that installs here is confirmed: this machine is assigned and syncs the skill. One that doesn't withdraws
+    // an earlier approval.
+    const confirm = (rule: DistributionRule) => {
+      if (assigned(rule, live.device) && row.included && basis.row?.included !== false) live.approvedHere.set(itemId, { revision, targets: folders });
+      else live.approvedHere.delete(itemId);
+    };
+    if (action === 'receive') {
+      if (!old || old.scope === 'removed' || cloudProblem(row) || row.cloud.current?.revision !== revision) throw stale();
+      const rule = structuredClone(old);
+      delete rule.variants[live.device];
+      await this.write(live, { ...live.distribution.rules, [itemId]: rule });
+      confirm(rule);
+      live.outcomes = [];
+      await this.reconcile(live, view);
+      return;
+    }
     const choice: GuideChoice = action === 'publish'
       ? { itemId, action: old.scope === 'selected' ? 'selected' : 'core', deviceIds: old.included }
       : { itemId, action, deviceIds };
@@ -865,10 +890,8 @@ export class GuidedSync {
     live.outcomes = [outcome];
     if (!outcome.ok || !item.rule) return;
     await this.write(live, { ...live.distribution.rules, [itemId]: item.rule });
-    // Only a publication that installs here confirms it: this machine is assigned and syncs the skill. One that doesn't
-    // withdraws an earlier approval; a failed one above changes nothing.
-    if (assigned(item.rule, live.device) && row.included && basis.row?.included !== false) live.approvedHere.set(itemId, { revision, targets: folders });
-    else live.approvedHere.delete(itemId);
+    // A failed publication above changes nothing.
+    confirm(item.rule);
     this.remember(local, { ...item.step, targetIds: local.managed[itemId]?.targetIds ?? [] }, assigned(item.rule, live.device));
     this.resumeSharing(live, local);
     this.save(live, local);

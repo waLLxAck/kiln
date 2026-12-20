@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { GuideState } from '../../../packages/cloud/guided-contract';
+import { approveText, type GuideState } from '../../../packages/cloud/guided-contract';
 import type { SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { copyIssues, usesSkill } from './guided-model';
 import { api } from './api';
@@ -51,6 +51,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
   if (here && guide.localOnly.includes(itemId)) return status('local', 'Local only', 'This skill stays private here. Earlier shared versions can remain in Cloud.', installed);
   if (cloud.state === 'conflict' || cloud.candidates.length || (here && guide.conflicts.includes(itemId)))
     return status('conflict', 'Conflict', 'Compare the changes before updating this skill.', installed);
+  if (here && row.approveIn) return status('attention', 'To approve', approveText[row.approveIn], installed);
   if (variant) return status('customized', 'Customized', 'Customized from ' + variant.base.slice(0, 8) + '. The shared version stays separate.', installed);
   if (!rule) {
     if (cloud.state === 'none') return here ? status('local', 'Local only', 'No version in Kiln Cloud.', installed)

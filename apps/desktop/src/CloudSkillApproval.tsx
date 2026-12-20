@@ -20,8 +20,21 @@ type SkillConnection = {
 };
 export const SkillCloud = createContext<SkillConnection>({ guide: null, session: '', online: false, report: () => {}, publish: async () => {}, review: async () => {} });
 type Revision = Pick<Item, 'id' | 'revision' | 'kind'>;
-type Action = GuideApprovalInput['action'];
+type Action = Exclude<GuideApprovalInput['action'], 'receive'>;
 export type Approval = <T>(local: () => Promise<T>) => Promise<{ value: T; note: string }>;
+/**
+ * Approves a draft that leaves nothing to compare (`SyncRow.approveIn`), where that is done: Kiln Cloud's version in its own review,
+ * opened over whatever is on screen, and one combined with it in Library.
+ */
+export function useApproveDraft(openItem?: (itemId: string) => void) {
+  const { review } = useContext(SkillCloud);
+  return async ({ itemId, approveIn }: Pick<SyncRow, 'itemId' | 'approveIn'>) => approveIn === 'review' ? review(itemId) : openItem?.(itemId);
+}
+/** Kiln Cloud's current version was just approved here: sync installs exactly that one without asking again, and it replaces a customization. */
+export async function installApproved(itemId: string, revision: string): Promise<GuideState> {
+  const { version } = await api<GuideState>('cloudGuide.state');
+  return api<GuideState>('cloudGuide.afterApproval', { itemId, revision, action: 'receive', version, confirm: true } satisfies GuideApprovalInput, { timeoutMs: 60_000 });
+}
 export const localApproval: Approval = async local => ({ value: await local(), note: '' });
 
 export function guideProblem(guide: GuideState, view: SyncView) {
@@ -81,8 +94,9 @@ function matchesShared(row: SyncRow) {
 export function ApprovalChoices({ guide, row, choice, choose, disabled }: {
   guide: GuideState; row: SyncRow; choice: Selection; choose: (choice: Selection) => void; disabled?: boolean;
 }) {
-  if (matchesShared(row)) return <p className="notice">This revision matches the current version in Kiln Cloud. Approve it here without publishing again.
-    {' '}Machine assignments and customizations stay as they are. To change them, open Manage in Machines.</p>;
+  if (matchesShared(row)) return <p className="notice">This revision matches the current version in Kiln Cloud. Approve it here without publishing again.{' '}
+    {guide.rules[row.itemId]?.variants[guide.thisDeviceId] ? 'This machine then follows the shared version again instead of its customization.'
+      : 'Machine assignments stay as they are. To change them, open Manage in Machines.'}</p>;
   const rule = guide.rules[row.itemId];
   const shared = rule && rule.scope !== 'removed';
   const core = rule?.scope === 'core';
@@ -139,8 +153,12 @@ export async function approveRevision<T>(item: Revision, displayed: ApprovalView
   const row = await check();
   // Use this version (Kiln Cloud’s) and Keep as draft can leave the exact signed revision awaiting local approval.
   // The legacy publisher also skips received and identical revisions. Keep every prior choice intact.
-  if (row?.local?.revision === item.revision && matchesShared(row))
-    return { value: await local(), note: ' The shared version and machine assignments are unchanged.' };
+  if (row?.local?.revision === item.revision && matchesShared(row)) {
+    const value = await local(), rule = displayed?.guide.rules[item.id];
+    // Approved either way. What stops sync from installing it here shows in Kiln Cloud.
+    if (rule && rule.scope !== 'removed') await installApproved(item.id, item.revision).catch(() => {});
+    return { value, note: rule?.variants[displayed!.guide.thisDeviceId] ? ' This machine follows the shared version again.' : ' The shared version and machine assignments are unchanged.' };
+  }
   // The legacy publisher observes approvals on refresh, including refreshes started by another view.
   if (row?.follow || displayed?.row.follow) await api('cloudSync.follow', { itemId: item.id, follow: false });
   const value = await local();

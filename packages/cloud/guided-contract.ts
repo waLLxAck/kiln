@@ -1,5 +1,11 @@
 import type { DistributionMap, DistributionRule } from './distribution';
 
+/** What a draft says that only needs approving (`SyncRow.approveIn`), wherever it is listed. */
+export const approveText = {
+  review: 'Saved here from Kiln Cloud. Approve it to use it.',
+  library: 'Made from the Kiln Cloud version. Approve it in Library to use it.',
+} as const;
+
 export type GuideSettings = {
   updates: boolean; installs: boolean; removals: boolean; notifications: boolean; targetIds: string[];
 };
@@ -18,12 +24,16 @@ export type GuideScopeInput = { version: number; itemId: string; scope: 'core' |
 /** What the person confirmed in a skill's own Publish review (`cloudSync.publishPreview`), which shows every file and finding. */
 export type ReviewedPublish = { token: string; acknowledgeFindings: boolean };
 export type GuideApprovalInput = {
-  version: number; itemId: string; revision: string; action: 'publish' | 'customize' | 'core' | 'selected' | 'local';
+  version: number; itemId: string; revision: string;
+  /** 'receive': Kiln Cloud's current version, approved here. It installs here, and replaces a customization of it. */
+  action: 'publish' | 'customize' | 'core' | 'selected' | 'local' | 'receive';
   deviceIds?: string[];
   /** Publish from that review. Without it, scripts, tool permissions and likely private details stop publication with `review: 'publish'`. */
   reviewed?: ReviewedPublish;
   confirm: true;
 };
+/** A customization stays as it is, compared with this shared version: only a newer one needs comparing again. */
+export type GuideKeepInput = { version: number; itemId: string; revision: string; confirm: true };
 export type GuideAction = 'publish' | 'receive' | 'remove' | 'assign' | 'skip';
 export type GuideStep = {
   itemId: string; title: string; action: GuideAction; revision: string | null; targetIds: string[];
@@ -63,6 +73,7 @@ export type GuideCalls = {
   'cloudGuide.dispatch': [{ version: number; confirm: true }, GuideState];
   'cloudGuide.scope': [GuideScopeInput, GuideState];
   'cloudGuide.afterApproval': [GuideApprovalInput, GuideState];
+  'cloudGuide.keep': [GuideKeepInput, GuideState];
   'cloudGuide.refresh': [unknown, GuideState];
 };
 

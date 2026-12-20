@@ -18,7 +18,7 @@ function fixture() {
   return { guide, row, view, item, displayed: { guide, row, library: view.library.identity } };
 }
 
-test('an exact verified shared draft only needs local approval, preserving the variant, follow choice and GitHub hold', async () => {
+test('an exact verified shared draft only needs local approval, which sync may then install and which ends a customization of it, preserving the follow choice and GitHub hold', async () => {
   const { guide, view, row, item, displayed } = fixture();
   row.local!.approved = null;
   row.local!.receivedRevisions = [item.revision];
@@ -28,17 +28,19 @@ test('an exact verified shared draft only needs local approval, preserving the v
   const render = () => renderToStaticMarkup(createElement(ApprovalChoices, {
     guide, row, choice: { action: defaultAction(guide, item.id), ids: [self] }, choose() {},
   }));
-  assert.match(render(), /Approve it here without publishing again/);
+  assert.match(render(), /Approve it here without publishing again[^]*follows the shared version again instead of its customization/);
   assert.doesNotMatch(render(), /radio|Update Core|Customize for/);
-  const writes: string[] = [];
-  Object.assign(window, { kiln: { async call(name: string) {
+  const writes: unknown[] = [];
+  Object.assign(window, { kiln: { async call(name: string, args: unknown) {
     if (name === 'cloudSync.state') return view;
     if (name === 'cloudGuide.state') return guide;
-    writes.push(name);
+    writes.push([name, args]);
+    throw new Error('OFFLINE');
   } } });
-  await approveRevision(item, displayed, { action: 'customize', ids: [] }, async () => writes.push('local'), assert.fail);
-  assert.deepEqual(writes, ['local']);
-  assert.deepEqual(guide.rules.review.variants[self], { base: 'old', revision: 'custom' });
+  const approved = await approveRevision(item, displayed, { action: 'customize', ids: [] }, async () => writes.push('local'), assert.fail);
+  // The approval stands even when sync couldn't be told: the panel then shows what is left.
+  assert.deepEqual(writes, ['local', ['cloudGuide.afterApproval', { itemId: item.id, revision: item.revision, action: 'receive', version: guide.version, confirm: true }]]);
+  assert.match(approved.note, /follows the shared version again/);
   row.cloud.current!.readable = false;
   assert.doesNotMatch(render(), /without publishing again/);
 });

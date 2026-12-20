@@ -1,7 +1,7 @@
 /** Guided sync decisions. Nothing in a shared rule authorizes a local write by itself. */
 import { z } from 'zod';
 import { DISTRIBUTION_LIMITS } from '../protocol/distribution';
-import type { DistributionRule, GuideChoice, GuideSettings, GuideStep, TransferRequest } from './guided-contract';
+import { approveText, type DistributionRule, type GuideChoice, type GuideSettings, type GuideStep, type TransferRequest } from './guided-contract';
 import type { SyncRow } from './sync';
 
 const itemId = z.string().regex(/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/);
@@ -32,11 +32,12 @@ export const requests = {
   dispatch: z.strictObject({ version, confirm }),
   scope: z.strictObject({ version, itemId, scope: z.enum(['core', 'selected']), deviceIds, confirm }),
   approval: z.strictObject({
-    version, itemId, revision, action: z.enum(['publish', 'customize', 'core', 'selected', 'local']),
+    version, itemId, revision, action: z.enum(['publish', 'customize', 'core', 'selected', 'local', 'receive']),
     deviceIds: deviceIds.optional(),
     reviewed: z.strictObject({ token: z.string().regex(/^[a-f\d]{32}$/), acknowledgeFindings: z.boolean() }).optional(),
     confirm,
   }),
+  keep: z.strictObject({ version, itemId, revision, confirm }),
 };
 
 /** The last revision and destinations this installation accepted, independent of the mutable desired state.
@@ -94,6 +95,7 @@ export function cloudProblem(row: SyncRow) {
 }
 export function localProblem(row: SyncRow) {
   if (row.local?.deleted) return 'This skill is in the trash.';
+  if (row.approveIn) return approveText[row.approveIn];
   if (row.local && row.local.approved !== row.local.revision) return 'Review local drafts and approve the exact revision first.';
   return '';
 }
@@ -147,6 +149,8 @@ export function proposedTask(row: SyncRow, rule: DistributionRule, device: strin
   if (local.privateIds[itemId] || rule.variants[device] || (rule.pending && !row.cloud.current?.byThisMachine)) return null;
   const previous = local.managed[itemId], remove = !assigned(rule, device);
   if (remove && !previous?.active) return null;
+  // Paused here (Sync on this machine is off): no update is waiting, and nothing needs a look.
+  if (!remove && !row.included) return null;
   const revision = remove ? previous.revision : row.cloud.current?.revision;
   const places = destinations(row, local.settings.targetIds);
   const targetIds = remove ? previous.targetIds : places.targetIds;
@@ -162,6 +166,7 @@ export function proposedTask(row: SyncRow, rule: DistributionRule, device: strin
   // Changed since this machine last synced it. When the approved version here is the shared one, installing it replaces nothing.
   const changedHere = Boolean(row.local && row.local.approved !== previous?.revision && (remove || row.local.approved !== revision));
   if (changedHere && !remove && row.relation === 'local-newer' && !cloudProblem(row) && !localProblem(row)) step.review = 'publish';
+  if (row.approveIn === 'review' && !remove) step.review = 'incoming';
   const problem = cloudProblem(row) || localProblem(row) || places.problem
     || (!row.included && 'This skill was excluded from Sync here.')
     || (changedHere && (remove ? 'Review local changes before syncing this skill.'

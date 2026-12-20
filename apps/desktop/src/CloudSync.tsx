@@ -13,7 +13,7 @@ import {
 import type { CloudSync, ExportBatchResult, ExportBatchView, SyncLocation, SyncRow, SyncView } from '../../../packages/cloud/sync';
 import { skillLocationLabel } from '../../../packages/providers/skill-locations';
 import { api } from './api';
-import { Choice, MachineChoices, outcomeProblem, SkillCloud, type PublishRequest } from './CloudSkillApproval';
+import { Choice, installApproved, MachineChoices, outcomeProblem, SkillCloud, useApproveDraft, type PublishRequest } from './CloudSkillApproval';
 import type { GuideApprovalInput, GuideState } from '../../../packages/cloud/guided-contract';
 import { useCloudOverview } from './cloud-overview';
 import { canManageSkill, canCompareSkill } from './machine-skills';
@@ -46,7 +46,8 @@ const relationText: Record<SyncRow['relation'], string> = {
   diverged: 'Changed here and in Kiln Cloud', 'account-only': 'Only in Kiln Cloud', 'local-only': 'Only in this library', withdrawn: 'Withdrawn', unreadable: 'Can’t open here yet',
 };
 const relationTone: Record<SyncRow['relation'], string> = { same: 'ok', metadata: 'info', 'cloud-newer': 'accent', 'local-newer': 'accent', diverged: 'warn', 'account-only': 'accent', 'local-only': 'muted', withdrawn: 'warn', unreadable: 'muted' };
-const attention = (row: SyncRow) => ['cloud-newer', 'diverged', 'account-only', 'withdrawn', 'metadata'].includes(row.relation) || row.cloud.state === 'conflict' || row.cloud.state === 'rollback' || row.queued?.state === 'held' || row.queued?.state === 'failed';
+// A skill whose updates are paused here (Keep this version) has nothing to settle.
+const attention = (row: SyncRow) => Boolean(row.approveIn) || ['cloud-newer', 'diverged', 'account-only', 'withdrawn', 'metadata'].includes(row.relation) && (row.included || row.relation !== 'diverged') || row.cloud.state === 'conflict' || row.cloud.state === 'rollback' || row.queued?.state === 'held' || row.queued?.state === 'failed';
 
 type Dialog =
   | { name: 'manage' | 'conflict'; itemId: string }
@@ -131,6 +132,7 @@ function CloudRows({ perform, onMessage, onOpenItem, onLibraryChanged }: Library
   const cloud = useContext(SkillCloud);
   const guide = cloud.online && cloud.guide?.setup !== 'unavailable' ? cloud.guide : null;
   const { view, setView, load } = useCloudSync(guide ? 'guide' : 'sync');
+  const approve = useApproveDraft(onOpenItem);
   const [show, setShow] = useState<'all' | 'attention' | 'here' | 'account'>('all');
   const [text, setText] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -187,6 +189,7 @@ function CloudRows({ perform, onMessage, onOpenItem, onLibraryChanged }: Library
   ];
   const primary = (row: SyncRow): ReactNode => {
     if (!readable) return null;
+    if (row.approveIn && cloud.online) return <button className="button" onClick={() => void approve(row).then(load)}><Check size={14} />Approve…</button>;
     if (compare(row) && (draftDiffers(row) || guide?.conflicts.includes(row.itemId))) return <button className="button" onClick={() => resolve(row.itemId)}><GitCompareArrows size={14} />Compare changes…</button>;
     if (canManage(row) && (guide?.rules[row.itemId] || row.cloud.state === 'none')) return <button className="button" onClick={() => manage(row.itemId)}>Manage…</button>;
     if (row.cloud.state === 'conflict' && !row.can.choose) return <button className="button" onClick={() => setDialog({ name: 'choose', itemId: row.itemId })}><GitCompareArrows size={14} />Compare…</button>;
@@ -261,7 +264,7 @@ function CloudRows({ perform, onMessage, onOpenItem, onLibraryChanged }: Library
           <td className="csync-cloud">
             {guide?.rules[row.itemId] && <span className="skill-scope-label">{guide.rules[row.itemId].scope === 'core' ? 'Core' : guide.rules[row.itemId].scope === 'selected' ? 'Selected machines' : 'Removed from Core'}
               {guide.rules[row.itemId].variants[guide.thisDeviceId] ? ' · Customized here' : guide.rules[row.itemId].pending ? ' · Pending sync' : ''}</span>}
-            {guide && row.relation === 'same' && draftDiffers(row) ? <span className="csync-state info">Local draft differs</span>
+            {row.approveIn ? <span className="csync-state info">Saved here, not approved</span> : guide && row.relation === 'same' && draftDiffers(row) ? <span className="csync-state info">Local draft differs</span>
               : <span className={`csync-state ${relationTone[row.relation]}`}>{relationText[row.relation]}</span>}
             {row.cloud.current && <span className="muted small"> <code>{short(row.cloud.current.revision)}</code> · {row.cloud.current.byThisMachine ? 'from this machine' : 'from another machine'}</span>}
             {row.cloud.state === 'conflict' && <span className="csync-flag warn">{row.cloud.candidates.length} version{row.cloud.candidates.length === 1 ? '' : 's'} waiting</span>}
@@ -433,6 +436,8 @@ export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onIns
   const [open, setOpen] = useState<string | null>(null), [note, setNote] = useState('Reviewed the changes from Kiln Cloud on this machine.'), [waiver, setWaiver] = useState('Approved on review, without new tests on this machine.'), [evidence, setEvidence] = useState<string[]>([]), [busy, setBusy] = useState(false), [approved, setApproved] = useState(false);
   const changed = v?.files.filter(f => f.status !== 'same') ?? [];
   const shownFile = v?.files.find(f => f.path === (open ?? changed[0]?.path));
+  // Saved as a draft before (Use this version, Keep as draft): only the approval is missing.
+  const saved = v?.state === 'current' && !v.local?.approved, ready = Boolean(v && (v.ready || (saved && !v.blocked.length)));
   const passing = (c: string) => v?.evidence.some(e => evidence.includes(e.id) && e.case === c && e.judgement === 'pass');
   const run = async (action: () => Promise<string>, after?: () => void) => { setBusy(true); setError(''); try { const text = await action(); if (after) after(); else await onDone(text); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const invocationChanged = v && v.invocation.before && (v.invocation.before.claude !== v.invocation.after?.claude || v.invocation.before.codex !== v.invocation.after?.codex);
@@ -442,7 +447,7 @@ export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onIns
       <p className="share-note"><Check size={15} aria-hidden="true" /> Approved here. It isn’t published to GitHub, and isn’t installed until you choose where.</p>
       <div className="modal-actions"><button className="button" onClick={close}>Done</button><button className="button primary" onClick={onInstall}><Download size={15} />Install…</button></div>
     </div> : <div className="share-form">
-      <p className={`csync-review-state ${v.state}`}>{stateText[v.state]}{v.library.match === 'different' ? ' · from another Kiln library' : ''}</p>
+      <p className={`csync-review-state ${v.state}`}>{saved ? 'Saved here, not approved yet' : stateText[v.state]}{v.library.match === 'different' ? ' · from another Kiln library' : ''}</p>
       <Blocked title="This can’t be taken in now" reasons={v.blocked.map(b => b.message)} />
       {v.problems.length > 0 && <Blocked title="Kiln found problems in this revision" reasons={v.problems} />}
       {v.nameConflicts.length > 0 && <p className="share-info"><AlertTriangle size={15} aria-hidden="true" />Another skill here installs as <code>{v.name}</code> too: {v.nameConflicts.map(c => c.title).join(', ')}.</p>}
@@ -455,7 +460,7 @@ export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onIns
         <div className="csync-filediff" aria-live="polite">{!shownFile ? <p className="muted">No files differ.</p> : shownFile.status === 'same' ? <p className="muted">Unchanged.</p> : !shownFile.text ? <p className="muted">A binary file: {shownFile.beforeSize === null ? '' : `${size(shownFile.beforeSize)} → `}{shownFile.afterSize === null ? 'removed' : size(shownFile.afterSize)}.</p> : <LineDiff before={shownFile.before ?? ''} after={shownFile.after ?? ''} />}</div>
       </div>
       <Findings findings={v.findings} />
-      {v.state !== 'current' && v.ready && <fieldset className="csync-approve"><legend>Approve here</legend>
+      {ready && <fieldset className="csync-approve"><legend>Approve here</legend>
         <label>Why you approve it<textarea value={note} maxLength={4000} rows={2} onChange={e => setNote(e.target.value)} /></label>
         {v.evidence.length > 0 && <div className="csync-evidence">{v.evidence.map(e => <label key={e.id} className="share-check"><input type="checkbox" checked={evidence.includes(e.id)} onChange={x => setEvidence(x.target.checked ? [...evidence, e.id] : evidence.filter(id => id !== e.id))} />{e.case} test · {e.judgement}</label>)}</div>}
         {!(passing('typical') && passing('boundary')) && <label>Why passing typical and boundary tests aren’t needed<textarea value={waiver} maxLength={2000} rows={2} onChange={e => setWaiver(e.target.value)} /></label>}
@@ -464,12 +469,15 @@ export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onIns
       <InlineError error={error} />
       <div className="modal-actions"><button className="button" onClick={onClose}>Close</button>
         {v.state !== 'current' && <button className="button" disabled={busy || !v.ready} title="Takes it into the library as an unapproved draft: nothing is approved or installed" onClick={() => void run(async () => { await api('cloudSync.keepDraft', { token: v.token, confirm: true }); return `Kept “${v.title}” as a draft`; })}>Keep as draft</button>}
-        {v.state !== 'current' && <button className="button primary" disabled={busy || !v.ready || (!note.trim() && !evidence.length) || (!(passing('typical') && passing('boundary')) && !waiver.trim())} onClick={() => void run(async () => {
+        {(saved || v.state !== 'current') && <button className="button primary" disabled={busy || !ready || (!note.trim() && !evidence.length) || (!(passing('typical') && passing('boundary')) && !waiver.trim())} onClick={() => void run(async () => {
           await api('cloudSync.approve', { token: v.token, note, evidence, waivedChecks: passing('typical') && passing('boundary') ? '' : waiver, confirm: true });
           if (!synced) return 'Approved here';
-          await api('cloudGuide.refresh', {}, { timeoutMs: 60_000 }).catch(() => {});
+          const guide = await installApproved(itemId, v.revision).catch(() => api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 })).catch(() => null);
           guideChanged();
-          return `Approved “${v.title}” here. Kiln Cloud sync can now install it.`;
+          const result = guide?.outcomes.find(o => o.itemId === itemId);
+          if (result?.ok) return `Approved “${v.title}” and installed it here.`;
+          const waiting = result?.detail || guide?.needsReview.find(step => step.itemId === itemId)?.problem;
+          return `Approved “${v.title}” here. ${waiting || 'Kiln Cloud sync can now install it.'}`;
         }, synced ? undefined : () => setApproved(true))}>{busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />}Approve here</button>}
       </div>
     </div>}

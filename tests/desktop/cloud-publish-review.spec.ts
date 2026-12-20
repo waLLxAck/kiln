@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { SyncView } from '../../packages/cloud/sync';
-import type { GuideApprovalInput, GuideStep } from '../../packages/cloud/guided-contract';
+import { approveText, type GuideApprovalInput, type GuideStep } from '../../packages/cloud/guided-contract';
 import type { Item } from '../../packages/protocol/schema';
 import { guideState, rule, self, skill } from '../guide-ui-fixture';
 import { offlineEnv } from './offline';
@@ -177,7 +177,7 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
 });
 
 // The receiving side: a shared skill with scripts isn't installed on a machine that never approved it. Sync settings sends it to its review there.
-test('a machine receiving a shared skill with scripts: Sync settings opens its review, and approving there settles sync', async ({}, info) => {
+test('a machine receiving a shared skill with scripts: Sync settings opens its review, and approving there settles sync. Using Kiln Cloud’s version in the Resolve window leads to the same review', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-incoming-review-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
@@ -207,6 +207,9 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
     files: [file('SKILL.md', '---\nname: videobreakdown\n---\n\nRun the probe first.\n', false), file('scripts/probe.py', 'print("probe")\n', true)],
     findings: [], problems: [], nameConflicts: [], evidence: [] };
   const calls: { method: string; args: unknown }[] = [], errors: string[] = [];
+  // Changed here and in Kiln Cloud: Compare… in Kiln Cloud's panel.
+  const notes = skill('meeting-notes', 'Meeting notes', 'both'), mine = 'b'.repeat(64);
+  notes.relation = 'diverged'; notes.local!.revision = notes.local!.approved = mine;
   try {
     await new Promise<void>((resolve, reject) => {
       backend.on('message', (reply: Reply & { ready?: boolean }) => {
@@ -221,7 +224,7 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
     page.on('pageerror', error => errors.push(error.message));
     const ok = (data: unknown) => ({ ok: true, data });
     await page.exposeFunction('__kilnCall', async (method: string, args: unknown) => {
-      if (method.startsWith('cloudSync.') || method === 'cloudGuide.refresh') calls.push({ method, args });
+      if (method.startsWith('cloudSync.') || method.startsWith('cloudConflict.') || ['cloudGuide.refresh', 'cloudGuide.afterApproval'].includes(method)) calls.push({ method, args });
       switch (method) {
         case 'cloud.state': return ok(cloud);
         case 'cloud.access': case 'cloudRemote.view': return ok(null);
@@ -233,6 +236,26 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
           if (calls.some(c => c.method === 'cloudSync.approve')) { state.needsReview = []; row.relation = 'same'; }
           return ok(state);
         case 'cloudGuide.state': return ok(state);
+        case 'cloudGuide.afterApproval':
+          if ((args as { itemId: string }).itemId !== notes.itemId) break;
+          Object.assign(notes, { approveIn: null, relation: 'same' }); notes.local!.approved = revision; state.needsReview = [];
+          state.outcomes = [{ itemId: notes.itemId, title: notes.title, ok: true, detail: 'Installed.' }];
+          return ok(state);
+        case 'cloudConflict.preview': {
+          const version = (hash: string, content: string) => ({ content, revision: hash, metadata: { title: notes.title } });
+          return ok({ token: 'f'.repeat(32), original: null, local: version(mine, 'Mine'), cloud: version(revision!, 'Theirs'), variant: false, options: [], parts: [], copy: null, mergeBlocked: 'Other files differ.', aiBlocked: '', askBlocked: '', canEdit: false, releaseId: 'current',
+            comparison: { destination: '', revision: mine, exists: true, installedHash: 'cloud:a', linkedTo: null, changedAt: null, savedAt: null, approved: true, wrote: null, same: null, cloud: { revision, by: '', changed: 'both' },
+              files: [{ path: 'SKILL.md', status: 'changed', text: true, library: 'Theirs', installed: 'Mine', librarySize: 6, installedSize: 4 }] } });
+        }
+        case 'cloudConflict.cancel': return ok(null);
+        case 'cloudConflict.save': {
+          // What the main process reports next: Kiln Cloud's version is the draft here, and only its approval is missing.
+          state.conflicts = []; notes.approveIn = 'review'; notes.local!.revision = revision!;
+          state.needsReview = [{ itemId: notes.itemId, title: notes.title, action: 'receive', revision, targetIds: [], detail: 'Install the assigned skill here.', problem: approveText.review, review: 'incoming' }];
+          Object.assign(incoming, { title: notes.title, name: notes.itemId, state: 'current', ready: false, local: { revision, status: 'draft', approved: false, incomingApproved: false } });
+          return ok({ itemId: notes.itemId, revision });
+        }
+        case 'agent.compareThread': return ok([]);
       }
       return local(method, args);
     });
@@ -261,6 +284,35 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
     await expect(page.getByText('Approved “Video breakdown” here. Kiln Cloud sync can now install it.')).toBeVisible();
     await expect(attention).toHaveCount(0);
     expect(calls.find(c => c.method === 'cloudSync.approve')?.args).toMatchObject({ token: 'e'.repeat(32), confirm: true });
+
+    await page.keyboard.press('Escape');
+    await expect(manage).toHaveCount(0);
+    view.rows.push(notes); state.rules[notes.itemId] = rule(); state.conflicts = [notes.itemId];
+    await page.evaluate(() => window.dispatchEvent(new Event('kiln:cloud-changed')));
+    const panel = page.getByRole('dialog', { name: 'Kiln Cloud' }), entry = panel.getByRole('listitem').filter({ hasText: 'Meeting notes' });
+    await page.getByRole('button', { name: 'Kiln Cloud sync status' }).click();
+    await entry.getByRole('button', { name: 'Compare…' }).click();
+    const resolve = page.getByRole('dialog', { name: 'Resolve changes to Meeting notes' });
+    await resolve.getByRole('button', { name: 'Use this version' }).click();
+    const approval = page.getByRole('dialog', { name: /Review “Meeting notes”/ });
+    await expect(approval).toContainText('Saved here, not approved yet');
+    await expect(approval.getByRole('button', { name: 'Keep as draft' })).toHaveCount(0);
+    await expect(resolve).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('after-use-this-version.png'), animations: 'disabled' });
+    // Deciding later leaves the one thing to do, never another comparison of two equal versions.
+    await approval.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(entry).toContainText('Saved here from Kiln Cloud. Approve it to use it.');
+    await expect(entry.getByRole('button')).toHaveText(['Approve…']);
+    await page.screenshot({ path: info.outputPath('approve-later.png'), animations: 'disabled' });
+    await entry.getByRole('button', { name: 'Approve…' }).click();
+    await approval.getByRole('button', { name: 'Approve here' }).click();
+    await expect(approval).toHaveCount(0);
+    await expect(page.getByText('Approved “Meeting notes” and installed it here.')).toBeVisible();
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('heading', { name: 'Needs attention' })).toHaveCount(0);
+    await expect(entry).toHaveCount(0);
+    expect(calls.findLast(c => c.method === 'cloudGuide.afterApproval')?.args).toEqual({ itemId: notes.itemId, revision, action: 'receive', version: state.version, confirm: true });
+    expect(calls.filter(c => c.method === 'cloudConflict.preview')).toHaveLength(1);
     expect(errors).toEqual([]);
   } finally {
     await app?.close();

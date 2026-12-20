@@ -26,6 +26,7 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
     if (row.cloud.state === 'conflict' || row.cloud.candidates.length) conflicts.add(itemId);
     if (row.cloud.problems || row.cloud.state === 'unverified' || row.cloud.state === 'rollback') held.add(itemId);
     if (row.queued) waiting.add(itemId);
+    if (row.approveIn && !guide.localOnly.includes(itemId)) held.add(itemId);
   }
   for (const id of guide.pending) if (!pending.has(id)) held.add(id);
   for (const skill of machines.skills) {
@@ -34,7 +35,7 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
     if (skill.status.kind === 'pending') waiting.add(itemId);
   }
   for (const step of guide.needsReview) {
-    if (step.action === 'receive' && !rows.get(step.itemId)?.copies.some(copy => copy.state === 'drifted' || ((copy.linked || copy.state === 'external') && !(copy.linked && copy.matchesCurrent)))) updates.add(step.itemId);
+    if (step.action === 'receive' && !rows.get(step.itemId)?.approveIn && !rows.get(step.itemId)?.copies.some(copy => copy.state === 'drifted' || ((copy.linked || copy.state === 'external') && !(copy.linked && copy.matchesCurrent)))) updates.add(step.itemId);
     else held.add(step.itemId);
   }
   for (const id of failed.keys()) held.add(id);
