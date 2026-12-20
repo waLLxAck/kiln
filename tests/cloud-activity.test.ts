@@ -76,6 +76,11 @@ test('a change this machine doesn’t take isn’t shown as synced, or as work t
   row.copies.push({ targetId: 'claude', location: 'claude', folder: 'review', state: 'installed', linked: false, revision: 'b'.repeat(64), receiptId: 'owned', current: false });
   guide.withheld = [{ itemId: 'review', title: 'Review', action: 'receive', by: desk }];
   assert.equal(skillStatus(guide, row).label, 'Not applied');
-  const { total, summary } = cloudActivity(guide, new Map([['review', row]]));
-  assert.deepEqual([total, summary], [0, '1 change held back']);
+  const shown = () => { const { total, summary, settled } = cloudActivity(guide, new Map([['review', row]])); return [total, summary, settled]; };
+  // The sidebar and its panel show a green tick only when everything is settled.
+  assert.deepEqual(shown(), [0, '1 change held back', false]);
+  guide.withheld = [];
+  assert.deepEqual(shown(), [1, '1 pending', false]);
+  Object.assign(row.copies[0], { revision: row.cloud.current!.revision, current: true });
+  assert.deepEqual(shown(), [0, 'All machines synced', true]);
 });

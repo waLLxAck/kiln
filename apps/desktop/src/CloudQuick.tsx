@@ -130,7 +130,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
       {state.online ? <Cloud size={17} /> : <CloudOff size={17} />}
       <span>Kiln Cloud<small>{summary}</small></span>
       {count ? <span className="nav-count">{count}</span> : reviewing ? <Loader2 className="spin" /> :
-        attention ? <TriangleAlert /> : managed && online && !readOnly && activity ? <Check className="cloud-quick-ok" /> : null}
+        attention ? <TriangleAlert /> : managed && online && !readOnly && activity?.settled ? <Check className="cloud-quick-ok" /> : null}
     </button>
     {open && (row && online && !readOnly ? <CloudConflict row={row} onOpenItem={onOpenItem && (id => { close(); onOpenItem(id); })} onClose={() => compare('')} onSaved={() => {
       compare(''); void onSaved().then(refresh);
@@ -150,7 +150,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
           </section>}
           {activity.waiting.size > 0 && <details><summary>{countLabel(activity.waiting.size, 'pending skill')}</summary>
             <ul>{list(activity.waiting, 'wait')}</ul></details>}
-          {managed && online && !issue && !readOnly && !activity.total && !guide?.withheld?.length && <p className="cloud-quick-ok"><Check size={16} />{summary}</p>}
+          {managed && online && !issue && !readOnly && activity.settled && <p className="cloud-quick-ok"><Check size={16} />{summary}</p>}
         </>}
         {guide && managed && <WithheldNote guide={guide} />}
         {guide && guide.devices.length > 0 && <section><h3>Machines</h3>

@@ -62,5 +62,7 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
     // The person decided that, so it isn't work to do, but these skills aren't synced either.
     guide.withheld?.length ? countLabel(guide.withheld.length, 'change') + ' held back' :
     machines.skills.some(s => [...s.cells.values()].some(c => c.assigned)) ? 'All machines synced' : 'No skills assigned';
-  return { machines: machines.counts, conflicts, pending, held, updates, waiting, failed, total, summary };
+  // Only this earns a green tick. A change held back isn't work to do, but the skills aren't synced either.
+  const settled = !total && !guide.withheld?.length;
+  return { machines: machines.counts, conflicts, pending, held, updates, waiting, failed, total, summary, settled };
 }

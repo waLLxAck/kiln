@@ -48,7 +48,7 @@ test('guests can decrypt a separate copy, and restricted delivery passes through
 test('onboarding distinguishes returning to Kiln from a separate code request, older versions and self-managed servers', () => {
   const first = text(renderToString(createElement(FirstMachine)));
   assert.match(first, /invite-only hosted pilot.*Kiln 0\.26\.1 or later.*Connect to Kiln Cloud.*welcome screen.*sidebar.*invited Google account.*browser on this computer/);
-  assert.match(first, /Kiln connects when you’re done and shows the account\. No code needed/);
+  assert.match(first, /Kiln connects when you’re done and shows the account\. Kiln 0\.31 and earlier ask you to choose Add this machine first\. No code needed/);
   assert.match(first, /Use a code instead in Kiln to start a new request.*Kiln 0\.26\.0 and self-managed servers also use codes.*fingerprint.*code from Kiln/);
   assert.match(first, /No GitHub needed.*self-managed server.*Connect to your own server.*verify the addresses.*restart Kiln.*Machines → Add this machine to Kiln Cloud.*Continue in browser/);
   const missing = text(renderToString(createElement(NotConfigured, { missing: ['VITE_CONVEX_URL'] })));
