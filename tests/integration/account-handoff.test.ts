@@ -10,6 +10,8 @@ import { REQUEST_KEY } from '../../apps/account/src/model';
 
 const site = 'https://account.test', request = 'A'.repeat(140), state = 'B'.repeat(42) + 'M', ticket = 'C'.repeat(42) + 'E';
 const manual = site + '/enroll?request=' + request, link = manual + '&port=42123&state=' + state;
+// What Clerk returns to after Google: the same parameters, sorted.
+const sorted = site + '/enroll?port=42123&request=' + request + '&state=' + state;
 const destination = 'http://127.0.0.1:42123/kiln/return/' + state;
 
 // Changing the fixture and rendering again also exercises hooks whose return value changes identity between renders.
@@ -107,6 +109,22 @@ test('desktop sign-in in the account app', { timeout: 60_000 }, async t => {
     assert.deepEqual(calls, ['fresh-1', 'fresh-2'].map(sessionToken => ({ path: 'enrollment:handoff', args: [{ request, sessionToken }], authorization: 'Bearer ' + sessionToken })));
   });
 
+  await t.test('a link Clerk returned in another order connects once, at the address Kiln opened', async () => {
+    setup = ''; calls.length = 0; navigations.length = 0;
+    let finish!: () => void;
+    reply = () => new Promise(resolve => { finish = () => resolve({ status: 'success', value: { ticket } }); });
+    await Promise.all([page.waitForRequest(site + '/api/action'), page.goto(sorted)]);
+    assert.equal(page.url(), link);
+    finish();
+    await page.waitForURL(destination + '#' + ticket);
+    assert.deepEqual(navigations, [destination]);
+    assert.equal(calls.length, 1);
+
+    setup = 'clerk.session = null;';
+    await page.goto(sorted);
+    assert.equal(await button('Google').getAttribute('data-signin'), link);
+  });
+
   await t.test('failure and reload require an explicit retry, switching accounts invalidates an outstanding response', async () => {
     setup = ''; calls.length = 0; navigations.length = 0;
     reply = async () => ({ status: 'success', value: { ticket: 'invalid' } });
@@ -139,7 +157,7 @@ test('desktop sign-in in the account app', { timeout: 60_000 }, async t => {
     await page.getByText('Not invited').waitFor();
     await button('Use another account').waitFor();
     setup = '';
-    for (const url of [manual, link + '&port=5000', link + '&redirect_url=https://example.org/']) {
+    for (const url of [manual, link + '&port=5000', link + '&redirect_url=https://example.org/', sorted + '&port=42123', sorted + '&redirect_url=https://example.org/']) {
       await page.goto(url);
       await page.getByText('Use a code instead').waitFor();
       assert.equal(await page.locator('form').count(), 0);

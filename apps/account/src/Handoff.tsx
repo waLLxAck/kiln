@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import { useAuth, useClerk } from '@clerk/react';
 import type { Approval } from './App';
 import { EnrollAccessNotice } from './Closing';
-import { errorMessage, handoffDestination, type Handoff } from './model';
+import { enrollmentSearch, errorMessage, handoffDestination, type Handoff } from './model';
 
 type Sensitive = <T>(name: string, args: Record<string, unknown>, current?: () => boolean) => Promise<T>;
 type Attempt = { request: string; target: Handoff; sensitive: Sensitive };
@@ -66,7 +66,7 @@ function ReturnToKiln({ request, target, sensitive, expiresAt }: Attempt & { exp
   useEffect(() => {
     if (notice !== null || !sessionId) return;
     let active = true;
-    const expected = `${location.origin}/enroll?request=${request}&port=${port}&state=${state}`;
+    const expected = `${location.origin}/enroll${enrollmentSearch({ request, handoff: { port, state } })}`;
     let stalled: ReturnType<typeof setTimeout> | undefined;
     const current = () => active && returning.current && window.top === window && location.href === expected && Date.now() < expiresAt && sessionActive(sessionId);
     const stop = () => { active = false; setNotice('This sign-in changed or expired. Open the link again from Kiln.'); };

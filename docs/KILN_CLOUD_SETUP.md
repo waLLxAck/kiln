@@ -112,7 +112,7 @@ Use one origin for the account site everywhere:
 How the site behaves:
 
 - Without either required account variable the main page shows configuration help and offers no sign-in. A separately configured guest page can still work without Clerk.
-- **Hosted sign-in.** Clerk returns to the full `/enroll?request=…&port=…&state=…` page. After verification, the browser [returns to the running desktop](#hosted-browser-return) on the same computer. The user reviews the account and confirms in Kiln. Signing in alone cannot add a machine.
+- **Hosted sign-in.** Clerk returns to the full `/enroll?request=…&port=…&state=…` page. It may sort the parameters on the way back from Google. The page accepts them in any order and restores Kiln's. After verification, the browser [returns to the running desktop](#hosted-browser-return) on the same computer. The user reviews the account and confirms in Kiln. Signing in alone cannot add a machine.
 - **Manual approval.** Kiln 0.26.0, self-managed servers and **Use a code instead** open `/enroll?request=…`. Check the account and fingerprint before entering the code from Kiln. **Use another account** signs out and returns to the same request. **Don't add it** dismisses the page. Cancel the request in Kiln.
 - Only manual requests are saved in the tab’s session storage, for at most ten minutes. **Continue** on the account page resumes a request while the server still accepts it from that person.
 - If Clerk signs the person in but the deployment refuses the token, check `CLERK_JWT_ISSUER_DOMAIN` and the Clerk integration.

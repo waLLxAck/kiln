@@ -40,15 +40,24 @@ const validPort = (port: number) => Number.isInteger(port) && port >= 1024 && po
 export type Handoff = { port: number; state: string };
 export type Enrollment = { request: string; handoff?: Handoff };
 
-/** Only the two exact query strings emitted by Kiln. Comparing raw text also rejects duplicates, escapes and alternate numbers. */
+/** The query string exactly as Kiln opens it. */
+export const enrollmentSearch = ({ request, handoff }: Enrollment) =>
+  `?request=${request}${handoff ? `&port=${handoff.port}&state=${handoff.state}` : ''}`;
+
+/**
+ * Only the two sets of parameters Kiln emits, each once and spelled as Kiln spells it, in any order: Clerk sorts them when it
+ * comes back from a provider. Comparing raw text also rejects duplicates, escapes and alternate numbers.
+ */
 export function enrollmentFromSearch(search: string): Enrollment | null {
   const params = new URLSearchParams(search);
   const request = params.get('request');
   if (!request || !REQUEST.test(request)) return null;
-  if (search === `?request=${request}`) return { request };
+  if (search === enrollmentSearch({ request })) return { request };
   const port = Number(params.get('port')), state = params.get('state');
-  if (!validPort(port) || !canonical32(state) || search !== `?request=${request}&port=${port}&state=${state}`) return null;
-  return { request, handoff: { port, state } };
+  if (!validPort(port) || !canonical32(state)) return null;
+  const enrollment = { request, handoff: { port, state } };
+  const sorted = (text: string) => text.slice(1).split('&').sort().join('&');
+  return search.startsWith('?') && sorted(search) === sorted(enrollmentSearch(enrollment)) ? enrollment : null;
 }
 
 export function requestFromSearch(search: string) {

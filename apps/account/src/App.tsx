@@ -3,7 +3,7 @@ import { ClerkFailed, ClerkLoaded, Show, SignIn, UserButton, useAuth, useClerk, 
 import { useConvexAuth, useQuery } from 'convex/react';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { enrollmentFromSearch, errorMessage, forgetRequest, isOnline, recoverRequest, rememberRequest, returnTo, sensitiveCaller, settle, type Enrollment } from './model';
+import { enrollmentFromSearch, enrollmentSearch, errorMessage, forgetRequest, isOnline, recoverRequest, rememberRequest, returnTo, sensitiveCaller, settle, type Enrollment } from './model';
 import { CodeFallback, HandoffCard, InvalidLink } from './Handoff';
 import { BillingCard } from './BillingCard';
 import { BILLING_PATH } from './billing';
@@ -82,7 +82,7 @@ class Failure extends Component<{ children: ReactNode; handoff?: boolean }, { er
 }
 
 export function App({ convexUrl }: { convexUrl: string }) {
-  // Let Clerk consume its transient sign-in parameters before we check the desktop's exact URL.
+  // Let Clerk consume its transient sign-in parameters before we check the desktop's own.
   if (location.pathname.replace(/\/+$/, '') === '/enroll') return <>
     <ClerkLoaded><EnrollmentPage convexUrl={convexUrl} /></ClerkLoaded>
     <ClerkFailed><main className="page"><Brand /><section className="card">
@@ -105,6 +105,9 @@ function EnrollmentPage({ convexUrl }: { convexUrl: string }) {
     if (parsed && !parsed.handoff) rememberRequest(session(), parsed.request, Date.now());
     else forgetRequest(session());
     if (!parsed || (parsed.handoff && (location.pathname !== '/enroll' || window.top !== window))) return 'invalid';
+    // Back to the address Kiln opened: the handoff stops if it changes (Handoff.tsx), and Clerk returns to it.
+    const search = enrollmentSearch(parsed);
+    if (location.search !== search) history.replaceState(history.state, '', `${location.pathname}${search}${location.hash}`);
     return parsed;
   });
   if (link === 'invalid') return <main className="page"><Brand /><InvalidLink /></main>;

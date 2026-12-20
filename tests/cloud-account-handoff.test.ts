@@ -6,7 +6,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ConvexError } from 'convex/values';
 import { HandoffCard } from '../apps/account/src/Handoff';
-import { enrollmentFromSearch, handoffDestination, requestFromSearch, returnTo, REVERIFY_HINT, sensitiveCaller, settle } from '../apps/account/src/model';
+import { enrollmentFromSearch, enrollmentSearch, handoffDestination, requestFromSearch, returnTo, REVERIFY_HINT, sensitiveCaller, settle } from '../apps/account/src/model';
 
 const request = randomBytes(105).toString('base64url'), state = randomBytes(32).toString('base64url'), ticket = randomBytes(32).toString('base64url');
 const target = { port: 49321, state };
@@ -25,12 +25,32 @@ test('the original request and complete desktop handoff are distinct, exact URLs
     legacy + '&port=1234', legacy + '&state=' + state, legacy + '&host=example.com', search + '&state=' + state, search + '&port=1234',
     search + '&request=' + request, search + '&%70ort=1234', search + '&redirect_url=https://example.com', search + '&path=/other',
     search + '&callback=http://localhost/', search + '/..', search + '%00', search + '%26a=b', search + '#x',
-    `?port=1234&state=${state}&request=${request}`,
     ...['', '0', '80', '1023', '65536', '0001024', '+1024', '1024.0', '1e4', '0x400', '%31' + '024', '1234@evil.test', '1234/..'].map(port => `${legacy}&port=${port}&state=${state}`),
     ...['', state.slice(1), state + '=', noncanonical, '../' + state, '%41' + state.slice(1), state.slice(1) + '+'].map(value => `${legacy}&port=1024&state=${value}`),
   ]) {
     assert.equal(enrollmentFromSearch(bad), null);
     assert.equal(requestFromSearch(bad), null, 'invalid handoffs cannot be treated as manual requests');
+  }
+});
+
+test('a desktop handoff survives a sign-in that returns its parameters in another order', () => {
+  // Clerk sorts the query when it comes back from Google: port, request, state.
+  const parts = [`request=${request}`, `port=${target.port}`, `state=${state}`];
+  for (const order of [[1, 0, 2], [0, 2, 1], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const enrollment = enrollmentFromSearch('?' + order.map(i => parts[i]).join('&'));
+    assert.deepEqual(enrollment, { request, handoff: target });
+    assert.equal(enrollmentSearch(enrollment!), search, 'written back as Kiln opened it');
+  }
+  assert.equal(enrollmentSearch({ request }), legacy);
+  const sorted = `?port=${target.port}&request=${request}&state=${state}`;
+  for (const bad of [
+    sorted.slice(1), sorted + '&', sorted.replace('?', '?&'), sorted.replace('&', '&&'), sorted + '#x', sorted + '&port=' + target.port, sorted + '&state=' + state,
+    '?port=1234&' + sorted.slice(1), '?a=b&' + sorted.slice(1), sorted + '&redirect_url=https://example.com', sorted.replace('port', '%70ort'),
+    sorted.replace('port=', 'port=0'), sorted.replace(state, noncanonical), `?port=${target.port}&request=${request}`, `?state=${state}&request=${request}`,
+    `?port=${target.port}&port=${target.port}&request=${request}`, `?port=${target.port}&state=${state}`,
+  ]) {
+    assert.equal(enrollmentFromSearch(bad), null);
+    assert.equal(requestFromSearch(bad), null);
   }
 });
 
