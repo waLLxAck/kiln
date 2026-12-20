@@ -19,6 +19,10 @@ export type DiffModel = {
 const WORD_DIFF_LIMIT = 20_000;
 /** Paired hunks whose words differ more than this are unrelated text; marking every word only adds noise. */
 const WORD_DIFF_MAX_CHANGED_RATIO = 0.6;
+/** Words added and removed before marking stops: rewritten text takes seconds to align, only to be found unrelated. */
+const WORD_DIFF_MAX_EDITS = 800;
+/** The same for lines: two long unrelated texts show as one replaced by the other. */
+const LINE_DIFF_MAX_EDITS = 4000;
 
 export const normalizeLineEndings = (text: string) => text.replace(/\r\n?/g, '\n');
 export function detectLineEnding(text: string): LineEnding {
@@ -37,7 +41,8 @@ const terminated = (text: string) => text === '' ? '' : text.replace(/\n?$/, '\n
  */
 export function markWords(removed: string, added: string): { removed: Segment[][]; added: Segment[][] } | null {
   if (removed.length > WORD_DIFF_LIMIT || added.length > WORD_DIFF_LIMIT) return null;
-  const words = diffWordsWithSpace(removed, added);
+  const words = diffWordsWithSpace(removed, added, { maxEditLength: WORD_DIFF_MAX_EDITS });
+  if (!words) return null;
   const changed = words.reduce((n, w) => n + (w.added || w.removed ? w.value.length : 0), 0);
   if (changed / Math.max(1, removed.length + added.length) > WORD_DIFF_MAX_CHANGED_RATIO) return null;
   const side = (keep: 'added' | 'removed') => {
@@ -71,7 +76,8 @@ export function buildDiff(before: string, after: string, context = 3): DiffModel
   const endings = { before: detectLineEnding(before), after: detectLineEnding(after) };
   const identical = a === b;
   if (identical) return { rows: a === '' ? [] : splitLines(terminated(a)).map(text => ({ kind: 'context', text })), identical, lineEndingsOnly: before !== after, endings };
-  const parts = diffLines(terminated(a), terminated(b));
+  const parts = diffLines(terminated(a), terminated(b), { maxEditLength: LINE_DIFF_MAX_EDITS })
+    ?? [{ removed: true, added: false, value: terminated(a) }, { removed: false, added: true, value: terminated(b) }];
   const rows: DiffRow[] = [];
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];

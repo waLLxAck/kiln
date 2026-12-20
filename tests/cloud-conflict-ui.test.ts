@@ -1,45 +1,65 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CloudConflictEditor } from '../apps/desktop/src/CloudConflictEditor';
 import { mergeSkill } from '../packages/cloud/conflict-merge';
 import type { ConflictPreview } from '../packages/cloud/conflict-contract';
+import { compareFiles } from '../packages/deployment/compare-files';
+
+// The comparison window's components import their styles, which only the bundler reads.
+registerHooks({ load: (url, context, next) => url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context) });
+(globalThis as { window?: unknown }).window ??= {};
+const { CloudConflictEditor } = await import('../apps/desktop/src/CloudConflictEditor');
 
 const metadata = { title: 'Example', description: '', source: '', tags: [], licence: 'Unknown' };
 const version = (content: string, char: string) => ({ content, metadata, revision: char.repeat(64) });
-const local = version('Local edit\n', 'a'), original = version('Original text\n', 'b'), cloud = version('Shared edit\n', 'c');
-const render = (overrides: Partial<ConflictPreview> = {}) => renderToStaticMarkup(createElement(CloudConflictEditor, {
-  view: {
-    local, original, cloud, parts: mergeSkill(original.content, local.content, cloud.content),
-    options: [], variant: true, provider: 'Claude Code', blocked: '', aiBlocked: '', fileCount: 0,
-    token: 'private-preview-token', releaseId: 'private-release-id', copy: { title: 'Copy', content: 'Copy text' }, ...overrides,
-  },
-  onClose() {}, onSelect() {}, async onSave() {}, async onSuggest() { return { text: '' }; },
-}));
+const local = version('Same line\nLocal edit\n', 'a'), original = version('Same line\nOriginal text\n', 'b'), cloud = version('Same line\nShared edit\n', 'c');
+const file = (content: string) => ({ 'SKILL.md': Buffer.from(content).toString('base64') });
+type Changed = NonNullable<ConflictPreview['comparison']['cloud']>['changed'];
+const render = (overrides: Partial<ConflictPreview> = {}, changed: Changed = 'both') => {
+  const view = { local, original, cloud, parts: mergeSkill(original.content, local.content, cloud.content),
+    options: [], variant: true, provider: 'Claude Code', blocked: '', aiBlocked: '', askBlocked: '', canEdit: false, fileCount: 0,
+    token: 'private-preview-token', releaseId: 'private-release-id', copy: { title: 'Copy', content: 'Copy text' }, ...overrides };
+  return renderToStaticMarkup(createElement(CloudConflictEditor, {
+    view: { ...view, comparison: { destination: '', revision: view.local.revision, exists: true, installedHash: 'cloud:c', linkedTo: null, wrote: null, same: null, approved: false,
+      changedAt: '2026-12-20T10:56:27Z', savedAt: '2026-10-29T20:32:05Z', files: compareFiles(file(view.cloud.content), file(view.local.content)), cloud: { revision: view.cloud.revision, by: '', changed } } },
+    talk: { itemId: 'item', targetId: 'cloud', blocked: view.askBlocked, canEdit: view.canEdit, ask: async () => {} },
+    onClose() {}, onSelect() {}, async onSave() {}, async onSuggest() { return { text: '' }; }, onOpenItem() {},
+  }));
+};
 const flatten = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-test('conflict editor presents all versions, hunk decisions, agent disclosure and an approval-gated result', () => {
+test('the Resolve window is the installed-copy comparison: a card and a button per side, only what differs marked, and the agent beside it', () => {
   const html = render(), text = flatten(html);
-  for (const label of ['This machine', 'Original', 'Kiln Cloud', 'Return to Core', 'Keep local', 'Take Cloud',
-    'Keep both as separate skills', 'Use local', 'Use Cloud', 'Use both', 'Edit manually', 'Resolve with AI',
-    'Claude Code', 'No attachments are sent', 'Result compared with local', 'Decide later']) assert.ok(text.includes(label), label);
-  assert.match(html, /&lt;&lt;&lt;&lt;&lt;&lt;&lt; THIS MACHINE/);
-  assert.match(html, /&gt;&gt;&gt;&gt;&gt;&gt;&gt; KILN CLOUD/);
-  assert.match(html, /type="checkbox" disabled=""/);
-  assert.match(html, /disabled="">Save local draft/);
-  assert.doesNotMatch(html, /private-preview-token|private-release-id/);
+  assert.match(html, /version-card copy" aria-label="This machine"/); assert.match(html, /version-card library" aria-label="Kiln Cloud"/);
+  for (const label of ['Keep this version', 'Use this version', '1 of 1 file differ', 'What changed?', 'What changed? can edit', 'Return to Core', 'What this machine changed', 'What Kiln Cloud changed',
+    'Combine them', 'Keep both as separate skills', 'Decide later']) assert.ok(text.includes(label), label);
+  // Each version is shown once, side by side, with its changed line on its own colour and the equal line plain.
+  assert.match(html, /split-text left changed">(?:<mark>)?Local/); assert.match(html, /split-text right changed">(?:<mark>)?Shared/);
+  assert.match(html, /split-text left">Same line/);
+  assert.equal(text.split('edit ').filter(part => part.trimEnd().endsWith('Local')).length, 1, 'the local text appears once');
+  assert.doesNotMatch(html, /private-preview-token|private-release-id|a{64}/);
+  assert.doesNotMatch(html, /&lt;&lt;&lt;&lt;|type="checkbox" disabled/, 'no Git markers and no separate approval box');
 });
 
-test('independent changes still require approval, and unsafe versions offer no merge or agent action', () => {
-  const clean = render({ parts: ['Combined\n'], variant: false });
-  assert.match(clean, /No overlapping edits/);
-  assert.match(clean, /Combined/);
-  assert.match(clean, /disabled="">Save local draft/);
-  assert.doesNotMatch(clean, /Return to Core/);
-  const blocked = render({ original: null, blocked: 'Bundled files changed.' });
-  assert.match(blocked, /No verified original/);
+test('it says which side changed, and offers no merge when only one did', () => {
+  const ahead = flatten(render({ original: cloud, variant: false, parts: mergeSkill(cloud.content, local.content, cloud.content) }, 'installed'));
+  assert.match(ahead, /This machine in your library Newer/);
+  assert.match(ahead, /Made from the version in Kiln Cloud, then edited here/); assert.match(ahead, /Nothing newer/);
+  assert.match(ahead, /Opens it in Library, where you approve it/);
+  assert.doesNotMatch(ahead, /Combine them|Pauses Kiln Cloud updates|no earlier version/);
+  const unknown = flatten(render({ original: null, variant: false, parts: mergeSkill(null, local.content, cloud.content) }, 'unknown'));
+  assert.match(unknown, /no earlier version that both started from/); assert.match(unknown, /Combine them/); assert.match(unknown, /Pauses Kiln Cloud updates/);
+  const apart = flatten(render({ parts: ['Same line\nBoth\n'], variant: false }));
+  assert.match(apart, /Each side changed different parts/);
+});
+
+test('versions that cannot be taken or sent say why, and offer neither', () => {
+  const blocked = render({ blocked: 'Bundled files changed.' });
   assert.match(blocked, /Bundled files changed/);
-  assert.match(blocked, /disabled="">Take Cloud/);
-  assert.doesNotMatch(blocked, /Resolve with AI/);
+  assert.match(blocked, /disabled="">Use this version/);
+  assert.doesNotMatch(blocked, /Combine them|Keep both as separate/);
+  const quiet = flatten(render({ askBlocked: 'AI is unavailable here.' }));
+  assert.match(quiet, /AI is unavailable here/); assert.doesNotMatch(quiet, /Your agent reads both|can edit/);
 });

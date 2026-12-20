@@ -201,7 +201,7 @@ async function desktopCall(method: string, args: unknown, sender: BrowserWindow)
     type: 'warning', title: 'Using your agent CLI', message: 'Allow Kiln to run your installed agent CLI?',
     detail: agentConsentDetail(),
     buttons: ['Cancel', 'Agree and continue'], defaultId: 0, cancelId: 0, checkboxLabel: "Don’t show again", checkboxChecked: false,
-  }), { session: method === 'agent.chat' ? 'chat' : method === 'agent.compare' ? 'compare' : undefined });
+  }), { session: method === 'agent.chat' ? 'chat' : method === 'agent.compare' || method === 'cloudConflict.ask' ? 'compare' : undefined });
   switch (method) {
     // IPC waits for `opening` before dispatching this, including the private library paths.
     case 'desktop.ready': return true;
@@ -720,7 +720,7 @@ if (singleInstance) void app.whenReady().then(async () => {
       finally { choices?.choicesChanged(); }
       // Installs, removals and approvals change what this machine would share; the Cloud service re-reads it (debounced).
       if (reportTriggers.has(name) || choices || ['items.update', 'cloudSync.adopt', 'cloudSync.approve', 'cloudSync.cleanDraft',
-        'cloudSync.keepDraft', 'cloudSync.rollback', 'cloudSync.syncApply', 'cloudConflict.save'].includes(name)) localChanged();
+        'cloudSync.keepDraft', 'cloudSync.rollback', 'cloudSync.syncApply', 'cloudConflict.save', 'cloudConflict.accept'].includes(name)) localChanged();
       // A synced value may have changed here; nothing is sent unless it is synced (packages/cloud/preferences.ts).
       if (PREFERENCE_TRIGGERS.has(name)) { cloudPrefs?.localChanged(); preferencesChanged(); }
       return { ok: true, data };

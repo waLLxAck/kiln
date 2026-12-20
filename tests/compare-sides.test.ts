@@ -7,6 +7,17 @@ const format = (iso: string) => iso.slice(0, 10);
 const changed = [{ path: 'SKILL.md', status: 'changed' as const, text: true, library: 'a', installed: 'b', librarySize: 1, installedSize: 1 }];
 const base = { files: changed, revision: 'r3', changedAt: '2026-12-13T10:00:00Z', savedAt: '2026-12-12T10:00:00Z', approved: true, wrote: null, same: null, linkedTo: null };
 
+test('beside Kiln Cloud, the side that changed since both were the same is newer, whatever the dates say', () => {
+  const cloud = (changed: 'installed' | 'library' | 'both' | 'unknown', dates = {}) => compareSides({ ...base, ...dates, cloud: { revision: 'c1', by: '', changed } }, format);
+  // Published after the local edit was saved, yet the edit was made from it.
+  assert.equal(cloud('installed', { changedAt: '2026-12-01T10:00:00Z' }).newer, 'copy');
+  assert.equal(cloud('library').newer, 'library');
+  assert.equal(cloud('unknown').newer, 'copy', 'saved here after the publication');
+  assert.equal(cloud('both', { changedAt: '2026-12-01T10:00:00Z' }).newer, null, 'a later publication can carry an older text');
+  assert.deepEqual([cloud('both').copyName, cloud('both').libraryName, cloud('both').library.verb], ['this machine’s version', 'the Kiln Cloud version', 'Published']);
+  assert.equal(compareSides(base, format).copyName, 'the installed copy');
+});
+
 test('an identical copy has no newer side', () => {
   const sides = compareSides({ ...base, files: [{ ...changed[0], status: 'same' }] }, format);
   assert.equal(sides.newer, null);

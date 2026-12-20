@@ -6,7 +6,7 @@ import { InlineError, Modal } from './components';
 import { CloudConflictEditor } from './CloudConflictEditor';
 import './cloud-conflict.css';
 
-export function CloudConflict({ row, onClose, onSaved }: { row: SyncRow; onClose: () => void; onSaved: () => void }) {
+export function CloudConflict({ row, onClose, onSaved, onOpenItem }: { row: Pick<SyncRow, 'itemId' | 'title'>; onClose: () => void; onSaved: () => void; /** Opens the skill in Library, where a version is approved. */ onOpenItem?: (itemId: string) => void }) {
   const [releaseId, select] = useState<string>();
   const [preview, show] = useState<ConflictPreview>();
   const [error, fail] = useState('');
@@ -24,15 +24,20 @@ export function CloudConflict({ row, onClose, onSaved }: { row: SyncRow; onClose
     }, e => { if (active) fail(e instanceof Error ? e.message : 'Could not compare these versions.'); });
     return () => { active = false; if (token) cancel(token); };
   }, [row.itemId, releaseId, retry]);
+  // A conversation can outlast the review it began in. Its turns are kept, so the versions are read again and it goes on.
+  const ask = (token: string, turn: { question?: string; conversationId?: string }) => api('cloudConflict.ask', { token, ...turn, confirm: true })
+    .catch(error => { if (error instanceof Error && error.message.startsWith('PREVIEW_STALE')) reload(n => n + 1); throw error; });
 
-  return <Modal wide title={`Resolve changes to ${row.title}`} onClose={() => { if (!saving) onClose(); }}
-    subtitle="Your local history and Cloud versions stay available. Saving here never approves, installs or publishes a skill.">
+  return <Modal full title={`Resolve changes to ${row.title}`} onClose={() => { if (!saving) onClose(); }}>
     {error && <><InlineError error={error} /><div className="modal-actions">
       <button className="button" onClick={onClose}>Decide later</button>
       <button className="button" onClick={() => reload(n => n + 1)}>Compare again</button>
     </div></>}
     {!error && !preview && <p role="status">Verifying skill versions…</p>}
     {preview && <CloudConflictEditor key={preview.token} view={preview} onSelect={select} onClose={onClose}
+      onOpenItem={onOpenItem && (() => { onClose(); onOpenItem(row.itemId); })}
+      talk={{ itemId: row.itemId, targetId: 'cloud', blocked: preview.askBlocked, canEdit: preview.canEdit, ask: turn => ask(preview.token, turn),
+        accept: edit => api('cloudConflict.accept', { token: preview.token, ...edit, confirm: true }), onAccepted: onSaved }}
       onSuggest={hunk => api<{ text: string }>('cloudConflict.suggest', { token: preview.token, hunk, confirm: true })}
       onSave={async decision => {
         setSaving(true);

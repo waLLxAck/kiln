@@ -16,7 +16,7 @@ import './machine-dashboard.css';
 type Props = {
   state: Connected; selected: string; onSelect: (id: string) => void;
   remote: boolean; perform: (action: () => Promise<unknown>, message?: string) => Promise<void>;
-  refresh: () => Promise<void>; onMessage: (message: string) => void;
+  refresh: () => Promise<void>; onMessage: (message: string) => void; onOpenItem?: (itemId: string) => void;
 };
 
 function MachineCard({ machine: m, counts, active, onSelect }: {
@@ -40,7 +40,7 @@ function MachineCard({ machine: m, counts, active, onSelect }: {
   </button>;
 }
 
-export function MachineDashboard({ state, selected, onSelect, remote, perform, refresh, onMessage }: Props) {
+export function MachineDashboard({ state, selected, onSelect, remote, perform, refresh, onMessage, onOpenItem }: Props) {
   const overview = useCloudOverview();
   const { guide, view, rows } = overview;
   const trusted = state.machines.filter(m => m.status === 'trusted');
@@ -70,7 +70,7 @@ export function MachineDashboard({ state, selected, onSelect, remote, perform, r
     </div>}
     {focused && !focused.self && remote && <RemoteMachineBar key={focused.id} machine={focused} perform={perform} onMessage={onMessage} />}
     {matrix && guide && view ? <SkillMatrix key={view.library.identity} guide={guide} view={view} online={state.online}
-      rows={rows} skills={matrix.skills} machines={focused ? [focused] : trusted} onChanged={changed} />
+      rows={rows} skills={matrix.skills} machines={focused ? [focused] : trusted} onChanged={changed} onOpenItem={onOpenItem} />
     : <div className="machine-info" role="status">
       {view?.error || view?.reason || 'Skill assignments are unavailable. Check your Cloud connection and access.'}
       <button className="button" onClick={() => void perform(overview.refresh)}><RefreshCw size={14} />Check again</button>
@@ -103,9 +103,9 @@ function Cell({ cell, skill, machine, action, onOpen }: {
   </td>;
 }
 
-function SkillMatrix({ view, guide, online, rows, skills, machines, onChanged }: {
+function SkillMatrix({ view, guide, online, rows, skills, machines, onChanged, onOpenItem }: {
   view: SyncView; guide: GuideState; online: boolean; rows: Map<string, SyncRow>; skills: MachineSkill[];
-  machines: CloudMachine[]; onChanged: (message?: string) => Promise<void>;
+  machines: CloudMachine[]; onChanged: (message?: string) => Promise<void>; onOpenItem?: (itemId: string) => void;
 }) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -188,7 +188,7 @@ function SkillMatrix({ view, guide, online, rows, skills, machines, onChanged }:
     {visible && current && dialog && <>
       {dialog.name === 'manage' && <CloudSkillScope row={current} view={view} guide={guide} focusDeviceId={dialog.focusDeviceId} onClose={close} onDone={done}
         onHistory={() => show('history', current.itemId)} onCompare={compare(current) ? () => show('conflict', current.itemId) : undefined} />}
-      {dialog.name === 'conflict' && <CloudConflict row={current} onClose={close} onSaved={() => void done()} />}
+      {dialog.name === 'conflict' && <CloudConflict row={current} onOpenItem={onOpenItem} onClose={close} onSaved={() => void done()} />}
       {dialog.name === 'history' && <HistoryDialog itemId={current.itemId} onClose={close} onReview={releaseId => show('review', current.itemId, { releaseId })} />}
       {dialog.name === 'review' && <ReviewDialog itemId={current.itemId} releaseId={dialog.releaseId} onDone={done}
         onClose={() => dialog.releaseId ? show('history', current.itemId) : close()}

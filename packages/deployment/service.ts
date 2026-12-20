@@ -1,6 +1,8 @@
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
 import { targetSkillsFolder, skillLocation, skillLocationLabel, locationFolder, type SkillLocation } from '../providers/skill-locations';
 import { readInstalledCopy } from './keep';
+import { compareFiles, type ComparedFile } from './compare-files';
+export type { ComparedFile } from './compare-files';
 import { DISPOSABLE_ENTRIES } from '../domain/skills-import';
 import { CopyStates, FolderIndex, RACY_MS } from './copies';
 import { factsCache, type RevisionFacts, type RevisionFactsCache } from '../domain/revision-facts';
@@ -14,8 +16,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Workbench } from '../domain/workbench';
 import { invariant } from '../domain/errors';
-import { isTextFile, skillName, validateContent } from '../domain/content';
-import { isBinaryFile, looksLikeText } from '../domain/text';
+import { skillName, validateContent } from '../domain/content';
 import type { LocalInventory } from '../cloud/schemas';
 import { hashSchema, idSchema, type Approval, type Installation, type Item, type Plan, type ProviderId, type Receipt, type Revision, type Snapshot, type Target } from '../protocol/schema';
 import { contained, digest, noLinks, now, readJson, readRecords, safeRelative, underLock, withLock, writeJson } from '../storage/files';
@@ -43,14 +44,14 @@ export function readDestination(destination: string): Record<string, string> | n
   visit(destination, ''); return files;
 }
 const stateHash = (files: Record<string, string> | null) => files === null ? null : digest(files);
-const COMPARE_TEXT_LIMIT = 200_000;
-/** One path present in the library revision, the installed folder, or both. `library`/`installed` hold decoded text for text files, null otherwise. */
-export type ComparedFile = { path: string; status: 'same' | 'changed' | 'only_library' | 'only_installed'; text: boolean; library: string | null; installed: string | null; librarySize: number | null; installedSize: number | null; /** `full` only: the bytes (base64) on each side of a binary file, or of text UTF-8 would change, so the agent's copies are exact. */ data?: { library: string | null; installed: string | null } };
 /**
  * `changedAt`: when anything in the copy last changed. `savedAt`: when the compared revision (the item's current one, possibly an
  * unapproved draft) was saved, and `approved` whether it is approved here. `wrote`: the revision
  * Kiln installed here, when it was saved and when Kiln wrote it, if Kiln wrote the copy. `same`: the revision of this item the
  * copy holds exactly, if it holds one (then it is an older version, not an edit). Together they say which side is newer.
+ *
+ * With `cloud` the two sides are versions of one library skill instead: `installed` is this machine's, `revision`, saved at `changedAt`,
+ * and `library` is the one in Kiln Cloud, published at `savedAt` (packages/cloud/conflicts.ts). The same window and agent compare them.
  */
 export type Comparison = { destination: string; revision: string; exists: boolean; files: ComparedFile[];
   /** The copy's whole state (every file, uncut), null when it can't be read. With `revision` it pins down both sides, however the text is cut for display. */
@@ -58,7 +59,8 @@ export type Comparison = { destination: string; revision: string; exists: boolea
   /** For a link (symlink or junction): the folder it points to, whose files are compared. */
   linkedTo: string | null;
   changedAt: string | null; savedAt: string | null; approved: boolean; wrote: { revision: string; savedAt: string | null; at: string } | null;
-  same: { revision: string; savedAt: string | null; approved: boolean } | null };
+  same: { revision: string; savedAt: string | null; approved: boolean } | null;
+  cloud?: { revision: string; /** The machine that published it, when known. */ by: string; /** Which side changed since the version both started from. */ changed: 'installed' | 'library' | 'both' | 'unknown' } };
 /** When anything in a copy last changed: the newest modification time of its files and folders (a folder's records a deletion). */
 function newestChange(destination: string): string | null {
   let newest = 0;
@@ -338,8 +340,6 @@ export class DeploymentService {
    * (capped) for a line diff; binary files carry sizes only. Nothing is written.
    */
   compare(input: unknown): Comparison {
-    // `full`: every text file whole and every binary file's bytes, for the agent's copy of both sides; the dialog gets text cut at
-    // COMPARE_TEXT_LIMIT and binary files by size.
     const data = z.object({ itemId: idSchema, targetId: idSchema, full: z.boolean().default(false) }).parse(input);
     const item = this.wb.getItem(data.itemId), revision = this.wb.getRevision(item.id), target = this.target(data.targetId);
     invariant(['skill', 'agent'].includes(revision.kind), 'NOT_DEPLOYABLE', 'Only installed skills and agents can be compared.');
@@ -348,18 +348,7 @@ export class DeploymentService {
     const library: Record<string, string> = revision.kind === 'agent' ? { '.instruction': Buffer.from(revision.content).toString('base64') } : { 'SKILL.md': Buffer.from(revision.content).toString('base64'), ...revision.files };
     let installed: Record<string, string> | null = null;
     try { installed = readDestination(destination); } catch { try { installed = readDestination(fs.realpathSync(destination)); } catch { installed = null; } }
-    const decode = (base64: string) => { const text = Buffer.from(base64, 'base64').toString('utf8'); return !data.full && text.length > COMPARE_TEXT_LIMIT ? text.slice(0, COMPARE_TEXT_LIMIT) + '\n… truncated for display' : text; };
-    const size = (base64: string) => Buffer.from(base64, 'base64').length;
-    // Text that reads back as the same bytes. Any other (a UTF-16 PowerShell script, say) also travels as bytes in a full comparison,
-    // so the agent's copy, and an edited version built from it, keeps it exactly.
-    const roundTrips = (base64: string | undefined) => { if (base64 === undefined) return true; const bytes = Buffer.from(base64, 'base64'); return Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes); };
-    const files: ComparedFile[] = [...new Set([...Object.keys(library), ...Object.keys(installed ?? {})])].sort().map(file => {
-      // A .diff or a .pth is text too: what a file of no known binary type holds decides, so neither side of a script or patch is
-      // hidden as binary. An image stays binary even when empty.
-      const a = library[file], b = installed?.[file], text = file === '.instruction' || isTextFile(file) || (!isBinaryFile(file) && [a, b].every(data => data === undefined || looksLikeText(Buffer.from(data, 'base64'))));
-      const status: ComparedFile['status'] = a === undefined ? 'only_installed' : b === undefined ? 'only_library' : a === b ? 'same' : 'changed';
-      return { path: file === '.instruction' ? revision.agent?.filename ?? file : file, status, text, library: a === undefined ? null : text ? decode(a) : null, installed: b === undefined ? null : text ? decode(b) : null, librarySize: a === undefined ? null : size(a), installedSize: b === undefined ? null : size(b), ...(data.full && (!text || ![a, b].every(roundTrips)) ? { data: { library: a ?? null, installed: b ?? null } } : {}) };
-    });
+    const files = compareFiles(library, installed, data.full).map(f => f.path === '.instruction' ? { ...f, path: revision.agent?.filename ?? f.path } : f);
     const savedAt = (hash: string) => { try { return this.wb.getRevision(item.id, hash).createdAt; } catch { return null; } };
     const owner = this.latest(destination), wrote = this.owns(owner, item.id) ? { revision: owner.revision, savedAt: savedAt(owner.revision), at: owner.createdAt } : null;
     // The copy may be an earlier revision of this item, put back by another tool or never updated: then nothing in it is an edit.

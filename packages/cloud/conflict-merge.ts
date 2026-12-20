@@ -24,12 +24,29 @@ function edits(base: string[], next: string, side: Edit['side']): Edit[] | null 
   return out;
 }
 
-/** No common version, or too different to align cheaply: require an explicit whole-file choice. */
+/** More separate choices than anyone would go through: one choice of the whole text instead. */
+const MAX_HUNKS = 200;
+/** Without a common version nothing says which side made a change, so every place that differs is a choice and only equal lines are kept. */
+function differences(local: string, cloud: string): MergePart[] | null {
+  const base = lines(local), changes = edits(base, cloud, 'cloud');
+  if (!changes || changes.length > MAX_HUNKS) return null;
+  const parts: MergePart[] = [];
+  let cursor = 0;
+  for (const { start, end, text } of changes) {
+    if (cursor < start) parts.push(base.slice(cursor, start).join(''));
+    parts.push({ line: start + 1, original: null, local: base.slice(start, end).join(''), cloud: text });
+    cursor = end;
+  }
+  if (cursor < base.length) parts.push(base.slice(cursor).join(''));
+  return parts;
+}
+
+/** Too different to align cheaply: require an explicit whole-file choice. */
 export function mergeSkill(original: string | null, local: string, cloud: string): MergePart[] {
   if (local === cloud || original === cloud) return [local];
   if (original === local) return [cloud];
   const whole = [{ line: 1, original, local, cloud }];
-  if (original === null) return whole;
+  if (original === null) return differences(local, cloud) ?? whole;
   const base = lines(original), left = edits(base, local, 'local'), right = edits(base, cloud, 'cloud');
   if (!left || !right) return whole;
   const sorted = [...left, ...right].sort((a, b) => a.start - b.start || a.end - b.end);

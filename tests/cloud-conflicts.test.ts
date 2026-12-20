@@ -9,6 +9,10 @@ import { CloudConflicts } from '../packages/cloud/conflicts';
 import type { ConflictPreview } from '../packages/cloud/conflict-contract';
 import { hasMarkers, marked, mergeResult, mergeSkill, type ConflictHunk } from '../packages/cloud/conflict-merge';
 import { BUNDLE_FORMAT, BUNDLE_VERSION, validateBundle, type PortableBundle } from '../packages/cloud/bundles';
+import { acceptCloudEdit } from '../apps/desktop/cloud-edit';
+import { AgentService } from '../packages/agent/service';
+import type { CompareResult } from '../packages/agent/compare';
+import type { Comparison } from '../packages/deployment/service';
 import type { GuidedSync } from '../packages/cloud/guided';
 import type { CloudSync, SyncDeps } from '../packages/cloud/sync';
 import { revisionHash } from '../packages/domain/content';
@@ -41,13 +45,21 @@ test('overlapping edits are grouped transitively, same-gap inserts require a dec
   for (const marker of ['<<<<<<< THIS MACHINE', '=======', '  >>>>>>> KILN CLOUD', '||||||| original'])
     assert.ok(hasMarkers('ok\r\n' + marker + '\r\n'));
   assert.deepEqual(mergeSkill(null, 'mine', 'yours'), [{ line: 1, original: null, local: 'mine', cloud: 'yours' }]);
+  // Without an original every place that differs is a choice, and taking one side everywhere gives back its exact text.
+  const [mine, yours] = ['a\nb\nsame\r\nc\nd', 'A\nsame\r\nc\nnew\nd\n'], unknown = mergeSkill(null, mine, yours), places = unknown.filter(part => typeof part !== 'string');
+  assert.deepEqual(places, [{ line: 1, original: null, local: 'a\nb\n', cloud: 'A\n' }, { line: 5, original: null, local: 'd', cloud: 'new\nd\n' }]);
+  assert.ok(hasMarkers(mergeResult(unknown, [])), 'nothing is decided by itself');
+  assert.equal(mergeResult(unknown, places.map(() => ({ choice: 'local' }))), mine);
+  assert.equal(mergeResult(unknown, places.map(() => ({ choice: 'cloud' }))), yours);
+  const lines = (word: string) => Array.from({ length: 900 }, (_, i) => i % 2 ? 'same' + i : word + i).join('\n');
+  assert.equal(mergeSkill(null, lines('a'), lines('b')).length, 1, 'hundreds of places are one choice of the whole text');
   assert.equal(marked(hunks[1]), '<<<<<<< THIS MACHINE\nX\n=======\nY\n>>>>>>> KILN CLOUD\n');
 });
 
 const device = 'testdevice012345';
 const baseId = 'b'.repeat(32), releaseId = 'c'.repeat(32), libraryId = 'd'.repeat(64);
 const body = (a: string, b = 'second') => skill('example', a + '\nseparator\n' + b);
-function fixture(t: TestContext, options: { changedFile?: boolean; local?: string; noBase?: boolean; candidate?: boolean } = {}) {
+function fixture(t: TestContext, options: { changedFile?: boolean; local?: string; noBase?: boolean; candidate?: boolean; /** Kiln Cloud still has the version the local edit was made from. */ ahead?: boolean; rpc?: (method: string, args: any) => unknown } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-merge-'));
   const wb = new Workbench(path.join(root, 'library'), path.join(root, 'private'));
   const router = new Router(wb, { composer: null });
@@ -63,13 +75,13 @@ function fixture(t: TestContext, options: { changedFile?: boolean; local?: strin
     return validateBundle({ format: BUNDLE_FORMAT, version: BUNDLE_VERSION, library, item: itemId, name: 'example',
       kind: 'skill', hashVersion: 2, authoring, rendered: renderedDigest(content, files), revision: revisionHash({ ...authoring, kind: 'skill' }) });
   };
-  const original = pack(body('original')), cloud = pack(body('cloud', 'new second'), options.changedFile);
+  const original = pack(body('original')), cloud = options.ahead ? original : pack(body('cloud', 'new second'), options.changedFile);
   const variant = { base: original.revision, revision: local.revision };
   const transport = {}, calls: string[] = [], prompts: RunInput[] = [];
   const state = { seq: 2, session: 1, now: 1000, error: false, variant: true, base: original.revision, candidate: options.candidate, prior: baseId };
   const info = (bundle: PortableBundle, id: string) => ({ releaseId: id, revision: bundle.revision, readable: true, prior: id === releaseId ? state.prior : null });
   const deps = {
-    rpc: async (method: string, args: unknown) => { calls.push(method); return router.call(method, args); },
+    rpc: async (method: string, args: unknown) => { calls.push(method); return options.rpc && ['cloudLocal.compare', 'cloudLocal.compareAccept'].includes(method) ? options.rpc(method, args) : router.call(method, args); },
     cloud: {
       ownerSession: () => ({ ...CONFIG, transport, session: state.session }),
       libraryAccess: () => ({ device: () => ({ deviceId: device, accountId: 'ada' }), keyGeneration: () => 1 }),
@@ -107,7 +119,8 @@ test('a superseded sibling is not a base, while a retained local customization b
   f.state.prior = 'e'.repeat(32);
   const unrelated = await f.compare();
   assert.equal(unrelated.original, null);
-  assert.deepEqual(unrelated.parts, [{ line: 1, original: null, local: unrelated.local.content, cloud: unrelated.cloud.content }]);
+  assert.equal(unrelated.comparison.cloud?.changed, 'unknown');
+  assert.deepEqual(unrelated.parts.filter(part => typeof part !== 'string').map(part => [part.original, part.local, part.cloud]), [[null, 'local\n', 'cloud\n'], [null, 'second\n', 'new second\n']]);
   f.state.prior = baseId;
   assert.equal((await f.compare()).original?.revision, f.original.revision);
   const expired = fixture(t, { noBase: true });
@@ -120,7 +133,10 @@ test('reviewed merge stays an unapproved draft, retains both inputs, and advance
   assert.equal(view.variant, true);
   assert.equal(view.original?.revision, f.original.revision);
   assert.deepEqual(f.calls.filter(m => m.startsWith('verified')), ['verified:' + releaseId, 'verified:' + baseId]);
-  assert.ok(!JSON.stringify(view).includes('notes.txt'));
+  // Both sides file by file, as text for display. Encoded bytes stay in the main process.
+  assert.deepEqual(view.comparison.files.map(file => [file.path, file.status]), [['SKILL.md', 'changed'], ['notes.txt', 'same']]);
+  assert.equal(view.comparison.files[0].installed, f.local && view.local.content);
+  assert.equal(view.comparison.cloud?.changed, 'both');
   assert.ok(!JSON.stringify(view).includes(f.cloud.authoring.files['notes.txt']));
   await assert.rejects(f.save(view.token, merge('new\n'), false), { code: 'INVALID_INPUT' });
   await assert.rejects(f.save(view.token, merge('=======\n')), { code: 'INVALID_RESOLUTION' });
@@ -150,10 +166,10 @@ test('reviewed merge stays an unapproved draft, retains both inputs, and advance
 });
 
 test('reviewed ancestry of a customization does not bypass review of changed invocation permissions', async t => {
-  const f = fixture(t, { noBase: true });
+  const f = fixture(t, { noBase: true, local: body('local').replace('name: example', 'name: example\ndisable-model-invocation: true') });
   f.state.variant = false;
   const view = await f.compare();
-  const { revision } = await f.save(view.token, merge(body('custom').replace('name: example', 'name: example\ndisable-model-invocation: true')));
+  const { revision } = await f.save(view.token, { mode: 'merge', metadata: 'local', resolutions: [{ choice: 'local' }, { choice: 'manual', text: 'custom\n' }, { choice: 'cloud' }] });
   approve(f.wb, f.itemId);
   const key = { libraryId, itemId: f.itemId, revision };
   assert.equal(f.router.cloudLocal.conflictBase(key), f.cloud.revision);
@@ -225,7 +241,79 @@ test('changed bundled files, secret material and private paths cannot reach the 
   const secret = fixture(t, { local: body('-----BEGIN KILN CLOUD RECOVERY KEY-----') });
   await assert.rejects(secret.compare(), { code: 'SENSITIVE' });
   const privatePath = fixture(t, { local: body('/Users/Example/private/work') });
-  assert.match((await privatePath.compare()).aiBlocked, /private paths/);
+  const held = await privatePath.compare();
+  assert.match(held.aiBlocked, /private paths/); assert.match(held.askBlocked, /private paths/);
+  await assert.rejects(privatePath.conflicts.call('cloudConflict.ask', { token: held.token, confirm: true }), { code: 'SENSITIVE' });
+});
+
+test('an edit made from the current Cloud version is compared with it, not called a conflict without an original', async t => {
+  const f = fixture(t, { ahead: true });
+  f.state.variant = false;
+  const view = await f.compare();
+  assert.equal(view.original?.revision, f.cloud.revision);
+  assert.equal(view.comparison.cloud?.changed, 'installed');
+  assert.deepEqual(view.parts, [view.local.content], 'nothing to choose: only this side changed');
+});
+
+test('What changed? about Cloud is one conversation over both versions, and an accepted edit records the Cloud version it took into account', async t => {
+  const answer: CompareResult = { summary: 'Cloud rewords it.', differences: [], recommendation: 'library', why: 'It is clearer.', lose: '' };
+  const runs: RunInput[] = [], sent: { method: string; args: any }[] = [];
+  let agent!: AgentService;
+  const f = fixture(t, { rpc: (method, args) => {
+    sent.push({ method, args });
+    if (method === 'cloudLocal.compareAccept') return acceptCloudEdit(agent, f.router, args);
+    const { comparison, ...turn } = args;
+    return agent.compare(turn, comparison as Comparison);
+  } });
+  f.state.variant = false;
+  agent = new AgentService(f.wb, () => {}, async input => {
+    runs.push(input);
+    if (!input.prompt.includes('<question>')) return answer;
+    const edited = path.join(input.workdir!, 'proposal');
+    fs.cpSync(path.join(input.workdir!, 'installed'), edited, { recursive: true });
+    fs.writeFileSync(path.join(edited, 'SKILL.md'), body('both', 'new second'));
+    return 'Combined.';
+  }, async () => []);
+  const settled = async () => { for (let i = 0; i < 300 && agent.running; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(agent.running, 0); };
+  const ask = (args: object) => f.conflicts.call('cloudConflict.ask', { confirm: true, ...args }) as Promise<{ id: string; conversationId: string }>;
+  f.wb.saveSettings({ ...f.wb.settings(), compareEdits: true });
+
+  const { token, canEdit } = await f.compare();
+  assert.equal(canEdit, true);
+  await assert.rejects(ask({ token, confirm: false }), { code: 'INVALID_INPUT' });
+  await assert.rejects(ask({ token, comparison: {} }), { code: 'INVALID_INPUT' }, 'a window cannot supply the text');
+  const first = await ask({ token }); await settled();
+  assert.match(runs[0].prompt, /This machine’s version: revision .*a draft not approved yet\. Its files are under installed\//);
+  assert.match(runs[0].prompt, /Kiln Cloud version: revision/);
+  assert.match(runs[0].prompt, /-local\n\+cloud/);
+  assert.equal(fs.readFileSync(path.join(runs[0].workdir!, 'library', 'SKILL.md'), 'utf8'), f.cloud.authoring.content);
+  assert.deepEqual(agent.compareThread({ itemId: f.itemId, targetId: 'cloud' }).map(job => job.id), [first.id]);
+
+  // The review would have ended by now, but asking keeps it open.
+  f.state.now += 14 * 60_000;
+  const second = await ask({ token, question: 'Combine them for me', conversationId: first.conversationId }); await settled();
+  f.state.now += 14 * 60_000;
+  assert.equal(agent.job({ id: second.id }).proposal?.state, 'ready', agent.job({ id: second.id }).proposal?.problem);
+  const saved = await f.conflicts.call('cloudConflict.accept', { token, id: second.id, summary: 'Both', confirm: true }) as { revision: string };
+  const draft = f.wb.getRevision(f.itemId);
+  assert.equal(draft.hash, saved.revision); assert.equal(draft.content, body('both', 'new second')); assert.equal(draft.parent, f.local.revision); assert.equal(draft.summary, 'Both');
+  assert.equal(f.wb.approvals().length, 0, 'still a draft');
+  assert.equal(agent.job({ id: second.id }).proposal?.state, 'accepted');
+  const key = { libraryId, itemId: f.itemId, revision: saved.revision };
+  assert.equal(f.router.cloudLocal.conflictBase(key), null);
+  approve(f.wb, f.itemId);
+  assert.equal(f.router.cloudLocal.conflictBase(key), f.cloud.revision);
+  await assert.rejects(ask({ token }), { code: 'PREVIEW_STALE' });
+});
+
+test('an edit made against another Cloud version is an ordinary draft that claims nothing about this one', async t => {
+  const f = fixture(t), draft = { expect: f.local.revision, bundle: f.cloud } as unknown as Parameters<typeof acceptCloudEdit>[2]['draft'];
+  const agent = { job: () => ({ itemId: f.itemId, revision: f.local.revision, compare: { targetId: 'cloud', label: '', fingerprint: 'older' } }),
+    compareAccept: (_: unknown, save: Function) => save({ content: body('edited'), files: f.cloud.authoring.files, summary: 'Edited' }, { itemId: f.itemId, revision: f.local.revision }) } as unknown as AgentService;
+  const saved = acceptCloudEdit(agent, f.router, { id: 'any', summary: 'Edited', fingerprint: 'current', draft });
+  assert.equal(f.wb.getRevision(f.itemId).content, body('edited'));
+  approve(f.wb, f.itemId);
+  assert.equal(f.router.cloudLocal.conflictBase({ libraryId, itemId: f.itemId, revision: saved.revision }), null);
 });
 
 test('stale consent is refused across head, guide, item, account, library, expiry and cancellation', async t => {

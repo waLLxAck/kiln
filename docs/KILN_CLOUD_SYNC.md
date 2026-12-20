@@ -132,18 +132,23 @@ it lists a refused choice until the skill changes, is shared or is kept local.
   **Customize for this machine** leaves the shared content unchanged. The encrypted assignments record the
   customization’s revision and exact shared base. A new shared version leaves the customization in place.
   **Manage machines… → Return to Core…** or **Return to shared version…** previews following it again.
-- **Compare changes…** compares local library text, the verified original when available, and a current or
-  waiting Cloud version. Without a verified base, review the whole text. **Merge changes** combines independent
-  edits. Resolve each overlap with **Use local**, **Use Cloud**, **Use both** or **Edit manually**. Clear all
-  Git markers. Choose which skill details to keep. Changed attachments require individual review in **History…**.
-  Unchanged attachments carry over. For edits on disk, first use **Keep this version** in the local comparison.
-- **Resolve with AI** requires a separate confirmation per section. The configured agent receives the section’s
+- **Compare changes…** is the installed-copy comparison window (`Compare.tsx`) about the local library version and a
+  current or waiting Cloud version, with the verified original when available. **Combine them** combines independent
+  edits. Resolve each overlap with **Use this machine's**, **Use Kiln Cloud's**, **Use both** or **Edit manually**.
+  Without a verified original, each differing place is a choice. Clear all Git markers. Choose which skill details to
+  keep. Changed attachments require individual review in **History…**. Unchanged attachments carry over. For edits on
+  disk, first use **Keep this version** in the local comparison.
+- **What changed?** is the same agent conversation as for an installed copy, with the same consent once per session.
+  The configured agent reads both versions, with their files. An edit it makes is reviewed and saved as a draft made
+  from both versions. Possible private paths in any file disable it.
+- **Resolve with AI** requires a separate confirmation per place. The configured agent receives the place's
   original, local and incoming text and whether the skill is customized. Kiln attaches no files. Review the diff
-  and choose **Use suggestion for review** or **Discard suggestion**. Possible private paths can disable AI.
-- Inspect **Result compared with local** and confirm the result before saving. A merge, **Take Cloud** or
-  **Keep both as separate skills** saves a draft for separate approval in **Library**. A separate skill needs
-  a safe, unique name. **Keep local** retains a customization or pauses incoming sync for an ordinary skill.
-  Resume with **Sync on this machine**. Choosing the account version in **Compare versions…** is independent.
+  and choose **Use suggestion** or **Discard**. Possible private paths can disable AI.
+- **Save combined draft**, **Use this version** on Kiln Cloud's side and **Keep both as separate skills** each save
+  a draft for separate approval in **Library**. A separate skill needs a safe, unique name. **Keep this version** on
+  this machine's side retains a customization or pauses incoming sync for an ordinary skill. Resume with
+  **Sync on this machine**. When the local draft was made from the Cloud version shown, it pauses nothing and opens
+  the skill in **Library** to approve. Choosing the account version in **Compare versions…** is independent.
 - **Manage machines… → Remove…** offers **Remove from this machine** and, for Core, **Remove from Core**.
   Check affected machines and preserved customizations, then **Review removal** and confirm. The first choice
   excludes this machine. The second schedules removal on followers. Switching to **Selected machines** can

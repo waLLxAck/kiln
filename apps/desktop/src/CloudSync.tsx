@@ -278,7 +278,7 @@ function CloudRows({ perform, onMessage, onOpenItem, onLibraryChanged }: Library
     {dialog?.name === 'manage' && currentRow && guide && <CloudSkillScope row={currentRow} view={view} guide={guide} onClose={() => setDialog(null)}
       onCompare={compare(currentRow) ? () => resolve(currentRow.itemId) : undefined} onHistory={() => setDialog({ name: 'history', itemId: currentRow.itemId })}
       onDone={async text => { guideChanged(); onMessage(text); await done(); }} />}
-    {dialog?.name === 'conflict' && currentRow && guide && !view.readOnly && <CloudConflict row={currentRow} onClose={() => setDialog(null)}
+    {dialog?.name === 'conflict' && currentRow && guide && !view.readOnly && <CloudConflict row={currentRow} onOpenItem={onOpenItem} onClose={() => setDialog(null)}
       onSaved={() => { guideChanged(); void done(); }} />}
     {dialog?.name === 'publish' && <PublishDialog itemId={dialog.itemId} onClose={() => setDialog(null)} onDone={async text => { onMessage(text); await done(); }} />}
     {dialog?.name === 'review' && <ReviewDialog itemId={dialog.itemId} releaseId={dialog.releaseId} onClose={() => setDialog(dialog.back ?? null)} onDone={async text => { onMessage(text); await done(); }} onInstall={() => setDialog({ name: 'sync', itemIds: [dialog.itemId] })} />}

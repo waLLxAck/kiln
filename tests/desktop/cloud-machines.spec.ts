@@ -73,9 +73,14 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
         case 'cloudSync.history': return ok({ tip: view.rows.find(r => r.itemId === args.itemId)?.cloud.current, history: [], candidates: [], problems: 0 });
         case 'cloudConflict.preview': {
           const version = (content: string) => ({ content, metadata: { title: 'Meeting notes' }, revision: content.repeat(64) });
-          return ok({ token: 'preview', original: version('c'), cloud: version('a'), local: version('b'), options: [], parts: ['Reviewed changes'], blocked: '', aiBlocked: 'Unavailable' });
+          return ok({ token: 'preview', original: version('c'), cloud: version('a'), local: version('b'), options: [], parts: ['Reviewed changes'], blocked: '', aiBlocked: 'Unavailable', askBlocked: 'Unavailable',
+            comparison: { destination: '', revision: 'b', exists: true, installedHash: 'cloud:a', linkedTo: null, changedAt: null, savedAt: null, approved: false, wrote: null, same: null, cloud: { revision: 'a', by: '', changed: 'both' },
+              files: [{ path: 'SKILL.md', status: 'changed', text: true, library: 'a', installed: 'b', librarySize: 1, installedSize: 1 }] } });
         }
         case 'cloudConflict.cancel': return ok(null);
+        // An edit by What changed? that was saved: this machine's version now.
+        case 'agent.compareThread': return ok([{ id: 'edit', conversationId: 'edit', itemId: args.itemId, kind: 'compare', provider: 'codex', status: 'completed', steps: [],
+          compare: { targetId: 'cloud', fingerprint: 'before the edit' }, proposal: { state: 'accepted', revision: 'b', changes: [] } }]);
       }
       return new Promise(resolve => { const id = ++next; waiting.set(id, resolve); backend.send({ id, method, args }); });
     });
@@ -144,7 +149,12 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
     const conflict = cell(/Meeting notes on Work laptop, Conflict, Assigned, Compare changes/);
     await conflict.press('Enter');
     await expect(dialog).toContainText('Resolve changes to Meeting notes');
-    await expect(dialog).toContainText('Original');
+    await expect(dialog.getByRole('button', { name: 'What Kiln Cloud changed' })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: 'This machine' }).getByRole('button', { name: 'Keep this version' })).toBeVisible();
+    // Approving it is what is left; Kiln Cloud's version is not offered as the edit.
+    const asked = dialog.getByRole('complementary', { name: 'What changed?' });
+    await expect(asked).toContainText('Your edited version is now this machine’s draft.');
+    await expect(asked.getByRole('button', { name: 'Use this version' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(conflict).toBeFocused();
     expect(calls).not.toContain('cloudConflict.save');

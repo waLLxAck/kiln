@@ -60,8 +60,8 @@ test('Kiln Cloud, share links, GitHub publishing and changes answer the main win
     'cloud.state', 'cloud.configure', 'cloud.enroll', 'cloud.trust', 'cloud.verify', 'cloud.share', 'cloud.preview', 'cloud.signOut', 'cloud.access', 'cloud.billing', 'cloud.account',
     'cloud.recoveryKey', 'cloud.allowRecovery', 'cloud.recover', 'cloud.startFresh', 'cloud.refresh', 'cloud.rename',
     'cloudSync.syncApply', 'cloudSync.rollback', 'cloudSync.adopt', 'cloudSync.publish', 'cloudPrefs.set', 'cloudLocal.rollback', 'cloudLocal.inventory',
-    'cloudGuide.state', 'cloudGuide.apply', 'cloudGuide.scope', 'cloudGuide.afterApproval', 'cloudConflict.preview', 'cloudConflict.suggest', 'cloudConflict.save',
-    'cloudLocal.guidedRemove', 'cloudLocal.guidedDestinations', 'cloudLocal.conflictDraft', 'targets.prepareDestinations', 'targets.checkDestination',
+    'cloudGuide.state', 'cloudGuide.apply', 'cloudGuide.scope', 'cloudGuide.afterApproval', 'cloudConflict.preview', 'cloudConflict.suggest', 'cloudConflict.ask', 'cloudConflict.accept', 'cloudConflict.save',
+    'cloudLocal.guidedRemove', 'cloudLocal.guidedDestinations', 'cloudLocal.conflictDraft', 'cloudLocal.compare', 'cloudLocal.compareAccept', 'targets.prepareDestinations', 'targets.checkDestination',
     'share.create', 'share.open', 'approvals.publishGitHub', 'approvals.approve', 'skills.install', 'deploy.apply', 'items.create', 'items.update',
     'desktop.settings', 'desktop.attach', 'desktop.export', 'desktop.updateRestart', 'desktop.palette', 'repository.sync',
   ]) assert.equal(paletteMayCall(method), false, method);

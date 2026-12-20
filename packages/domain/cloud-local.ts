@@ -357,8 +357,8 @@ export class CloudLocal {
   // Conflict resolution. No settings object, session data, paths or attachments go to the window.
 
   conflictProvider() {
-    const { agentProvider, codexModel, codexEffort } = this.wb.settings();
-    return { provider: agentProvider, model: agentProvider === 'codex' ? codexModel : '', effort: agentProvider === 'codex' ? codexEffort : '' };
+    const { agentProvider, codexModel, codexEffort, compareEdits } = this.wb.settings();
+    return { provider: agentProvider, model: agentProvider === 'codex' ? codexModel : '', effort: agentProvider === 'codex' ? codexEffort : '', edits: compareEdits };
   }
 
   private resolutionFile({ libraryId, itemId, revision }: z.infer<typeof resolutionKey>) {
@@ -387,7 +387,7 @@ export class CloudLocal {
       expectedLibrary: z.string(), expect: hashSchema, bundle: z.unknown(), releaseId: z.string().regex(/^[a-f0-9]{32}$/),
       libraryId: hashSchema, current: z.boolean(),
       mode: z.enum(['cloud', 'copy', 'merge']), metadata: z.enum(['local', 'cloud']),
-      content: z.string().min(1).max(MAX_CONFLICT_CHARS), title: z.string().min(1).max(160), confirm: z.literal(true),
+      content: z.string().min(1).max(MAX_CONFLICT_CHARS), title: z.string().min(1).max(160), summary: z.string().max(500).optional(), confirm: z.literal(true),
     }).parse(input);
     const bundle = validateBundle(data.bundle), item = this.wb.getItem(bundle.item), local = this.wb.getRevision(item.id, data.expect);
     invariant(local.kind === 'skill' && digest(local.files) === digest(bundle.authoring.files), 'FILES_CHANGED', 'Review the bundled files separately.');
@@ -402,7 +402,7 @@ export class CloudLocal {
     const hash = incoming ? bundle.revision : revisionHash(value, 2);
     const result = this.wb.adoptRevision({
       itemId, expect: copy ? null : data.expect, hash, hashVersion: incoming ? bundle.hashVersion : 2, value,
-      summary: incoming ? RECEIVED_SUMMARY : copy ? 'Kept a separate skill from Kiln Cloud' : 'Resolved changes from Kiln Cloud',
+      summary: incoming ? RECEIVED_SUMMARY : copy ? 'Kept a separate skill from Kiln Cloud' : data.summary || 'Resolved changes from Kiln Cloud',
       author: incoming ? RECEIVED_AUTHOR : 'Local user',
     }, () => {
       const current = this.wb.getItem(item.id);
