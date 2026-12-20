@@ -227,23 +227,22 @@ export class CloudConflicts {
     const all = [...releases, ...history.history];
     const base = variant?.base ?? commonRevision(detail, all, chosen.releaseId);
     const retained = base && all.find(r => r.readable && r.revision === base);
-    let original: ConflictVersion | null = null, filesChanged = digest(detail.revision.files) !== digest(bundle.authoring.files);
+    let original: ConflictVersion | null = null;
     if (base && retained) {
       const ancestor = retained.releaseId === chosen.releaseId ? bundle : await this.deps.sync.verifiedBundle(itemId, retained.releaseId);
       this.check(scope);
       if (ancestor.item !== itemId || ancestor.library !== bundle.library || ancestor.revision !== base) throw stale();
       original = version(base, ancestor.authoring);
-      filesChanged ||= digest(ancestor.authoring.files) !== digest(bundle.authoring.files);
     } else if (base && detail.revisions.some(r => r.hash === base)) {
       // Core may have aged out of Cloud history. The worker re-hashes this exact local record.
       const ancestor = await this.deps.rpc('items.revision', { id: itemId, revision: base }) as Revision;
       this.check(scope);
       if (ancestor.hash !== base || ancestor.itemId !== itemId) throw stale();
       original = version(base, ancestor);
-      filesChanged ||= digest(ancestor.files) !== digest(bundle.authoring.files);
     }
     const { provider, edits } = await this.agent(scope), release = releases.find(r => r.releaseId === chosen.releaseId);
-    const blocked = filesChanged ? 'Bundled files changed. Review the complete file list in Cloud History. Kiln cannot safely combine these versions here.' : '';
+    // A merge is of SKILL.md and carries the other files over, so they have to be the same on both sides.
+    const mergeBlocked = digest(detail.revision.files) !== digest(bundle.authoring.files) ? 'Files besides SKILL.md differ, so Kiln can’t combine the two here.' : '';
     const sensitive = [local, original, cloud].some(v => v && scanFindings(v.content, {}).length), privatePaths = 'AI is unavailable because these versions may contain private paths.';
     const sides = { changedAt: detail.revision.createdAt, savedAt: release?.publishedAt ? new Date(release.publishedAt).toISOString() : null, approved: detail.item.status === 'approved',
       changed: !original ? 'unknown' : original.revision === cloud.revision ? 'installed' : original.revision === local.revision ? 'library' : 'both',
@@ -251,9 +250,9 @@ export class CloudConflicts {
     const view: ConflictPreview = {
       token: randomBytes(16).toString('hex'), original, local, cloud, variant: Boolean(variant), options, releaseId: chosen.releaseId,
       parts: mergeSkill(original?.content ?? null, local.content, cloud.content), fileCount: Object.keys(bundle.authoring.files).length,
-      copy: separate(bundle, new Set(sync.rows.map(r => r.name))), blocked,
+      copy: separate(bundle, new Set(sync.rows.map(r => r.name))), mergeBlocked,
       provider: provider.provider === 'claude' ? 'Claude Code' : 'Codex' + (provider.model ? ' · ' + provider.model : ''),
-      aiBlocked: blocked || (sensitive ? privatePaths : ''),
+      aiBlocked: mergeBlocked || (sensitive ? privatePaths : ''),
       // What changed? is told the title and reads every file, so these count here as well as SKILL.md.
       askBlocked: sensitive || scanFindings(detail.item.title, {}).length || [detail.revision, bundle.authoring].some(v => scanFindings('', v.files).length || binaryNamesHome(v.files)) ? privatePaths : '', canEdit: edits,
       comparison: this.comparison(detail.revision, bundle, sides),
@@ -354,7 +353,8 @@ export class CloudConflicts {
       if (!view.variant) await this.deps.sync.call('cloudSync.include', { itemId: bundle.item, included: false });
       return { itemId: bundle.item, revision: view.local.revision, changed: false, created: false };
     }
-    if (view.blocked) throw new SyncError('FILES_CHANGED', view.blocked);
+    // Taking Cloud's version, here or as a skill of its own, takes its files with it.
+    if (decision.mode === 'merge' && view.mergeBlocked) throw new SyncError('FILES_CHANGED', view.mergeBlocked);
     const metadata = decision.mode === 'merge' ? decision.metadata : 'cloud';
     let text = view.cloud.content, title = view[metadata].metadata.title;
     if (decision.mode === 'copy') {

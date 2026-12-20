@@ -136,8 +136,9 @@ it lists a refused choice until the skill changes, is shared or is kept local.
   current or waiting Cloud version, with the verified original when available. **Combine them** combines independent
   edits. Resolve each overlap with **Use this machine's**, **Use Kiln Cloud's**, **Use both** or **Edit manually**.
   Without a verified original, each differing place is a choice, or the whole text when the two are too different.
-  Clear all Git markers. Choose which skill details to keep. Changed attachments require individual review in **History…**. Unchanged attachments carry over. For edits on
-  disk, first use **Keep this version** in the local comparison.
+  Clear all Git markers. Choose which skill details to keep. Only `SKILL.md` is combined, so this needs the other files to be the same on both sides;
+  they carry over. When they differ, either version can still be taken whole, with its files. For edits on disk, first use
+  **Keep this version** in the local comparison.
 - **What changed?** is the same agent conversation as for an installed copy, with the same consent once per session.
   The configured agent reads both versions, with their files. An edit it makes is reviewed, then saved as a draft. The
   draft records the Cloud version it took into account only if it was made from exactly the two versions shown and all

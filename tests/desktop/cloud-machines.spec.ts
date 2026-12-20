@@ -77,7 +77,7 @@ test('guided Machines focuses trusted devices, manages offline exceptions and co
         case 'cloudSync.history': return ok({ tip: view.rows.find(r => r.itemId === args.itemId)?.cloud.current, history: [], candidates: [], problems: 0 });
         case 'cloudConflict.preview': {
           const version = (content: string) => ({ content, metadata: { title: 'Meeting notes' }, revision: content.repeat(64) });
-          return ok({ token: `preview ${++previews}`, original: version('c'), cloud: version('a'), local: version(local), options: [], parts: ['Reviewed changes'], blocked: '', aiBlocked: 'Unavailable', askBlocked: '',
+          return ok({ token: `preview ${++previews}`, original: version('c'), cloud: version('a'), local: version(local), options: [], parts: ['Reviewed changes'], mergeBlocked: '', aiBlocked: 'Unavailable', askBlocked: '',
             comparison: { destination: '', revision: local, exists: true, installedHash: 'cloud:a', linkedTo: null, changedAt: null, savedAt: null, approved: false, wrote: null, same: null, cloud: { revision: 'a', by: '', changed: 'both' },
               files: files(local) } });
         }

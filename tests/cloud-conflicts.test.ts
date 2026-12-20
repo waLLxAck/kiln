@@ -59,7 +59,7 @@ test('overlapping edits are grouped transitively, same-gap inserts require a dec
 const device = 'testdevice012345';
 const baseId = 'b'.repeat(32), releaseId = 'c'.repeat(32), libraryId = 'd'.repeat(64);
 const body = (a: string, b = 'second') => skill('example', a + '\nseparator\n' + b);
-function fixture(t: TestContext, options: { changedFile?: boolean; local?: string; noBase?: boolean; candidate?: boolean; /** Kiln Cloud still has the version the local edit was made from. */ ahead?: boolean; rpc?: (method: string, args: any) => unknown } = {}) {
+function fixture(t: TestContext, options: { /** Kiln Cloud's version has another notes.txt, and a file this machine's lacks. */ changedFile?: boolean; local?: string; noBase?: boolean; candidate?: boolean; /** Kiln Cloud still has the version the local edit was made from. */ ahead?: boolean; rpc?: (method: string, args: any) => unknown } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-merge-'));
   const wb = new Workbench(path.join(root, 'library'), path.join(root, 'private'));
   const router = new Router(wb, { composer: null });
@@ -70,7 +70,7 @@ function fixture(t: TestContext, options: { changedFile?: boolean; local?: strin
   const local = edit(wb, itemId, r => { r.content = options.local ?? body('local'); });
   const pack = (content: string, changedFile = false) => {
     const { title, description, tags, collection, source, licence } = wb.getRevision(itemId);
-    const files = { 'notes.txt': changedFile ? Buffer.from([0, 1, 2]).toString('base64') : attached };
+    const files: Record<string, string> = changedFile ? { 'notes.txt': Buffer.from([0, 1, 2]).toString('base64'), 'scripts/new.py': attached } : { 'notes.txt': attached };
     const authoring = { title, description, tags, collection, source, licence, content, files };
     return validateBundle({ format: BUNDLE_FORMAT, version: BUNDLE_VERSION, library, item: itemId, name: 'example',
       kind: 'skill', hashVersion: 2, authoring, rendered: renderedDigest(content, files), revision: revisionHash({ ...authoring, kind: 'skill' }) });
@@ -232,10 +232,47 @@ test('agent suggestion requires section consent, contains only reviewed text, ca
   assert.equal(f.wb.approvals().length, 0);
 });
 
-test('changed bundled files, secret material and private paths cannot reach the agent', async t => {
+test('when other files differ too, either version is still taken whole with its files, and only combining is refused', async t => {
+  for (const noBase of [false, true]) {
+    const f = fixture(t, { changedFile: true, noBase }), view = await f.compare();
+    f.state.variant = false;
+    assert.match(view.mergeBlocked, /Files besides SKILL\.md differ, so/);
+    assert.deepEqual(view.comparison.files.filter(file => file.status !== 'same').map(file => file.path).sort(), ['SKILL.md', 'notes.txt', 'scripts/new.py'], 'every file is there to review');
+    const copy = await f.save((await f.compare()).token, { mode: 'copy' });
+    assert.deepEqual(f.wb.getRevision(copy.itemId).files, f.cloud.authoring.files);
+    assert.equal(f.wb.getItem(f.itemId).revision, f.local.revision);
+    await assert.rejects(f.save((await f.compare()).token, merge('edited\n')), { code: 'FILES_CHANGED' });
+    const chosen = await f.save((await f.compare()).token, { mode: 'cloud' }), saved = f.wb.getRevision(f.itemId);
+    assert.equal(chosen.revision, f.cloud.revision);
+    assert.equal(f.wb.getItem(f.itemId).revision, f.cloud.revision);
+    assert.deepEqual([saved.content, saved.files], [f.cloud.authoring.content, f.cloud.authoring.files]);
+    // This machine's version is the one before it, and nothing is approved or sent on.
+    assert.equal(saved.parent, f.local.revision);
+    assert.deepEqual(f.wb.getRevision(f.itemId, f.local.revision).files, f.original.authoring.files);
+    assert.equal(f.router.cloudLocal.githubHeld(f.itemId, chosen.revision), true);
+    assert.equal(f.wb.approvals().length, 0);
+  }
+});
+
+test('the library refuses to combine versions whose other files differ, whoever asks', async t => {
+  const f = fixture(t, { changedFile: true });
+  const draft = (mode: string) => ({ expectedLibrary: f.wb.canonical, expect: f.local.revision, bundle: f.cloud, releaseId, libraryId, current: true, mode, metadata: 'cloud', content: f.cloud.authoring.content, title: 'Example', confirm: true });
+  assert.throws(() => f.router.cloudLocal.conflictDraft(draft('merge')), { code: 'FILES_CHANGED' });
+  assert.equal(f.wb.getItem(f.itemId).revision, f.local.revision);
+  assert.equal(f.router.cloudLocal.conflictDraft(draft('cloud')).revision, f.cloud.revision);
+});
+
+test('both sides changing the other files the same way leaves nothing to keep SKILL.md from being combined', async t => {
+  const f = fixture(t, { changedFile: true });
+  edit(f.wb, f.itemId, r => { r.files = { ...f.cloud.authoring.files }; });
+  const view = await f.compare();
+  assert.equal(view.mergeBlocked, '');
+  const { revision } = await f.save(view.token, merge('edited\n'));
+  assert.deepEqual(f.wb.getRevision(f.itemId, revision).files, f.cloud.authoring.files);
+});
+
+test('differing files, secret material and private paths cannot reach the agent', async t => {
   const f = fixture(t, { changedFile: true }), view = await f.compare();
-  assert.match(view.blocked, /Bundled files changed/);
-  await assert.rejects(f.save(view.token, { mode: 'cloud' }), { code: 'FILES_CHANGED' });
   await assert.rejects(f.conflicts.call('cloudConflict.suggest', { token: view.token, hunk: 0, confirm: true }));
   assert.equal(f.prompts.length, 0);
   const secret = fixture(t, { local: body('-----BEGIN KILN CLOUD RECOVERY KEY-----') });

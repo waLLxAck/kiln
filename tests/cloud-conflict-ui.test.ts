@@ -19,7 +19,7 @@ const file = (content: string) => ({ 'SKILL.md': Buffer.from(content).toString('
 type Changed = NonNullable<ConflictPreview['comparison']['cloud']>['changed'];
 const render = (overrides: Partial<ConflictPreview> = {}, changed: Changed = 'both') => {
   const view = { local, original, cloud, parts: mergeSkill(original.content, local.content, cloud.content),
-    options: [], variant: true, provider: 'Claude Code', blocked: '', aiBlocked: '', askBlocked: '', canEdit: false, fileCount: 0,
+    options: [], variant: true, provider: 'Claude Code', mergeBlocked: '', aiBlocked: '', askBlocked: '', canEdit: false, fileCount: 0,
     token: 'private-preview-token', releaseId: 'private-release-id', copy: { title: 'Copy', content: 'Copy text' }, ...overrides };
   return renderToStaticMarkup(createElement(CloudConflictEditor, {
     view: { ...view, comparison: { destination: '', revision: view.local.revision, exists: true, installedHash: 'cloud:c', linkedTo: null, wrote: null, same: null, approved: false,
@@ -55,11 +55,20 @@ test('it says which side changed, and offers no merge when only one did', () => 
   assert.match(apart, /Each side changed different parts/);
 });
 
-test('versions that cannot be taken or sent say why, and offer neither', () => {
-  const blocked = render({ blocked: 'Bundled files changed.' });
-  assert.match(blocked, /Bundled files changed/);
-  assert.match(blocked, /disabled="">Use this version/);
-  assert.doesNotMatch(blocked, /Combine them|Keep both as separate/);
+test('versions whose other files differ can each be used whole or kept as two, and only combining is left out', () => {
+  const mergeBlocked = 'Files besides SKILL.md differ, so Kiln can’t combine the two here.';
+  for (const changed of ['both', 'unknown'] as const) {
+    const html = render({ mergeBlocked, canEdit: true, variant: false }, changed), text = flatten(html);
+    assert.match(html, /class="button[^"]*">Use this version/); assert.match(html, /class="button[^"]*">Keep this version/);
+    assert.match(text, /Keep both as separate skills/); assert.doesNotMatch(text, /Combine them/);
+    assert.match(text, /Files besides SKILL\.md differ, so Kiln can’t combine the two here\. What changed\? can: tell it/);
+    assert.doesNotMatch(html, /role="alert"/);
+  }
+  assert.doesNotMatch(flatten(render({ mergeBlocked })), /can: tell it/, 'not while the agent can’t edit');
+  assert.doesNotMatch(flatten(render({ mergeBlocked, original: local }, 'library')), /besides SKILL/, 'nothing to combine when only one side changed');
+});
+
+test('versions that cannot be sent to the agent say why', () => {
   const quiet = flatten(render({ askBlocked: 'AI is unavailable here.' }));
   assert.match(quiet, /AI is unavailable here/); assert.doesNotMatch(quiet, /Your agent reads both|can edit/);
 });
