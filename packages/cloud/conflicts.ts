@@ -65,6 +65,13 @@ function version(revision: string, value: PortableBundle['authoring']): Conflict
 /** SKILL.md and the bundled files, as the installed-copy comparison names them. */
 const filesOf = (value: { content: string; files: Record<string, string> }) => ({ 'SKILL.md': Buffer.from(value.content).toString('base64'), ...value.files });
 
+/** Whether a binary file names a home folder, as compiled files can. The scan reads text only; What changed? gets every file. */
+const binaryNamesHome = (files: Record<string, string>) => Object.values(files).some(data => {
+  const bytes = Buffer.from(data, 'base64');
+  // Without its NULs, UTF-16 text reads as plain text.
+  return bytes.includes(0) && scanFindings(bytes.toString('latin1').replaceAll('\0', ''), {}).some(f => f.kind === 'personal-path');
+});
+
 /** A retained release may have been a dismissed candidate. Follow only signed predecessor links,
  * then walk the local parent chain. Stop at a gap or cycle instead of guessing from a timestamp.
  * The selected version counts too: an edit made here from it has it as its original, and only this side changed. */
@@ -247,8 +254,8 @@ export class CloudConflicts {
       copy: separate(bundle, new Set(sync.rows.map(r => r.name))), blocked,
       provider: provider.provider === 'claude' ? 'Claude Code' : 'Codex' + (provider.model ? ' · ' + provider.model : ''),
       aiBlocked: blocked || (sensitive ? privatePaths : ''),
-      // What changed? reads every file, so files count here as well as SKILL.md.
-      askBlocked: sensitive || [detail.revision, bundle.authoring].some(v => scanFindings('', v.files).length) ? privatePaths : '', canEdit: edits,
+      // What changed? is told the title and reads every file, so these count here as well as SKILL.md.
+      askBlocked: sensitive || scanFindings(detail.item.title, {}).length || [detail.revision, bundle.authoring].some(v => scanFindings('', v.files).length || binaryNamesHome(v.files)) ? privatePaths : '', canEdit: edits,
       comparison: this.comparison(detail.revision, bundle, sides),
     };
     const current = history.tip?.releaseId === chosen.releaseId && !history.candidates.length;

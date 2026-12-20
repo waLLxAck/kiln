@@ -77,7 +77,8 @@ export function buildDiff(before: string, after: string, context = 3): DiffModel
   const identical = a === b;
   if (identical) return { rows: a === '' ? [] : splitLines(terminated(a)).map(text => ({ kind: 'context', text })), identical, lineEndingsOnly: before !== after, endings };
   const parts = diffLines(terminated(a), terminated(b), { maxEditLength: LINE_DIFF_MAX_EDITS })
-    ?? [{ removed: true, added: false, value: terminated(a) }, { removed: false, added: true, value: terminated(b) }];
+    // An empty side, a file only one version has, is no part: it would show as a blank line.
+    ?? [{ removed: true, added: false, value: terminated(a) }, { removed: false, added: true, value: terminated(b) }].filter(part => part.value);
   const rows: DiffRow[] = [];
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];

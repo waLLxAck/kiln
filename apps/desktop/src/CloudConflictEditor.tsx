@@ -19,6 +19,8 @@ type Props = {
   onSave: (decision: ConflictDecision) => Promise<void>;
   onSuggest: (hunk: number) => Promise<{ text: string }>;
   talk?: Conversation;
+  /** Reads both versions again, so an answer about versions changed meanwhile shows as out of date. */
+  onRefresh?: () => void;
   /** Opens the skill in Library: where this machine's version is approved when Kiln Cloud has nothing newer. */
   onOpenItem?: () => void;
 };
@@ -35,7 +37,7 @@ function around(part: MergePart | undefined, end: 'before' | 'after') {
   return (end === 'before' ? lines.slice(-CONTEXT_LINES) : lines.slice(0, CONTEXT_LINES)).join('');
 }
 
-export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest, talk, onOpenItem }: Props) {
+export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest, talk, onRefresh, onOpenItem }: Props) {
   const { local, original, cloud, parts, copy, blocked, variant, comparison } = view, changed = comparison.cloud!.changed;
   const hunks = useMemo(() => parts.flatMap((part, at) => typeof part === 'string' ? [] : [{ hunk: part as ConflictHunk, at }]), [parts]);
   const [shown, show] = useState<'both' | 'local' | 'cloud' | 'combine'>('both');
@@ -142,7 +144,7 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
     </label>}
     {variant && <p className="muted small">This machine uses a customization. To follow the shared version again, choose <strong>Return to Core</strong> from the skill menu.</p>}
     {/* Each side keeps its place and colour; the original takes the other column, in grey. */}
-    <Versions data={comparison} place="Kiln Cloud" copyAction={keep} libraryAction={take} talk={talk} lead={lead}
+    <Versions data={comparison} place="Kiln Cloud" copyAction={keep} libraryAction={take} talk={talk} onRefresh={onRefresh} lead={lead}
       files={combining ? places
         : shown === 'local' && original ? <SplitDiff key="local" before={local.content} after={original.content} names={{ before: names.before, after: 'the original' }} className="cc-original-right" />
         : shown === 'cloud' && original ? <SplitDiff key="cloud" before={original.content} after={cloud.content} names={{ before: 'the original', after: names.after }} className="cc-original-left" /> : undefined} />
