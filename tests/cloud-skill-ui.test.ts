@@ -38,9 +38,17 @@ test('an exact verified shared draft only needs local approval, which sync may t
     throw new Error('OFFLINE');
   } } });
   const approved = await approveRevision(item, displayed, { action: 'customize', ids: [] }, async () => writes.push('local'), assert.fail);
-  // The approval stands even when sync couldn't be told: the panel then shows what is left.
+  // The approval stands even when sync couldn't be told: the note says the customization is still there.
   assert.deepEqual(writes, ['local', ['cloudGuide.afterApproval', { itemId: item.id, revision: item.revision, action: 'receive', version: guide.version, confirm: true }]]);
-  assert.match(approved.note, /follows the shared version again/);
+  assert.equal(approved.note, ' This machine still has its customization, because Kiln Cloud couldn’t be updated. Use Manage in Machines to follow the shared version.');
+  // Once Kiln Cloud reports the customization is gone, the note confirms it.
+  Object.assign(window, { kiln: { async call(name: string) {
+    if (name === 'cloudSync.state') return view;
+    if (name === 'cloudGuide.state') return guide;
+    return { ...guide, rules: { ...guide.rules, review: { ...guide.rules.review, variants: {} } } };
+  } } });
+  const cleared = await approveRevision(item, displayed, { action: 'customize', ids: [] }, async () => {}, assert.fail);
+  assert.equal(cleared.note, ' This machine follows the shared version again.');
   row.cloud.current!.readable = false;
   assert.doesNotMatch(render(), /without publishing again/);
 });

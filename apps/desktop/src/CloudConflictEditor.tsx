@@ -96,7 +96,7 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
       </div>}
       {(canCombine || copy) && <div className="cc-tools" role="group" aria-label="Other choices"><span>{canCombine && changed === 'both' && !hunks.length ? 'Each side changed different parts.' : 'Want something from both?'}</span>
         {canCombine && <button className="button" aria-pressed={combining} disabled={busy} onClick={() => show(combining ? 'both' : 'combine')}><Merge size={14} />Combine them</button>}
-        {copy && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own.${changed === 'installed' || variant ? '' : ' Kiln Cloud updates to this one then pause here.'}`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
+        {copy && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own.${changed === 'installed' || variant || view.options.some(o => o.candidate) ? '' : ' Kiln Cloud updates to this one then pause here.'}`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
       </div>}
     </div>
     {mergeBlocked && (changed === 'both' || changed === 'unknown') && <p className="muted small">{mergeBlocked}{talk && view.canEdit && !view.askBlocked && <> <strong>What changed?</strong> can: tell it what to keep from each.</>}</p>}

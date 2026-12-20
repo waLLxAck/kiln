@@ -103,7 +103,7 @@ installs, updates and removals locally, even with automation enabled. On the des
 Review changes** or **Manage sync**, check the wanted actions under **Waiting for your review** and continue
 through **Confirm and sync**. Check **Last results** there. Approving and sharing a version with the
 machine you're on confirms installing that exact version into the folders the skill syncs to there. So does approving
-Kiln Cloud's current version there, from its own review or in **Library**. Versions you haven't approved on that machine,
+Kiln Cloud's current version there, from the review sync opens or in **Library**; the manual **Review…** in **Skills in Kiln Cloud** still offers **Install…** itself. Versions you haven't approved on that machine,
 and folders added later, still wait for this review. Paused uploads or closed account access still stop that install. So does a pause of remote requests, except in the hosted pilot, which always pauses them and takes the approval as this machine's own confirmation.
 
 **Manage machines… → Saved assignments on other machines** shows saved choices and the latest usable
@@ -149,7 +149,7 @@ it lists a refused choice until the skill changes, is shared or is kept local.
   original, local and incoming text and whether the skill is customized. Kiln attaches no files. Review the diff
   and choose **Use suggestion** or **Discard**. Possible private paths can disable AI.
 - **Save combined draft**, **Use this version** on Kiln Cloud's side and **Keep both as separate skills** each save
-  a draft for separate approval. **Use this version** opens Kiln Cloud's version in its own review for that; the others are
+  a draft for separate approval. **Use this version** opens Kiln Cloud's current version in its own review for that; a version waiting beside it and the others are
   approved in **Library**. A draft that is Kiln Cloud's current version, or was combined with it, is no longer a conflict:
   it waits under **Needs attention** with **Approve…** (`SyncRow.approveIn`). Approving Kiln Cloud's version ends a
   customization it replaces. Using it also resumes paused sync. A separate skill needs a safe, unique name.

@@ -392,6 +392,7 @@ export class CloudConflicts {
     const after = { ...scope, epoch: scope.epoch + 1 };
     try { this.check(after); } catch { return saved; }
     await this.deps.sync.refreshLocal().catch(() => {});
+    if (this.deps.sync.libraryId() !== libraryId) return saved;
     if (!held.current) return saved;
     // Beside Cloud's version as a skill of its own, this one stays as it is, unless it is simply ahead and still to be approved.
     if (decision.mode === 'copy' && view.comparison.cloud!.changed !== 'installed') await this.keep({ ...held, scope: after }).catch(() => {});

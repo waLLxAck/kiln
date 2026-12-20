@@ -156,8 +156,13 @@ export async function approveRevision<T>(item: Revision, displayed: ApprovalView
   if (row?.local?.revision === item.revision && matchesShared(row)) {
     const value = await local(), rule = displayed?.guide.rules[item.id];
     // Approved either way. What stops sync from installing it here shows in Kiln Cloud.
-    if (rule && rule.scope !== 'removed') await installApproved(item.id, item.revision).catch(() => {});
-    return { value, note: rule?.variants[displayed!.guide.thisDeviceId] ? ' This machine follows the shared version again.' : ' The shared version and machine assignments are unchanged.' };
+    const next = rule && rule.scope !== 'removed' ? await installApproved(item.id, item.revision).catch(() => null) : null;
+    const note = rule?.variants[displayed!.guide.thisDeviceId]
+      ? next && !next.rules[item.id]?.variants[displayed!.guide.thisDeviceId]
+        ? ' This machine follows the shared version again.'
+        : ' This machine still has its customization, because Kiln Cloud couldn’t be updated. Use Manage in Machines to follow the shared version.'
+      : ' The shared version and machine assignments are unchanged.';
+    return { value, note };
   }
   // The legacy publisher observes approvals on refresh, including refreshes started by another view.
   if (row?.follow || displayed?.row.follow) await api('cloudSync.follow', { itemId: item.id, follow: false });

@@ -59,6 +59,7 @@ test('it says which side changed, and offers no merge when only one did', () => 
   assert.doesNotMatch(render({ variant: false }, 'installed'), /updates to this one then pause/);
   const waiting = render({ variant: false, options: [{ releaseId: 'private-release-id', revision: 'c'.repeat(64), candidate: true }] });
   assert.match(waiting, /Saved here as a draft to approve in Library/, 'the review that opens is of the current version, not a waiting one');
+  assert.doesNotMatch(waiting, /updates to this one then pause/, 'keeping both does not pause while a waiting version exists');
 });
 
 test('versions whose other files differ can each be used whole or kept as two, and only combining is left out', () => {
