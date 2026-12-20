@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { backend, everything, revoke } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { add, CONFIG, connected, deskLocal, holdReads, machine, selfId, settingsFile, share, until, vaultFile, type Machine } from './cloud-machines';
+import { add, CONFIG, connected, deskLocal, holdReads, linksFile, machine, selfId, settingsFile, share, until, vaultFile, type Machine } from './cloud-machines';
 import { remotePair } from './cloud-remote-fixture';
 
 function block(t: TestContext, ...files: string[]) {
@@ -37,9 +37,11 @@ function signedOut(m: Machine) {
   return state;
 }
 
-for (const failed of ['none', 'keys', 'settings', 'both']) test('sign-out clears authority and retires the device, denied deletions: ' + failed, async t => {
-  const { db, cloud, m, keys, settings } = await enrolled(t);
-  const denied = [keys, settings].filter(file => failed === 'both' || failed === (file === keys ? 'keys' : 'settings'));
+for (const failed of ['none', 'keys', 'settings', 'links', 'both']) test('sign-out clears authority and retires the device, denied deletions: ' + failed, async t => {
+  const { db, cloud, m, keys, settings } = await enrolled(t), links = linksFile(m.folder);
+  const denied = { none: [], keys: [keys], settings: [settings], links: [links], both: [keys, settings] }[failed]!;
+  // The list of other machines is cleaned up on its own, also when the settings beside it are gone already.
+  if (failed === 'links') fs.rmSync(settings);
   const other = { ...CONFIG, convexUrl: 'https://another.convex.cloud' };
   const untouched = [vaultFile(m.folder, other), settingsFile(m.folder, other), path.join(m.folder, 'work.txt')];
   for (const file of untouched) fs.writeFileSync(file, 'keep');
@@ -65,7 +67,7 @@ for (const failed of ['none', 'keys', 'settings', 'both']) test('sign-out clears
   assert.equal(cloud.calls.filter(c => c.name === 'devices:retire').length, 1);
   assert.equal((await everything(db)).inventories.length, 0);
   assert.match(notice!, /removed from your Kiln Cloud account/);
-  assert.deepEqual([keys, settings].filter(file => fs.existsSync(file)), denied);
+  assert.deepEqual([keys, settings, links].filter(file => fs.existsSync(file)), denied);
   assert.equal(Boolean(cleanupToken), denied.length !== 0);
   if (denied.length) {
     assert.match(notice!, /couldn’t delete.*retry cleanup/);

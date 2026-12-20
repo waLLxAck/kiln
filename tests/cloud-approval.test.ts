@@ -141,6 +141,39 @@ test('“No access” withdraws the report that machine could read, even while n
   await close(desk, laptop);
 });
 
+for (const step of ['inventories:put', 'inventories:complete']) test(`“No access” stops a first report that is on its way to that machine (${step})`, async () => {
+  const { cloud, desk, laptop } = await pair(), [deskId, laptopId] = [selfId(desk), selfId(laptop)];
+  let arrived = () => {}, release = () => {};
+  const there = new Promise<void>(resolve => { arrived = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+  cloud.gate = async name => { if (name === step) { arrived(); await held; } };
+  const shared = share(desk, { locations: ['agents'], skills: ['review'] });
+  await there;
+  // From here on, a report the laptop can read must not stay, also when nothing new can be sent.
+  const read: unknown[] = [];
+  desk.service.setAccess({ deviceId: laptopId, access: 'none' });
+  cloud.gate = async () => { read.push(laptop.service.machineInventory(deskId)); };
+  release();
+  await shared;
+  await until(cloud, () => other(laptop, deskId)?.sharing?.hidden === true, 'a report the laptop can’t read', 4000, () => JSON.stringify(other(laptop, deskId)?.sharing));
+  if (step === 'inventories:put') assert.deepEqual(read.filter(Boolean), [], 'the first one never arrived');
+  assert.ok(sent(desk, 'inventories:remove') > 0);
+  await close(desk, laptop);
+});
+
+test('a choice that can’t be saved doesn’t count, so it can be made again', async () => {
+  const { cloud, desk, laptop } = await pair(), laptopId = selfId(laptop), file = linksFile(desk.folder);
+  const saved = fs.readFileSync(file);
+  fs.rmSync(file); fs.mkdirSync(`${file}/full`, { recursive: true });
+  await assert.rejects(desk.service.setApproval({ required: true }), { code: 'CLOUD_SETTINGS' });
+  assert.throws(() => desk.service.setAccess({ deviceId: laptopId, access: 'change' }), { code: 'CLOUD_SETTINGS' });
+  assert.deepEqual([connected(desk).approval, desk.service.accessOf(laptopId)], [false, 'view']);
+  fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, saved);
+  await desk.service.setApproval({ required: true });
+  assert.deepEqual(links(desk).newMachines, { approval: true, version: 1 });
+  await until(cloud, () => connected(laptop).approval, 'the laptop to follow');
+  await close(desk, laptop);
+});
+
 test('running an older Kiln in between doesn’t raise what other machines may do, or turn approval off', async () => {
   const { cloud, desk, laptop } = await pair();
   const laptopId = selfId(laptop);

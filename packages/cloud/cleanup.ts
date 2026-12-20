@@ -1,5 +1,5 @@
 /** A failed sign-out must never turn into a sign-in on next launch. The marker is local, per deployment,
- * and contains no account details, file names or credentials. Only the two fixed paths below can be removed.
+ * and contains no account details, file names or credentials. Only the three fixed paths below can be removed.
  * Retry is explicit and bound to the failed attempt and the files it left, even across a restart. */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,7 +9,8 @@ import { sha256Hex } from '../protocol/cloud';
 import type { Vault } from './vault';
 
 const stamp = z.union([z.string().regex(/^[a-f0-9]{64}$/), z.literal('unknown')]).nullable();
-const marker = z.strictObject({ id: z.string().uuid(), keys: stamp, settings: stamp });
+/** `links`: the list of other machines (vault `linksFile`). Left out when there is nothing to do, so an older Kiln can read the marker. */
+const marker = z.strictObject({ id: z.string().uuid(), keys: stamp, settings: stamp, links: stamp.optional() });
 type Marker = z.infer<typeof marker>;
 
 /** Also works with a locked keyring. Never follow a link or open a key file to identify it. */
@@ -34,7 +35,8 @@ export class SignOutCleanup {
   get warning() {
     const p = this.pending;
     if (!p) return this.unreadable ? 'Kiln can’t check a previous sign-out. Check access to local storage and retry before connecting.' : '';
-    const files = p.keys && p.settings ? 'device keys and sharing settings' : p.keys ? 'device keys' : p.settings ? 'sharing settings' : 'sign-out record';
+    const settings = p.settings || p.links;
+    const files = p.keys && settings ? 'device keys and sharing settings' : p.keys ? 'device keys' : settings ? 'sharing settings' : 'sign-out record';
     const risk = p.keys && !this.persisted ? ' Kiln couldn’t save the sign-out. Restarting may reconnect this machine with its previous permissions if it’s still listed. Remove it on the account site before restarting.' : '';
     if (this.replaced) return `Local Cloud files changed. Kiln left them in place to protect another enrollment.${risk} Check the files before retrying.`;
     return `Kiln couldn’t delete the local ${files}.${risk} Check file permissions and retry cleanup.`;
@@ -53,6 +55,7 @@ export class SignOutCleanup {
       if (this.pending) {
         if (identity(this.vault.file) === null) this.pending.keys = null;
         if (identity(this.vault.settingsFile) === null) this.pending.settings = null;
+        if (identity(this.vault.linksFile) === null) delete this.pending.links;
       }
     }
     catch { this.unreadable = true; }
@@ -88,8 +91,9 @@ export class SignOutCleanup {
       catch { return before; }
     };
     p.keys = remove(this.vault.file, p.keys, () => this.vault.clear());
-    p.settings = remove(this.vault.settingsFile, p.settings, () => { for (const file of [this.vault.linksFile, this.vault.settingsFile]) fs.rmSync(file, { force: true }); });
-    if (!p.keys && !p.settings) {
+    p.settings = remove(this.vault.settingsFile, p.settings, () => fs.rmSync(this.vault.settingsFile, { force: true }));
+    p.links = remove(this.vault.linksFile, p.links ?? null, () => fs.rmSync(this.vault.linksFile, { force: true })) ?? undefined;
+    if (!p.keys && !p.settings && !p.links) {
       if (this.persisted) {
         try { fs.rmSync(this.file, { force: true }); } catch { return; }
       }

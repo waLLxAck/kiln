@@ -169,10 +169,14 @@ export function destinations(row: SyncRow, defaults: string[], outgoing = false)
 }
 
 export type Task = { request: TransferRequest; step: GuideStep };
-/** The machines behind a task: who published the version, and who assigned or unassigned the skill here. `null`: not known. */
+/**
+ * The machines behind a task: who published the version, and who assigned or unassigned the skill here. `null`: not known. A version
+ * the person approved here is their own choice. One Kiln approved for its publisher stays the publisher's until it is in place.
+ */
 export function changedBy({ request }: Task, row: SyncRow, previous: SavedGuide['managed'][string] | undefined, assignedBy: string | null): (string | null)[] {
   if (request.action === 'remove') return [assignedBy];
-  return [...(row.local?.approved !== request.revision ? [row.cloud.current?.by ?? null] : []), ...(previous?.active ? [] : [assignedBy])];
+  const theirs = row.local?.approved !== request.revision || (row.local?.approvedByAccount && previous?.revision !== request.revision);
+  return [...(theirs ? [row.cloud.current?.by ?? null] : []), ...(previous?.active ? [] : [assignedBy])];
 }
 /** Returns a task even for a denied write so a pilot build, a changed folder or a local edit gets actionable review. */
 export function proposedTask(row: SyncRow, rule: DistributionRule, device: string, local: SavedGuide,

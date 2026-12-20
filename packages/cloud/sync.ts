@@ -34,7 +34,7 @@
  * library). What was already done stays done. Signing out, or removal, discards the queued publications and opt-ins of that
  * account on that deployment, nothing else; a queued publication also belongs to the enrollment (device) that confirmed it.
  */
-import type { MachineAccess } from './machine-access';
+import { ACCOUNT_APPROVAL, type MachineAccess } from './machine-access';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -239,7 +239,7 @@ export type ReleaseView = { releaseId: string; prior?: string | null; revision: 
 export type SyncRelation = 'same' | 'metadata' | 'cloud-newer' | 'local-newer' | 'diverged' | 'account-only' | 'local-only' | 'withdrawn' | 'unreadable';
 export type SyncRow = {
   itemId: string; itemKey: string | null; title: string; name: string;
-  local: { revision: string; status: string; deleted: boolean; approved: string | null; approvedTitle: string | null; approvedReceived: boolean; heldFromGitHub: boolean; receivedRevisions: string[] } | null;
+  local: { revision: string; status: string; deleted: boolean; approved: string | null; approvedTitle: string | null; approvedReceived: boolean; /** Kiln approved it by following a linked machine, not the person. */ approvedByAccount?: boolean; heldFromGitHub: boolean; receivedRevisions: string[] } | null;
   cloud: {
     state: 'none' | 'current' | 'withdrawn' | 'conflict' | 'unverified' | 'rollback';
     seq: number; current: ReleaseView | null; tip: ReleaseView | null; candidates: ReleaseView[]; history: number; problems: number;
@@ -771,7 +771,7 @@ export class CloudSync {
       return {
         itemId, itemKey: libraryId && catalog.library ? this.itemKeyOf(live, catalog.library, itemId) : null,
         title: skill?.title ?? current?.title ?? tip?.title ?? 'Skill', name: skill?.name ?? current?.name ?? tip?.name ?? '',
-        local: skill ? { revision: skill.revision, status: skill.status, deleted: skill.deleted, approved: approved?.revision ?? null, approvedTitle: approved?.title ?? null, approvedReceived: Boolean(approved?.received), heldFromGitHub: Boolean(approved?.heldFromGitHub), receivedRevisions: skill.received } : null,
+        local: skill ? { revision: skill.revision, status: skill.status, deleted: skill.deleted, approved: approved?.revision ?? null, approvedTitle: approved?.title ?? null, approvedReceived: Boolean(approved?.received), approvedByAccount: Boolean(approved?.byAccount), heldFromGitHub: Boolean(approved?.heldFromGitHub), receivedRevisions: skill.received } : null,
         cloud: { state: cloudState, seq: head?.seq ?? 0, current, tip, candidates: (head?.candidates ?? []).map(c => this.releaseView(live, c)!), history: head?.history.length ?? 0, problems: head?.problems.length ?? 0 },
         relation, approveIn, follow: Boolean(store.follow[itemId]), included: !store.excluded[itemId], wanted,
         placesChosen: store.places[itemId] !== undefined || store.wanted[itemId] !== undefined,
@@ -1299,7 +1299,7 @@ export class CloudSync {
     check();
     const approved = await this.deps.rpc('cloudLocal.approve', {
       itemId: held.itemId, revision: held.revision, guided, confirm: true,
-      reviewer: 'Kiln Cloud', scope: 'Trusted account approval',
+      reviewer: 'Kiln Cloud', scope: ACCOUNT_APPROVAL,
       note: `Approved on trusted machine ${release.author}. Verified signed release ${held.releaseId} for this exact revision.`,
       waivedChecks: 'This machine relies on the account approval for the same signed version. No local trials were run.',
     }) as ReturnType<CloudLocal['approve']>;

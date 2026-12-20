@@ -59,6 +59,8 @@ export function cloudActivity(guide: GuideState, rows: Map<string, SyncRow>) {
   const total = conflicts.size + pending.size + updates.size + held.size + waiting.size;
   const summary = counts.length ? counts.slice(0, 2).join(' · ') :
     guide.setup !== 'complete' ? 'Set up Cloud sync' :
+    // The person decided that, so it isn't work to do, but these skills aren't synced either.
+    guide.withheld?.length ? countLabel(guide.withheld.length, 'change') + ' held back' :
     machines.skills.some(s => [...s.cells.values()].some(c => c.assigned)) ? 'All machines synced' : 'No skills assigned';
   return { machines: machines.counts, conflicts, pending, held, updates, waiting, failed, total, summary };
 }

@@ -29,6 +29,9 @@ export const leastAccess = (levels: readonly MachineAccess[]) => levels.reduce((
 /** Changes from this machine are offered here at all. */
 export const offersChanges = (access: MachineAccess) => rank[access] >= rank.ask;
 
+/** The scope of an approval Kiln records here because it follows a linked machine's version, rather than the person approving it. */
+export const ACCOUNT_APPROVAL = 'Trusted account approval';
+
 const maxVersion = 1_000_000_000;
 export const newMachines = z.strictObject({
   /** The person approves each new machine on one that is already linked. */

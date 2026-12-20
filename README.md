@@ -64,7 +64,7 @@ The desktop app, CLI, local libraries, GitHub publishing, Git-based machine repo
 
 **Hosted Kiln Cloud is an optional, invitation-only development pilot.** Use only synthetic, non-sensitive test data. There’s no public signup or payment. The pilot supports personal, expiring links to one approved skill. Anyone with the link can open it. Email-restricted links are disabled and remote requests are paused.
 
-If you’re invited, choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running and sign in with Google through Clerk in your system browser if prompted. The browser returns you to Kiln on the same computer. It connects by itself and links to your other machines. No server setup or code entry is needed by default. [Compare fingerprints before trusting a second machine](docs/GUIDE.md#link-two-machines).
+If you’re invited, choose **Connect to Kiln Cloud** on the welcome screen or in the sidebar. Keep Kiln running and sign in with Google through Clerk in your system browser if prompted. The browser returns you to Kiln on the same computer. It connects by itself and links to your other machines. No server setup or code entry is needed by default. [Link a second machine](docs/GUIDE.md#link-two-machines) the same way, or [require your approval for new machines](docs/GUIDE.md#choose-what-each-machine-can-do) first.
 
 **New in 0.27.0.** [Guided sync](docs/GUIDE.md#set-up-cloud-sync) lets you share approved skills with all linked machines (**Core**), choose **Selected machines** or keep a skill **Local only**. Review the skills and folders before **Confirm and sync**, or choose **Later** to keep using [manual sync](docs/GUIDE.md#publish-approve-and-sync-here). Signing in alone uploads no skills.
 

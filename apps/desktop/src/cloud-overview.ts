@@ -92,6 +92,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
 export function skillStatus(guide: GuideState, row: SyncRow): DeviceStatus {
   const here = deviceStatus(guide, row, guide.thisDeviceId);
   if (here.kind === 'conflict' || here.kind === 'customized' || here.kind === 'attention') return here;
+  if (guide.withheld?.some(s => s.itemId === row.itemId)) return here;
   if (row.queued) return status('pending', 'Queued', row.queued.reason || 'Waiting to publish.');
   if (guide.localOnly.includes(row.itemId)) return here;
   if (guide.pending.includes(row.itemId)) return status('pending', 'Pending sync', 'Send the next Core batch from Kiln Cloud.');

@@ -5,7 +5,7 @@ import { desk, guideRows, guideState, rule, self, skill } from './guide-ui-fixtu
 (globalThis as { window?: unknown }).window ??= {};
 const { cloudActivity, readyBatch } = await import('../apps/desktop/src/cloud-activity');
 const { guideItems } = await import('../apps/desktop/src/guided-model');
-const { deviceStatus, skillScope } = await import('../apps/desktop/src/cloud-overview');
+const { deviceStatus, skillScope, skillStatus } = await import('../apps/desktop/src/cloud-overview');
 
 test('only verified Core publications are ready and a conflict does not hold the rest of the batch', () => {
   const guide = guideState();
@@ -67,4 +67,15 @@ test('Kiln Cloud lists the same edited copies as setup, shared yet or not, and n
   assert.deepEqual(setup.sort(), ['mine', 'review']);
   assert.deepEqual([...cloudActivity(guide, rows).held].sort(), setup);
   assert.equal(deviceStatus(guide, core, self).detail, 'Edited in the Claude folder after Kiln installed it.');
+});
+
+test('a change this machine doesn’t take isn’t shown as synced, or as work to do', () => {
+  const guide = guideState(), row = skill('review', 'Review', 'both');
+  guide.setup = 'complete'; guide.rules = { review: rule() };
+  guide.reports = { review: { seq: row.cloud.seq, devices: Object.fromEntries(guide.devices.map(d => [d.id, 'current'])), revisions: {} } };
+  row.copies.push({ targetId: 'claude', location: 'claude', folder: 'review', state: 'installed', linked: false, revision: 'b'.repeat(64), receiptId: 'owned', current: false });
+  guide.withheld = [{ itemId: 'review', title: 'Review', action: 'receive', by: desk }];
+  assert.equal(skillStatus(guide, row).label, 'Not applied');
+  const { total, summary } = cloudActivity(guide, new Map([['review', row]]));
+  assert.deepEqual([total, summary], [0, '1 change held back']);
 });

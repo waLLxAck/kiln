@@ -41,6 +41,7 @@ function screenshotsMarkup() {
 const release = /^(\d+)\.(\d+)\.\d+$/.exec(version);
 const hasLocalAndCloud = release && (Number(release[1]) > 0 || Number(release[2]) >= 26);
 const hasGuidedSync = release && (Number(release[1]) > 0 || Number(release[2]) >= 27);
+const linksByItself = release && (Number(release[1]) > 0 || Number(release[2]) >= 32);
 
 function closing() {
   const library = hasLocalAndCloud
@@ -48,7 +49,8 @@ function closing() {
     : 'In your own Kiln repository on GitHub, pinned to the revision you approved, so your other machines can sync it.';
   const signIn = version === '0.26.0'
     ? 'Sign in with Google in your browser and enter the code from Kiln.'
-    : 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln, and the machine links to your other ones by itself.';
+    : linksByItself ? 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln, and the machine links to your other ones by itself.'
+    : 'Keep Kiln open. After Google sign-in, your browser takes you back to Kiln to confirm the account and add this machine.';
   const connect = hasLocalAndCloud
     ? ` Invited testers can choose <a href="${cloudGuide}">Connect to Kiln Cloud</a> in the sidebar. No server setup needed. ${signIn} Personal, expiring links work. Email restrictions are off and remote requests are paused.`
     : '';

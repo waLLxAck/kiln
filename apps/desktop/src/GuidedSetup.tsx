@@ -202,7 +202,8 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     const failed: string[] = [];
     for (const m of connection.machines) {
       const access = draft?.access[m.id];
-      if (m.self || !access || access === m.access) continue;
+      // A choice that happens to be the default is kept too, so a later setup doesn't offer more again.
+      if (m.self || !access || (access === m.access && (m.chosen || m.later))) continue;
       try { await api('cloud.setAccess', { deviceId: m.id, access }); } catch { failed.push(m.name); }
     }
     if (failed.length) throw new Error(`Cloud sync is set up, but Kiln couldn’t save what ${failed.join(' and ')} can do here. Choose it again under Machines, Access to this machine.`);

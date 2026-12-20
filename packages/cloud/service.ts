@@ -1347,8 +1347,7 @@ export class CloudService {
     if (!required && !await (this.options.confirmOpen?.(this.machines().filter(m => m.status === 'pending').map(m => m.code)) ?? true)) return this.state();
     if (!this.alive(s)) this.stale();
     this.followChoice(s.generation);
-    this.links.newMachines = nextChoice(this.links.newMachines, required);
-    this.writeSettings();
+    this.saveLinks({ newMachines: nextChoice(this.links.newMachines, required) });
     this.log('approval.changed', { required });
     this.changed();
     await this.ensureProfile();
@@ -1360,8 +1359,8 @@ export class CloudService {
     const { deviceId } = z.object({ deviceId: deviceKey }).parse(input);
     this.requirePhase(['connected']);
     if (this.fleet?.devices.find(d => d.id === deviceId)?.status !== 'pending') throw new CloudError('CLOUD_STATE', 'That machine isn’t waiting to join any more.');
-    this.links.notApproved = [...this.links.notApproved.filter(id => id !== deviceId), deviceId].slice(-500);
-    this.writeSettings(); this.changed();
+    this.saveLinks({ notApproved: [...this.links.notApproved.filter(id => id !== deviceId), deviceId].slice(-500) });
+    this.changed();
     return this.state();
   }
   /** What another machine may do to this one. Kept here and applied here; Kiln Cloud never learns it. */
@@ -1376,10 +1375,13 @@ export class CloudService {
     this.requirePhase(['connected']);
     if (deviceId === this.record!.deviceId || this.trustView?.accepted.has(deviceId) !== true) throw new CloudError('CLOUD_STATE', 'That machine isn’t linked any more.');
     const before = this.accessOf(deviceId), settings = this.settings!;
-    this.links.access = { ...this.links.access, [deviceId]: access };
-    // What it could read is withdrawn first: that always works, sending a report it can't read may have to wait.
-    if (access === 'none' && before !== 'none' && (settings.sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === this.record!.deviceId)?.inventory)) settings.removalPending = true;
-    this.writeSettings();
+    if (access === 'none' && before !== 'none') {
+      // What it could read is withdrawn first: that always works, sending a report it can't read may have to wait. An upload on its
+      // way stops before its next step, and one that is completing right now is withdrawn after it.
+      this.shareEpoch++;
+      if (settings.sharing.enabled || settings.sharing.sharedAt !== null || this.fleet?.devices.find(d => d.id === this.record!.deviceId)?.inventory) settings.removalPending = true;
+    }
+    this.saveLinks({ access: { ...this.links.access, [deviceId]: access } });
     this.log('access.changed', { access });
     this.changed();
     // Who can open this machine's report may have changed.
@@ -1411,9 +1413,15 @@ export class CloudService {
     this.requirePhase(['connected']);
     const ids = this.machines().filter(m => m.isNew).map(m => m.id);
     if (!ids.length) return this.state();
-    this.links.seen = [...this.links.seen, ...ids].slice(-500);
-    this.writeSettings(); this.changed();
+    this.saveLinks({ seen: [...this.links.seen, ...ids].slice(-500) });
+    this.changed();
     return this.state();
+  }
+  /** Keeps a choice made here. One that can't be saved doesn't count, so making it again isn't taken for "already done". */
+  private saveLinks(change: Partial<Links>) {
+    const before = this.links;
+    this.links = { ...before, ...change };
+    try { this.writeSettings(); } catch (error) { this.links = before; this.changed(); throw error; }
   }
   private forgetMachine(id: string) {
     const { [id]: _, ...access } = this.links.access;

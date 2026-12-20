@@ -1531,6 +1531,32 @@ test('taking away “change” while an update is being prepared stops it before
   assert.deepEqual((await b.refresh()).needsReview, []);
 });
 
+test('a version Kiln approved for its publisher stays the publisher’s until it is written, unless the person approves it too', async t => {
+  const { a, b, cloud } = await pair(t);
+  const id = a.create('half-way');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join();
+  await b.choose([{ itemId: id, action: 'receive' }], true);
+  const first = fs.readFileSync(b.copy('half-way'), 'utf8');
+  // Access is lowered between the two steps of an update: approving the version here, and writing it.
+  let lowered = false;
+  b.controls.before = async method => { if (method === 'cloudLocal.previewInstall' && !lowered) { lowered = true; b.m.service.setAccess({ deviceId: a.id(), access: 'view' }); } };
+  const next = a.change(id, 'Second edition.');
+  await a.approved(id, 'publish');
+  await until(cloud, async () => { await b.refresh(); return lowered; }, 'the update to be approved here', 8000);
+  await until(cloud, async () => Boolean((await b.refresh()).withheld?.some(w => w.itemId === id && w.by === a.id())), 'the rest to be held back', 8000);
+  assert.deepEqual([b.row(id).local!.approved, b.row(id).local!.approvedByAccount], [next, true]);
+  for (let i = 0; i < 3; i++) await b.refresh();
+  assert.equal(fs.readFileSync(b.copy('half-way'), 'utf8'), first);
+  // The person allows it again: the same update goes on from there.
+  b.m.service.setAccess({ deviceId: a.id(), access: 'change' });
+  await until(cloud, async () => { await b.refresh(); return /Second edition/.test(fs.readFileSync(b.copy('half-way'), 'utf8')); }, 'the update', 8000);
+  // In place now, so lowering the access again doesn't take the version away from this machine.
+  b.m.service.setAccess({ deviceId: a.id(), access: 'view' });
+  assert.deepEqual((await b.refresh()).withheld, []);
+});
+
 test('what this machine does itself needs no access, and a version the other one published stays out of reach of “view” after its turn', async t => {
   const { a, b } = await pair(t);
   a.m.service.setAccess({ deviceId: b.id(), access: 'none' });

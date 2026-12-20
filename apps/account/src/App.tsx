@@ -327,7 +327,7 @@ export function KeptData({ hint }: { hint: string | null }) {
 export function FirstMachine() {
   return <>
     <h2>Add your first machine</h2>
-    <p>For the invite-only hosted pilot, open Kiln 0.26.1 or later and choose <b>Connect to Kiln Cloud</b> on the welcome screen or in the sidebar. Keep Kiln open and sign in with your invited Google account in the browser on this computer. Kiln connects when you’re done and shows the account. No code needed.</p>
+    <p>For the invite-only hosted pilot, open Kiln 0.26.1 or later and choose <b>Connect to Kiln Cloud</b> on the welcome screen or in the sidebar. Keep Kiln open and sign in with your invited Google account in the browser on this computer. Kiln connects when you’re done and shows the account. Kiln 0.31 and earlier ask you to choose <b>Add this machine</b> first. No code needed.</p>
     <p>If the browser can’t return to Kiln, choose <b>Use a code instead</b> in Kiln to start a new request. Kiln 0.26.0 and self-managed servers also use codes. Check the fingerprint and enter the code from Kiln on the approval page.</p>
     <p className="muted small">No GitHub needed. If you use a self-managed server, first choose <b>Machines → Connect to your own server</b>, verify the addresses with your operator and restart Kiln. Then choose <b>Machines → Add this machine to Kiln Cloud</b> and <b>Continue in browser</b>.</p>
   </>;
