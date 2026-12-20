@@ -124,7 +124,8 @@ test('discover, approve, assign, review removals and return a customization thro
     await expect(dialog.getByRole('radio')).toHaveCount(0);
     await button('Approve').click();
     await expect(page.locator('.item-state .badge')).toHaveText('approved locally');
-    expect(writes.slice(3).map(c => c.method)).toEqual(['approvals.approve']);
+    // Nothing is published. Sync hears that this exact version may be installed here.
+    await expect.poll(() => writes.slice(3).map(c => [c.method, (c.args as { action?: string }).action])).toEqual([['approvals.approve', undefined], ['cloudGuide.afterApproval', 'receive']]);
 
     // An install can approve a draft too. Confirm the remembered private choice in the same dialog.
     const personal = (await local('items.create', { title: 'Private notes', kind: 'skill',
@@ -144,9 +145,9 @@ test('discover, approve, assign, review removals and return a customization thro
     await expect(dialog.getByRole('radio', { name: 'Local only' })).toBeChecked();
     await button('Install').click();
     await expect(dialog).toHaveCount(0);
-    expect(writes.slice(4).map(c => c.method)).toEqual(['skills.install', 'cloudGuide.afterApproval']);
-    expect(writes[4].args).toMatchObject({ itemId: personal.id, expectRevision: personal.revision });
-    expect(writes[5].args).toEqual({ itemId: personal.id, revision: personal.revision, action: 'local', version: 4, confirm: true });
+    expect(writes.slice(5).map(c => c.method)).toEqual(['skills.install', 'cloudGuide.afterApproval']);
+    expect(writes[5].args).toMatchObject({ itemId: personal.id, expectRevision: personal.revision });
+    expect(writes[6].args).toEqual({ itemId: personal.id, revision: personal.revision, action: 'local', version: 4, confirm: true });
 
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Machines' }).click();
     await page.getByRole('tab', { name: /Skills in Kiln Cloud/ }).click();

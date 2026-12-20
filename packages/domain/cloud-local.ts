@@ -219,6 +219,7 @@ export class CloudLocal {
     for (const receipt of receipts) latest.set(receipt.destination, receipt);
     const present = new Set(copies.map(c => c.destination));
     const real = (file: string) => { try { return fs.realpathSync(file); } catch { return null; } };
+    const combined = this.resolutions();
     // A link to another copy of the same skill listed here, the layout other installers make (Claude's folder linking to the
     // Agents copy): that copy, named by its target (two homes can each have an Agents folder), says what both hold, so the link
     // is not a second copy to resolve.
@@ -241,6 +242,8 @@ export class CloudLocal {
         rendered: current?.rendered ?? null,
         approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
         received: holds.receivedRevisions(item.id, approved?.revision ?? null),
+        // The Kiln Cloud version the current revision was combined with in Resolve changes, whether or not it is approved yet.
+        combined: combined.get(item.id)?.flatMap(libraryId => this.resolution({ libraryId, itemId: item.id, revision: item.revision }) ?? [])[0] ?? null,
         copies: copies.filter(c => c.itemId === item.id).map(c => ({
           targetId: c.targetId, location: personal.get(c.targetId)!, folder: path.basename(c.destination), state: c.state === 'installed' && c.outdated ? 'outdated' as const : c.state,
           linked: c.linked, via: via(c), matches: c.matches, receiptId: c.receiptId, revision: c.receiptId ? byId.get(c.receiptId)?.revision ?? null : null,
@@ -364,20 +367,30 @@ export class CloudLocal {
   private resolutionFile({ libraryId, itemId, revision }: z.infer<typeof resolutionKey>) {
     return path.join(this.folder, 'resolutions', libraryId, itemId, revision + '.json');
   }
+  /** The account libraries with a resolution of each skill, read once per catalog: most skills have none. */
+  private resolutions() {
+    const list = (...at: string[]) => { try { return fs.readdirSync(path.join(this.folder, 'resolutions', ...at)); } catch { return []; } };
+    const found = new Map<string, string[]>();
+    for (const libraryId of list()) for (const itemId of list(libraryId)) found.set(itemId, [...found.get(itemId) ?? [], libraryId]);
+    return found;
+  }
 
-  /** Only an approved resolution of this exact account's release can advance its base. A legacy edit,
-   * another account, another draft, missing history or a damaged receipt supplies no such evidence. */
-  conflictBase(input: unknown, forTransfer = false): string | null {
-    const key = resolutionKey.parse(input);
+  /** The resolution a skill's current revision is. A legacy edit, another account, another draft, missing history or a
+   * damaged receipt supplies no such evidence. */
+  private resolution(input: unknown) {
     try {
-      const file = this.resolutionFile(key);
+      const key = resolutionKey.parse(input), file = this.resolutionFile(key);
       noLinks(file);
       const record = resolutionRecord.parse(readJson(file)), item = this.wb.getItem(key.itemId);
-      if ((forTransfer && !record.safeForTransfer) || record.libraryId !== key.libraryId || record.itemId !== key.itemId || record.revision !== key.revision ||
-          record.library !== libraryIdentity(this.wb.root).library || item.deletedAt || item.revision !== key.revision ||
-          this.wb.getRevision(item.id).parent !== record.parent || !this.approvalOf(item.id, key.revision)) return null;
-      return record.base;
+      return record.libraryId !== key.libraryId || record.itemId !== key.itemId || record.revision !== key.revision ||
+        record.library !== libraryIdentity(this.wb.root).library || item.deletedAt || item.revision !== key.revision ||
+        this.wb.getRevision(item.id).parent !== record.parent ? null : record;
     } catch { return null; }
+  }
+  /** Only an approved resolution of this exact account's release can advance its base. */
+  conflictBase(input: unknown, forTransfer = false): string | null {
+    const key = resolutionKey.parse(input), record = this.resolution(key);
+    return record && (!forTransfer || record.safeForTransfer) && this.approvalOf(key.itemId, key.revision) ? record.base : null;
   }
 
   /** Only the main process can submit this after reviewing a verified bundle and an exact local revision.
@@ -737,6 +750,8 @@ export class CloudLocal {
       if (local.conflictHeads?.length) blocked.push(block('GIT_CONFLICT', 'This skill has an unresolved conflict from GitHub. Resolve it first.'));
       try { base = this.wb.getRevision(local.id); } catch (error) { blocked.push(block('REVISION_NOT_FOUND', error instanceof Error ? error.message : String(error))); }
       state = local.revision === bundle.revision ? 'current' : approvedCurrent ? 'update' : 'draft-conflict';
+      // Saved here already and waiting for its approval: what matters is how it differs from the version approved before it.
+      if (state === 'current' && !approvedCurrent) base = this.lastApproved(local.id);
       if (state === 'draft-conflict') blocked.push(block('LOCAL_DRAFT_CONFLICT', 'This skill has a draft here that is not approved. Approve or restore it first; it won’t be replaced.'));
     }
     if (blocked.length && state !== 'draft-conflict') state = 'blocked';
@@ -773,6 +788,10 @@ export class CloudLocal {
       evidence,
     };
     return { ...view, digest: digest({ stageId: view.stageId, state, local: view.local, blocked, library: view.library }) };
+  }
+  private lastApproved(itemId: string) {
+    const last = this.wb.approvals().filter(a => a.itemId === itemId && a.trust === 'local').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    try { return last ? this.wb.getRevision(itemId, last.revision) : null; } catch { return null; }
   }
   private hasRevision(id: string, hash: string) { try { this.wb.getRevision(id, hash); return true; } catch { return false; } }
 

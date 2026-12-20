@@ -217,7 +217,7 @@ export class CloudConflicts {
     const releases = [history.tip, ...history.candidates].filter(r => r !== null);
     const options = releases.flatMap(r => r.readable && r.revision ? [{ releaseId: r.releaseId, revision: r.revision, candidate: r !== history.tip }] : []);
     const chosen = options.find(r => releaseId ? r.releaseId === releaseId : r.revision !== local.revision);
-    if (!chosen) throw new SyncError('NO_CONFLICT', 'There is no different verified Cloud version to compare.');
+    if (!chosen) throw new SyncError('NO_CONFLICT', 'This machine already has the Kiln Cloud version, so there is nothing left to compare.');
     const bundle = await this.deps.sync.verifiedBundle(itemId, chosen.releaseId);
     this.check(scope);
     const sync = this.deps.sync.view();
@@ -225,7 +225,9 @@ export class CloudConflicts {
     const cloud = version(bundle.revision, bundle.authoring);
     const variant = state.rules[itemId]?.variants[scope.device];
     const all = [...releases, ...history.history];
-    const base = variant?.base ?? commonRevision(detail, all, chosen.releaseId);
+    // A draft combined with this version was made from it, whatever its history says.
+    const row = sync.rows.find(r => r.itemId === itemId), combined = row?.approveIn === 'library' && row.cloud.current?.revision === chosen.revision;
+    const base = combined ? chosen.revision : variant?.base ?? commonRevision(detail, all, chosen.releaseId);
     const retained = base && all.find(r => r.readable && r.revision === base);
     let original: ConflictVersion | null = null;
     if (base && retained) {
@@ -344,13 +346,19 @@ export class CloudConflicts {
     return saved;
   }
 
+  /** This machine's version stays, and the one it was compared with no longer needs a look: a customization records it, any other skill stops taking updates. */
+  private async keep({ scope, view, bundle, current }: Review) {
+    const { item: itemId, revision } = bundle;
+    if (!view.variant) await this.deps.sync.call('cloudSync.include', { itemId, included: false });
+    else if (current) await this.deps.guide.call('cloudGuide.keep', { itemId, revision, version: (await this.guide(scope)).version, confirm: true });
+  }
+
   private async save(held: Review, { decision }: ConflictSave) {
     const { scope, view, bundle } = held;
     this.check(scope);
     if (decision.mode === 'local') {
+      await this.keep(held);
       this.clear();
-      // A customization already blocks automatic updates, and remains linked to Core.
-      if (!view.variant) await this.deps.sync.call('cloudSync.include', { itemId: bundle.item, included: false });
       return { itemId: bundle.item, revision: view.local.revision, changed: false, created: false };
     }
     // Taking Cloud's version, here or as a skill of its own, takes its files with it.
@@ -381,8 +389,15 @@ export class CloudConflicts {
       mode: decision.mode, content: text, title, metadata, confirm: true,
     });
     // Saving is complete. Refresh only the original local catalog, never retry or publish from here.
-    try { this.check({ ...scope, epoch: scope.epoch + 1 }); } catch { return saved; }
+    const after = { ...scope, epoch: scope.epoch + 1 };
+    try { this.check(after); } catch { return saved; }
     await this.deps.sync.refreshLocal().catch(() => {});
+    if (!held.current) return saved;
+    // Beside Cloud's version as a skill of its own, this one stays as it is, unless it is simply ahead and still to be approved.
+    if (decision.mode === 'copy' && view.comparison.cloud!.changed !== 'installed') await this.keep({ ...held, scope: after }).catch(() => {});
+    // Taking Cloud's version turns updates back on, if keeping this machine's had paused them.
+    if (decision.mode === 'cloud' && this.deps.sync.view().rows.find(r => r.itemId === bundle.item)?.included === false)
+      await this.deps.sync.call('cloudSync.include', { itemId: bundle.item, included: true }).catch(() => {});
     return saved;
   }
 }

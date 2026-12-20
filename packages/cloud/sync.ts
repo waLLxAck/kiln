@@ -242,6 +242,9 @@ export type SyncRow = {
     seq: number; current: ReleaseView | null; tip: ReleaseView | null; candidates: ReleaseView[]; history: number; problems: number;
   };
   relation: SyncRelation;
+  /** The current draft here leaves nothing to compare: it is Kiln Cloud's version, or was combined with it. Only its approval is
+   * missing, given in that version's own review ('review') or in Library ('library'). */
+  approveIn?: 'review' | 'library' | null;
   follow: boolean; included: boolean;
   /** The kinds of location wanted; `places` says which targets exactly. */
   wanted: SyncLocation[]; places: SyncPlace[]; placesChosen?: boolean;
@@ -740,6 +743,9 @@ export class CloudSync {
       const current = this.releaseView(live, head?.current ?? null), tip = this.releaseView(live, head?.tip ?? null);
       const cloudState: SyncRow['cloud']['state'] = !head ? 'none' : head.rollback ? 'rollback' : head.withdrawn ? 'withdrawn' : head.conflict ? 'conflict' : head.current ? 'current' : 'unverified';
       const approved = skill?.approved ?? null, published = store.published[itemId];
+      const draft = skill && !skill.deleted && approved?.revision !== skill.revision && cloudState === 'current' && !head?.candidates.length && current?.readable ? skill.revision : null;
+      const combined = skill?.combined && skill.combined.libraryId === libraryId && skill.combined.base === current?.revision;
+      const approveIn = !draft ? null : draft === current!.revision ? skill!.received.includes(draft) ? 'review' : 'library' : combined ? 'library' : null;
       const relation: SyncRelation = !head || (!head.tip && !head.candidates.length) ? (skill ? 'local-only' : 'account-only')
         : head.withdrawn ? 'withdrawn'
         : current && !current.readable ? 'unreadable'
@@ -747,7 +753,7 @@ export class CloudSync {
         : !current ? 'unreadable'
         : approved?.revision === current.revision ? 'same'
         : approved && approved.rendered && approved.rendered === current.rendered ? 'metadata'
-        : published?.releaseId === current.releaseId ? 'local-newer'
+        : published?.releaseId === current.releaseId || (combined && approved?.revision === skill.revision) ? 'local-newer'
         : !approved || approved.received || published?.revision === approved.revision ? 'cloud-newer'
         : 'diverged';
       const queued = store.queue.find(e => e.itemId === itemId) ?? null;
@@ -764,7 +770,7 @@ export class CloudSync {
         title: skill?.title ?? current?.title ?? tip?.title ?? 'Skill', name: skill?.name ?? current?.name ?? tip?.name ?? '',
         local: skill ? { revision: skill.revision, status: skill.status, deleted: skill.deleted, approved: approved?.revision ?? null, approvedTitle: approved?.title ?? null, approvedReceived: Boolean(approved?.received), heldFromGitHub: Boolean(approved?.heldFromGitHub), receivedRevisions: skill.received } : null,
         cloud: { state: cloudState, seq: head?.seq ?? 0, current, tip, candidates: (head?.candidates ?? []).map(c => this.releaseView(live, c)!), history: head?.history.length ?? 0, problems: head?.problems.length ?? 0 },
-        relation, follow: Boolean(store.follow[itemId]), included: !store.excluded[itemId], wanted,
+        relation, approveIn, follow: Boolean(store.follow[itemId]), included: !store.excluded[itemId], wanted,
         placesChosen: store.places[itemId] !== undefined || store.wanted[itemId] !== undefined,
         places: places.map(p => ({ location: p.location as SyncLocation, targetId: p.targetId, problem: p.problem, reason: placeProblem(p), choices: p.choices })),
         copies: (skill?.copies ?? []).map(({ written, ...copy }) => ({

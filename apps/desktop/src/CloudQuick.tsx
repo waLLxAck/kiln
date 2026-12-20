@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, Cloud, CloudOff, CloudUpload, FileDiff, GitCompareArrows, Laptop, Loader2, RefreshCw, TriangleAlert } from 'lucide-react';
-import type { GuideState } from '../../../packages/cloud/guided-contract';
+import { approveText, type GuideState } from '../../../packages/cloud/guided-contract';
+import type { SyncRow } from '../../../packages/cloud/sync';
 import type { CloudState } from '../../../packages/cloud/view';
 import { api } from './api';
 import { cloudActivity, countLabel } from './cloud-activity';
@@ -9,6 +10,7 @@ import { copyIssues } from './guided-model';
 import { canCompareSkill } from './machine-skills';
 import { guideError, openGuidedSetup } from './GuidedStatus';
 import { CloudConflict } from './CloudConflict';
+import { useApproveDraft } from './CloudSkillApproval';
 import { InlineError, Modal } from './components';
 
 function checkedAt(at: number | null | undefined) {
@@ -35,6 +37,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
   const [open, show] = useState(false), [conflict, compare] = useState('');
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(''), [notice, setNotice] = useState('');
   const [, tick] = useState(0);
+  const approve = useApproveDraft(onOpenItem && (id => { close(); onOpenItem(id); }));
   useEffect(() => {
     if (!open) return;
     const timer = setInterval(() => tick(n => n + 1), 30_000);
@@ -84,12 +87,16 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
     catch (cause) { setProblem(guideError(cause)); return; }
     if (online) await run(false, true); else await refresh();
   };
+  const approveDraft = async (item: SyncRow) => {
+    await approve(item);
+    if (item.approveIn === 'review') await run(false, true);
+  };
   const list = (ids: Set<string>, action: 'send' | 'review' | 'conflict' | 'wait') =>
     [...ids].map(id => {
       const item = rows.get(id);
       // One copy at a time: after it is resolved, the next one (if any) takes its place.
       const issue = action === 'review' && item?.local && !item.local.deleted && onResolve ? copyIssues(item)[0] : undefined;
-      const step = guide?.needsReview.find(s => s.itemId === id), detail = activity?.failed.get(id) || step?.problem || issue?.text;
+      const step = guide?.needsReview.find(s => s.itemId === id), detail = activity?.failed.get(id) || step?.problem || issue?.text || (item?.approveIn && approveText[item.approveIn]);
       const compareHere = action === 'conflict' && item && guide && view && canCompareSkill(guide, view, item);
       // A refused choice without an assignment (scripts, say) is shared on its own from Machines, not from setup.
       const elsewhere = action === 'conflict' || readOnly || Boolean(step && guide && !guide.rules[id]);
@@ -97,6 +104,7 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
       return <li key={id}><Icon size={15} /><div><bdi>{item?.title ?? 'Shared skill'}</bdi>
         {detail && <small>{detail}</small>}</div>
         {action === 'send' ? <small>New Core skill</small> : action === 'wait' ? <small>{item?.queued ? 'Queued' : 'Awaiting report'}</small> :
+          item?.approveIn ? <button className="text-button" disabled={!online || busy} onClick={() => void approveDraft(item)}>Approve…</button> :
           <button className="text-button" disabled={(!online && !issue) || busy} onClick={() => compareHere ? compare(id) : issue ? void resolve(id, issue.targetId) : elsewhere ? manage() : settings()}>
             {compareHere ? 'Compare…' : issue ? 'Resolve…' : elsewhere ? 'Machines' : 'Review…'}
           </button>}

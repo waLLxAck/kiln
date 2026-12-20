@@ -102,8 +102,9 @@ permissions. On an unsigned build or the hosted pilot, confirm
 installs, updates and removals locally, even with automation enabled. On the destination open **Machines →
 Review changes** or **Manage sync**, check the wanted actions under **Waiting for your review** and continue
 through **Confirm and sync**. Check **Last results** there. Approving and sharing a version with the
-machine you're on confirms installing that exact version into the folders the skill syncs to there. Other machines'
-versions, and folders added later, still wait for this review. Paused uploads or closed account access still stop that install. So does a pause of remote requests, except in the hosted pilot, which always pauses them and takes the approval as this machine's own confirmation.
+machine you're on confirms installing that exact version into the folders the skill syncs to there. So does approving
+Kiln Cloud's current version there, from its own review or in **Library**. Versions you haven't approved on that machine,
+and folders added later, still wait for this review. Paused uploads or closed account access still stop that install. So does a pause of remote requests, except in the hosted pilot, which always pauses them and takes the approval as this machine's own confirmation.
 
 **Manage machines… → Saved assignments on other machines** shows saved choices and the latest usable
 [reports](KILN_CLOUD_INVENTORY.md#reports-and-comparison). **Pending · Waiting for Sync all machines**
@@ -148,9 +149,13 @@ it lists a refused choice until the skill changes, is shared or is kept local.
   original, local and incoming text and whether the skill is customized. Kiln attaches no files. Review the diff
   and choose **Use suggestion** or **Discard**. Possible private paths can disable AI.
 - **Save combined draft**, **Use this version** on Kiln Cloud's side and **Keep both as separate skills** each save
-  a draft for separate approval in **Library**. A separate skill needs a safe, unique name. **Keep this version** on
-  this machine's side retains a customization or pauses incoming sync for an ordinary skill. Resume with
-  **Sync on this machine**. When an ordinary skill's local draft was made from the Cloud version shown, it
+  a draft for separate approval. **Use this version** opens Kiln Cloud's version in its own review for that; the others are
+  approved in **Library**. A draft that is Kiln Cloud's current version, or was combined with it, is no longer a conflict:
+  it waits under **Needs attention** with **Approve…** (`SyncRow.approveIn`). Approving Kiln Cloud's version ends a
+  customization it replaces. Using it also resumes paused sync. A separate skill needs a safe, unique name.
+- **Keep this version** on this machine's side pauses incoming sync for an ordinary skill. Resume with
+  **Sync on this machine**. For a customization it records the shared version it was compared with, so only a newer one
+  asks again. Keeping both does the same for the skill you had. A paused skill needs no review. When an ordinary skill's local draft was made from the Cloud version shown, it
   pauses nothing and opens the skill in **Library** to approve. Choosing the account version in
   **Compare versions…** is independent.
 - **Manage machines… → Remove…** offers **Remove from this machine** and, for Core, **Remove from Core**.

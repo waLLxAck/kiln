@@ -30,6 +30,9 @@ const chosen = { local: 'Using this machine’s', cloud: 'Using Kiln Cloud’s',
 const fields: Record<keyof ConflictVersion['metadata'], string> = { title: 'Title', description: 'Description', tags: 'Tags', source: 'Source', licence: 'Licence' };
 const showError = (error: unknown) => error instanceof Error ? error.message.replace(/^[A-Z_]+: /, '') : 'Compare the versions again.';
 
+/** The Kiln Cloud version shown waits for a choice beside the current one. */
+export const isWaiting = ({ options, releaseId }: ConflictPreview) => Boolean(options.find(o => o.releaseId === releaseId)?.candidate);
+
 /** The unchanged lines next to a place, so a choice isn't read out of context. */
 const CONTEXT_LINES = 2;
 function around(part: MergePart | undefined, end: 'before' | 'after') {
@@ -70,10 +73,10 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
   // This machine's draft was made from the current Cloud version: there is nothing to hold back, so keeping it means approving it.
   const ahead = changed === 'installed' && !variant && onOpenItem;
   const keep: SideAction = { label: 'Keep this version', disabled: busy, onChoose: () => ahead ? ahead() : void save({ mode: 'local' }),
-    note: ahead ? 'Opens it in Library, where you approve it to use and share it.' : variant ? 'It stays a customization of the shared version. Nothing is changed.'
+    note: ahead ? 'Opens it in Library, where you approve it to use and share it.' : variant ? 'It stays a customization. Kiln asks again when Kiln Cloud has a newer version.'
       : 'Pauses Kiln Cloud updates to this skill on this machine, until you turn “Sync on this machine” back on.' };
   const take: SideAction = { label: 'Use this version', disabled: busy, onChoose: () => void save({ mode: 'cloud' }),
-    note: 'Saved here as a draft to approve in Library. This machine’s version stays in its history.' };
+    note: `${isWaiting(view) ? 'Saved here as a draft to approve in Library.' : variant ? 'Saved here, then you approve it and this machine follows the shared version again.' : 'Saved here, then you approve it to use it.'} This machine’s version stays in its history.` };
 
   const combined = mergeResult(parts, resolved), combining = shown === 'combine';
   // When one side's text is the whole result, its own button saves it.
@@ -93,7 +96,7 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
       </div>}
       {(canCombine || copy) && <div className="cc-tools" role="group" aria-label="Other choices"><span>{canCombine && changed === 'both' && !hunks.length ? 'Each side changed different parts.' : 'Want something from both?'}</span>
         {canCombine && <button className="button" aria-pressed={combining} disabled={busy} onClick={() => show(combining ? 'both' : 'combine')}><Merge size={14} />Combine them</button>}
-        {copy && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
+        {copy && <button className="button" disabled={busy} title={`Adds the Kiln Cloud version to your library as “${copy.title}”, a draft of its own.${changed === 'installed' || variant ? '' : ' Kiln Cloud updates to this one then pause here.'}`} onClick={() => void save({ mode: 'copy' })}>{saving === 'copy' ? 'Saving…' : 'Keep both as separate skills'}</button>}
       </div>}
     </div>
     {mergeBlocked && (changed === 'both' || changed === 'unknown') && <p className="muted small">{mergeBlocked}{talk && view.canEdit && !view.askBlocked && <> <strong>What changed?</strong> can: tell it what to keep from each.</>}</p>}
@@ -142,7 +145,7 @@ export function CloudConflictEditor({ view, onSelect, onClose, onSave, onSuggest
         {view.options.map(o => <option key={o.releaseId} value={o.releaseId}>{o.candidate ? 'Waiting version' : 'Current Cloud version'} · {o.revision.slice(0, 8)}</option>)}
       </select><small>Choosing here leaves the others waiting in Kiln Cloud. Use Compare versions to choose one for the account.</small>
     </label>}
-    {variant && <p className="muted small">This machine uses a customization. To follow the shared version again, choose <strong>Return to Core</strong> from the skill menu.</p>}
+    {variant && <p className="muted small">This machine uses a customization of this skill.</p>}
     {/* Each side keeps its place and colour; the original takes the other column, in grey. */}
     <Versions data={comparison} place="Kiln Cloud" copyAction={keep} libraryAction={take} talk={talk} onRefresh={onRefresh} lead={lead}
       files={combining ? places

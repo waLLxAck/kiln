@@ -3,6 +3,8 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CloudConflicts } from '../packages/cloud/conflicts';
+import type { ConflictDecision, ConflictPreview } from '../packages/cloud/conflict-contract';
 import { GuidedSync } from '../packages/cloud/guided';
 import { destinations } from '../packages/cloud/guided-policy';
 import type { GuideApprovalInput, GuideBulkPreview, GuideChoice, GuidePreview, GuideSettings, GuideState } from '../packages/cloud/guided-contract';
@@ -13,7 +15,9 @@ import { selfId, until } from './cloud-machines';
 
 (globalThis as { window?: unknown }).window ??= {};
 const { deviceStatus } = await import('../apps/desktop/src/cloud-overview');
-const { copyIssues } = await import('../apps/desktop/src/guided-model');
+const { copyIssues, guideItems } = await import('../apps/desktop/src/guided-model');
+const { cloudActivity } = await import('../apps/desktop/src/cloud-activity');
+const { canCompareSkill } = await import('../apps/desktop/src/machine-skills');
 
 async function pair(t: TestContext) {
   const db = backend(), cloud = new TestCloud(db);
@@ -1317,4 +1321,139 @@ test('a machine receiving a shared skill with scripts is sent to its review, and
   b.guide.cloudChanged();
   await until(cloud, () => fs.existsSync(b.copy('with-script')), 'the reviewed skill to install', 8000);
   assert.deepEqual((await b.refresh()).needsReview, []);
+});
+
+type Pair = Awaited<ReturnType<typeof pair>>;
+/** Two machines changed the same skills. The second one, `b`, opens each in the Resolve window (`resolve`) and looks at Kiln Cloud's panel and Machines again (`look`). */
+async function disagree(t: TestContext, names: string[], { customized = false, signed = true } = {}) {
+  const { a, b, cloud } = await pair(t), ids = names.map(name => a.create(name));
+  const script = { 'scripts/run.py': Buffer.from('print(1)\n').toString('base64') };
+  const setup = await a.choose(ids.map(itemId => ({ itemId, action: 'core' })), true);
+  await b.join(); await b.choose([], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await until(cloud, () => names.every(name => fs.existsSync(b.copy(name))), 'the first version to install on both');
+  b.controls.signed = signed;
+  for (const [i, id] of ids.entries()) {
+    // Every version but the one to combine also differs in another file, as two versions of a real skill do.
+    edit(b.wb, id, v => { v.content = v.content.replace('Read the entire file.', 'Mine. Read the entire file.'); }); approve(b.wb, id);
+    if (customized) await b.approved(id, 'customize');
+    edit(a.wb, id, v => { v.content += '\nTheirs.\n'; if (names[i] !== 'combine') v.files = script; }); approve(a.wb, id);
+    await a.publish(id);
+  }
+  await a.refresh();
+  const conflicts = new CloudConflicts({ sync: b.sync, guide: b.guide, cloud: b.m.service, folder: b.m.folder, library: () => b.wb.canonical, entitlement: () => 'active', rpc: async (method, args) => b.router.call(method, args) });
+  t.after(() => conflicts.close());
+  const open = (itemId: string) => conflicts.call('cloudConflict.preview', { itemId }) as Promise<ConflictPreview>;
+  const look = async (itemId: string) => {
+    const guide = await b.refresh(), view = b.sync.view(), rows = new Map(view.rows.map(row => [row.itemId, row])), row = rows.get(itemId)!, activity = cloudActivity(guide, rows);
+    assert.equal(guide.problem, '');
+    return { row, conflict: guide.conflicts.includes(itemId), listed: activity.conflicts.has(itemId) || activity.held.has(itemId) || activity.updates.has(itemId), toApprove: activity.held.has(itemId) && row.approveIn,
+      compare: canCompareSkill(guide, view, row), status: deviceStatus(guide, row, b.id()).label, waiting: guide.needsReview.find(step => step.itemId === itemId), variant: guide.rules[itemId].variants[b.id()],
+      setup: guideItems(view.rows, guide).find(item => item.row.itemId === itemId)!.group };
+  };
+  const save = async (itemId: string, decision: ConflictDecision) => {
+    const { token } = await open(itemId);
+    return await conflicts.call('cloudConflict.save', { token, decision, confirm: true }) as { itemId: string; revision: string };
+  };
+  const resolve = async (itemId: string, decision: ConflictDecision) => {
+    const before = await look(itemId);
+    assert.deepEqual([before.conflict, before.compare, before.status], [true, true, 'Conflict']);
+    return save(itemId, decision);
+  };
+  return { a, b, cloud, ids, open, look, save, resolve };
+}
+/** Approves Kiln Cloud's version in its own review, as the window that opens after Use this version does. */
+async function approveReceived(b: Pair['b'], itemId: string) {
+  const review = await b.sync.call('cloudSync.incomingPreview', { itemId }) as { token: string; state: string; blocked: unknown[]; local: { approved: boolean }; files: { path: string; status: string }[] };
+  assert.deepEqual([review.state, review.local.approved, review.blocked], ['current', false, []]);
+  // Against the version approved here before, not against the draft itself.
+  assert.deepEqual(review.files.map(f => [f.path, f.status]), [['SKILL.md', 'changed'], ['scripts/run.py', 'added']]);
+  await b.sync.call('cloudSync.approve', { token: review.token, note: 'Read every file.', waivedChecks: 'Reviewed only.', confirm: true });
+  return b.approved(itemId, 'receive');
+}
+const combined: ConflictDecision = { mode: 'merge', metadata: 'local', resolutions: [] };
+
+for (const signed of [true, false]) test(`every choice in the Resolve window settles the skill${signed ? '' : ', also on a build that confirms installs itself'}`, async t => {
+  const { a, b, cloud, ids: [take, keep, both, combine], open, look, resolve } = await disagree(t, ['take', 'keep', 'both', 'combine'], { signed });
+
+  await resolve(take, { mode: 'cloud' });
+  let now = await look(take);
+  assert.deepEqual([now.conflict, now.compare, now.toApprove, now.status, now.waiting?.review, now.setup], [false, false, 'review', 'To approve', 'incoming', 'blocked'], 'only the approval is left');
+  assert.match(now.waiting!.problem, /Saved here from Kiln Cloud/);
+  assert.doesNotMatch(fs.readFileSync(b.copy('take'), 'utf8'), /Theirs/, 'a draft is not installed');
+  const done = await approveReceived(b, take);
+  assert.deepEqual(done.outcomes.map(o => [o.itemId, o.ok]), [[take, true]], 'approving it is the one confirmation');
+  assert.match(fs.readFileSync(b.copy('take'), 'utf8'), /Theirs/);
+  now = await look(take);
+  assert.deepEqual([now.listed, now.compare, now.status, now.row.relation], [false, false, 'Synced', 'same']);
+
+  await resolve(keep, { mode: 'local' });
+  now = await look(keep);
+  assert.deepEqual([now.listed, now.status, now.waiting, now.setup], [false, 'Paused', undefined, 'private']);
+  assert.ok(now.compare, 'it can still be compared from the skill’s menu');
+  assert.match(b.wb.getRevision(keep).content, /Mine/);
+  await b.sync.call('cloudSync.include', { itemId: keep, included: true });
+  assert.equal((await look(keep)).conflict, true, 'turning updates back on asks again');
+
+  const { itemId: copy } = await resolve(both, { mode: 'copy' });
+  now = await look(both);
+  assert.deepEqual([now.listed, now.status], [false, 'Paused']);
+  assert.match(b.wb.getRevision(copy).content, /Theirs/); assert.match(b.wb.getRevision(both).content, /Mine/);
+
+  await resolve(combine, combined);
+  now = await look(combine);
+  assert.deepEqual([now.conflict, now.toApprove, now.status, now.setup], [false, 'library', 'To approve', 'blocked']);
+  assert.equal((await open(combine)).comparison.cloud!.changed, 'installed', 'it was made from the Kiln Cloud version');
+  approve(b.wb, combine);
+  now = await look(combine);
+  assert.deepEqual([now.conflict, now.row.relation, now.waiting?.review], [false, 'local-newer', 'publish'], 'approved here, it is simply newer');
+  await b.approved(combine, 'publish');
+  assert.equal((await look(combine)).listed, false);
+  await until(cloud, () => /Mine[^]*Theirs/.test(fs.readFileSync(a.copy('combine'), 'utf8')), 'the combined version to reach the other machine');
+});
+
+test('every choice in the Resolve window settles a customized skill, until Kiln Cloud has a newer version', async t => {
+  const { a, b, ids: [take, keep, both, combine], look, resolve } = await disagree(t, ['take', 'keep', 'both', 'combine'], { customized: true, signed: false });
+
+  await resolve(take, { mode: 'cloud' });
+  let now = await look(take);
+  assert.deepEqual([now.conflict, now.toApprove, now.status], [false, 'review', 'To approve']);
+  await approveReceived(b, take);
+  now = await look(take);
+  assert.deepEqual([now.listed, now.status, now.variant], [false, 'Synced', undefined], 'it follows the shared version again');
+  assert.match(fs.readFileSync(b.copy('take'), 'utf8'), /Theirs/);
+
+  await resolve(keep, { mode: 'local' });
+  now = await look(keep);
+  assert.deepEqual([now.listed, now.status, now.variant!.base], [false, 'Customized', now.row.cloud.current!.revision]);
+  a.change(keep, 'Even newer.'); await a.publish(keep);
+  assert.equal((await look(keep)).conflict, true, 'a newer shared version asks again');
+
+  await resolve(both, { mode: 'copy' });
+  now = await look(both);
+  assert.deepEqual([now.listed, now.status, now.row.included], [false, 'Customized', true]);
+
+  await resolve(combine, combined);
+  assert.equal((await look(combine)).toApprove, 'library');
+  approve(b.wb, combine); await b.approved(combine, 'customize');
+  now = await look(combine);
+  assert.deepEqual([now.listed, now.status], [false, 'Customized']);
+});
+
+test('taking Kiln Cloud’s version turns paused updates back on, and one approved outside the Resolve window leaves no customization stuck', async t => {
+  const { b, ids: [paused, custom], look, save, resolve } = await disagree(t, ['paused', 'custom'], { customized: true });
+  await b.approved(paused, 'receive').then(() => assert.fail('only Kiln Cloud’s own version is confirmed this way'), () => {});
+  await b.sync.call('cloudSync.include', { itemId: paused, included: false });
+  assert.deepEqual([(await look(paused)).listed, (await look(paused)).compare], [false, true]);
+  await save(paused, { mode: 'cloud' });
+  const now = await look(paused);
+  assert.deepEqual([now.row.included, now.toApprove], [true, 'review']);
+
+  // Approved from Review what's in Kiln Cloud, or by an earlier Kiln: there is nothing left to compare, and it can follow the shared version again.
+  await resolve(custom, { mode: 'cloud' });
+  approve(b.wb, custom);
+  assert.deepEqual([(await look(custom)).listed, (await look(custom)).status], [false, 'Customized']);
+  await b.choose([{ itemId: custom, action: 'returnCore' }]);
+  assert.deepEqual([(await look(custom)).status, (await look(custom)).variant], ['Synced', undefined]);
+  assert.match(fs.readFileSync(b.copy('custom'), 'utf8'), /Theirs/);
 });

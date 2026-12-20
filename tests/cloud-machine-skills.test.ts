@@ -53,9 +53,14 @@ test('compare only verified incoming and local versions with writable access, ke
   const compare = () => canCompareSkill(guide, view, row);
   assert.equal(compare(), false);
   guide.rules.review = rule({ variants: { [self]: { base: 'a', revision: 'b' } } });
+  guide.conflicts = ['review'];
+  assert.equal(compare(), false, 'the version here is already Kiln Cloud’s');
+  row.cloud.candidates = [{ ...row.cloud.current!, releaseId: 'waiting', revision: 'c'.repeat(64) }];
+  assert.equal(compare(), true, 'a waiting version still differs');
+  row.cloud.candidates = []; guide.conflicts = [];
+  row.local!.revision = 'b'.repeat(64);
   assert.equal(compare(), true);
   delete guide.rules.review.variants[self];
-  row.local!.revision = 'b'.repeat(64);
   assert.equal(compare(), true);
   row.cloud.current!.readable = false;
   assert.equal(compare(), false);

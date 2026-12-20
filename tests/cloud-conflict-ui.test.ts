@@ -33,7 +33,7 @@ const flatten = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, 
 test('the Resolve window is the installed-copy comparison: a card and a button per side, only what differs marked, and the agent beside it', () => {
   const html = render(), text = flatten(html);
   assert.match(html, /version-card copy" aria-label="This machine"/); assert.match(html, /version-card library" aria-label="Kiln Cloud"/);
-  for (const label of ['Keep this version', 'Use this version', '1 of 1 file differ', 'What changed?', 'What changed? can edit', 'Return to Core', 'What this machine changed', 'What Kiln Cloud changed',
+  for (const label of ['Keep this version', 'Use this version', '1 of 1 file differ', 'What changed?', 'What changed? can edit', 'This machine uses a customization', 'then you approve it and this machine follows the shared version again', 'asks again when Kiln Cloud has a newer version', 'What this machine changed', 'What Kiln Cloud changed',
     'Combine them', 'Keep both as separate skills', 'Decide later']) assert.ok(text.includes(label), label);
   // Each version is shown once, side by side, with its changed line on its own colour and the equal line plain.
   assert.match(html, /split-text left changed">(?:<mark>)?Local/); assert.match(html, /split-text right changed">(?:<mark>)?Shared/);
@@ -53,6 +53,12 @@ test('it says which side changed, and offers no merge when only one did', () => 
   assert.match(unknown, /no earlier version that both started from/); assert.match(unknown, /Combine them/); assert.match(unknown, /Pauses Kiln Cloud updates/);
   const apart = flatten(render({ parts: ['Same line\nBoth\n'], variant: false }));
   assert.match(apart, /Each side changed different parts/);
+  // What each choice leaves to do, said before it is made.
+  const html = render({ variant: false });
+  assert.match(html, /Saved here, then you approve it to use it/); assert.match(html, /Kiln Cloud updates to this one then pause here/);
+  assert.doesNotMatch(render({ variant: false }, 'installed'), /updates to this one then pause/);
+  const waiting = render({ variant: false, options: [{ releaseId: 'private-release-id', revision: 'c'.repeat(64), candidate: true }] });
+  assert.match(waiting, /Saved here as a draft to approve in Library/, 'the review that opens is of the current version, not a waiting one');
 });
 
 test('versions whose other files differ can each be used whole or kept as two, and only combining is left out', () => {
