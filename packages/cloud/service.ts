@@ -101,9 +101,9 @@ export type RemoteAccess = CloudOrigins & {
 };
 /**
  * `retryMs` is the first retry of a failed session request, doubling up to `maxRetryMs` (also the pace while the clock is off).
- * `namelessMs`: how long the notice about a machine that joined waits for its name.
+ * `noticeMs`: how long a notice waits: for the name of a machine that joined, or for this one to link a waiting machine by itself.
  */
-type Timing = { pollMs: number; heartbeatMs: number; publishDelayMs: number; retryMs: number; maxRetryMs: number; syncRetryMs: number; namelessMs: number };
+type Timing = { pollMs: number; heartbeatMs: number; publishDelayMs: number; retryMs: number; maxRetryMs: number; syncRetryMs: number; noticeMs: number };
 
 const nameSharing = z.object({
   enabled: z.boolean(),
@@ -137,6 +137,8 @@ const settingsSchema = nameSettings.extend({
   schemaVersion: z.literal(3),
   // Marker only. GuidedSync must supply the current selection again after every restart.
   guided: z.literal(true).optional(),
+  // This version wrote `linksSchema` beside it. An older Kiln drops the mark, so its settings are told apart from a lost file.
+  links: z.literal(true).optional(),
   sharing: nameSharing.extend({
     scope: localKey.nullable(), library: localInventorySchema.shape.library,
     // Only these scope-bound keys decide consent. The folder names above are display labels, never a fallback.
@@ -351,8 +353,8 @@ export class CloudService {
   /** Why a machine that signed in couldn't be linked, shown until it is or it is gone. */
   private linkIssue = '';
   private linkRetry: ReturnType<typeof setTimeout> | null = null;
-  /** New machines that haven't said their name, and whether their notice has waited long enough for it. */
-  private nameless = new Map<string, boolean>();
+  /** Machines whose notice waits, and whether it has waited long enough (`waited`). */
+  private waits = new Map<string, boolean>();
   private links = defaultLinks();
   private local: LocalInventory | null = null;
   private localSeq = 0;
@@ -388,7 +390,7 @@ export class CloudService {
     // No caller, environment change or later server selection can redirect an existing session.
     const config = this.origins = options.config ? resolveCloudConfig(options.config) : null;
     this.now = options.now ?? Date.now;
-    this.timing = { pollMs: 2000, heartbeatMs: CLOUD_LIMITS.heartbeatMs, publishDelayMs: 4000, retryMs: 5000, maxRetryMs: 300_000, syncRetryMs: 30_000, namelessMs: 20_000, ...options.timing };
+    this.timing = { pollMs: 2000, heartbeatMs: CLOUD_LIMITS.heartbeatMs, publishDelayMs: 4000, retryMs: 5000, maxRetryMs: 300_000, syncRetryMs: 30_000, noticeMs: 20_000, ...options.timing };
     this.vault = config ? new Vault(options.folder, options.box, config) : null;
     this.cleanup = this.vault ? new SignOutCleanup(this.vault) : null;
     this.phase = config ? 'signedOut' : 'unconfigured';
@@ -399,6 +401,7 @@ export class CloudService {
       session: () => this.session(), alive: s => this.alive(s), phase: () => this.phase, me: () => this.me, fleet: () => this.fleet, view: () => this.trustView,
       held: generation => this.keys.get(generation), heldGenerations: () => [...this.keys.keys()], encryptionKey: () => this.encryptionKey(),
       saveRecord: generation => this.saveRecord(generation), changed: () => this.changed(), log: (event, fields) => this.log(event, fields),
+      historyRead: () => { this.keysVersion++; this.reviewFleet(this.generation); },
       watchError: (generation, error) => this.onWatchError(generation, error), fail: (code, message) => { throw new CloudError(code, message); },
     });
   }
@@ -452,7 +455,7 @@ export class CloudService {
     // Lost or damaged settings never cost the keys: a default label, and sharing off until the person chooses again.
     const settings = this.readSettings();
     this.settings = settings ?? defaultSettings(`${({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[this.options.platform] ?? 'This'} machine`);
-    this.links = this.readLinks(Boolean(settings));
+    this.links = this.readLinks(Boolean(settings && !settings.links));
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     this.reason = ''; this.notice = '';
     this.connect();
@@ -1128,13 +1131,16 @@ export class CloudService {
     } catch (error) { this.log('vouch.failed', { code: cloudErrorCode(error) ?? 'NETWORK' }); }
     finally { if (this.alive(s)) this.vouching.delete(id); }
   }
-  /** Decrypts with the matching key, cached until the keys change. Null when there is no key or the payload doesn't check out. */
+  /**
+   * Decrypts with the matching key, cached until the keys change. Null when there is no key or the payload doesn't check out. Older
+   * keys come from the key history too: a machine that has been off since before this one joined wrote its profile with one.
+   */
   private decrypt<T>(cacheKey: string, schema: z.ZodType<T>, ciphertext: string, keyGeneration: number, aad: Uint8Array): T | null {
     if (this.decryptedVersion !== this.keysVersion) { this.decrypted.clear(); this.decryptedVersion = this.keysVersion; }
     if (this.decrypted.has(cacheKey)) return this.decrypted.get(cacheKey) as T | null;
-    const held = this.keys.get(keyGeneration);
+    const key = this.keys.get(keyGeneration)?.key ?? this.lifecycle.libraryAccess()?.keys(keyGeneration)?.key;
     let value: T | null = null;
-    if (held) try { value = schema.parse(JSON.parse(new TextDecoder().decode(decryptPayload(held.key, ciphertext, aad)))); } catch { value = null; }
+    if (key) try { value = schema.parse(JSON.parse(new TextDecoder().decode(decryptPayload(key, ciphertext, aad)))); } catch { value = null; }
     this.decrypted.set(cacheKey, value);
     return value;
   }
@@ -1262,22 +1268,28 @@ export class CloudService {
     this.pin(s, target);
     this.log('device.linked');
   }
-  /** The newest choice about new machines among this machine and the ones it accepts. */
+  /**
+   * The newest choice about new machines among this machine and the ones it accepts. A profile written with an older library key
+   * never turns approval off: a machine removed since may know that key. The one that renewed the key says it with the new one.
+   */
   private choice() {
-    let choice = this.links.newMachines;
+    const mine = this.links.newMachines;
+    let choice = mine;
     for (const device of this.fleet?.devices ?? []) if (this.trustView?.accepted.has(device.id)) {
       const theirs = this.profileOf(device)?.newMachines;
-      if (theirs && plausibleChoice(this.links.newMachines, theirs)) choice = newerChoice(choice, theirs);
+      if (!theirs || !plausibleChoice(mine, theirs)) continue;
+      if (mine.approval && !theirs.approval && device.profile!.keyGeneration < this.fleet!.keyGeneration) continue;
+      choice = newerChoice(choice, theirs);
     }
     return choice;
   }
   /**
-   * This machine may link others without asking: approval is off, and it can read that from every machine it accepts. It can't
-   * right after it wakes up or after the key was renewed. One it let in itself says the same as this one until it says more.
+   * This machine may link others without asking: approval is off, and no machine it accepts says something it can't read. That
+   * happens for a moment after waking up or a key renewal. One without a profile hasn't been open since it was linked.
    */
   private linksByItself() {
     return !this.links.newMachines.approval && Boolean(this.fleet) && this.fleet!.devices.every(d => d.id === this.record!.deviceId
-      || !this.trustView?.accepted.has(d.id) || Boolean(this.profileOf(d)) || (!d.profile && d.trustedBy === this.record!.deviceId));
+      || !this.trustView?.accepted.has(d.id) || !d.profile || Boolean(this.profileOf(d)));
   }
   /**
    * Signing in is enough to join, unless the person wants to approve new machines: hands every waiting machine the library key.
@@ -1355,9 +1367,9 @@ export class CloudService {
   /** What another machine may do to this one. Kept here and applied here; Kiln Cloud never learns it. */
   accessOf(deviceId: string): MachineAccess {
     if (!this.record || deviceId === this.record.deviceId) return 'change';
-    if (Object.hasOwn(this.links.access, deviceId)) return this.links.access[deviceId];
     // A machine that has left the account has no setting any more. What it published before is still the person's: ask.
-    return this.fleet && !this.fleet.devices.some(d => d.id === deviceId) ? 'ask' : DEFAULT_ACCESS;
+    if (this.fleet && !this.fleet.devices.some(d => d.id === deviceId)) return 'ask';
+    return Object.hasOwn(this.links.access, deviceId) ? this.links.access[deviceId] : DEFAULT_ACCESS;
   }
   setAccess(input: { deviceId: string; access: MachineAccess }) {
     const { deviceId, access } = z.object({ deviceId: deviceKey, access: machineAccess }).parse(input);
@@ -1374,19 +1386,25 @@ export class CloudService {
     this.syncSoon(0);
     return this.state();
   }
-  /** One notice per machine that joined, with its name if it says one soon. A machine nobody expected should not go unnoticed. */
+  /**
+   * One notice per machine that joined, with its name if it says one soon. A machine nobody expected should not go unnoticed. One
+   * that waits for the person gets a notice too: at once with approval on, otherwise when this machine still can't link it by itself.
+   */
   private announce() {
     const links = this.links;
-    const fresh = this.machines().filter(m => !links.announced.includes(m.id) && (m.status === 'pending' ? links.newMachines.approval && !m.declined : m.isNew))
-      .filter(m => {
-        if (m.status === 'pending' || m.name !== unnamed || this.nameless.get(m.id)) return true;
-        if (!this.nameless.has(m.id)) { this.nameless.set(m.id, false); this.later(this.timing.namelessMs, () => { this.nameless.set(m.id, true); this.announce(); }); }
-        return false;
-      });
+    const fresh = this.machines().filter(m => !links.announced.includes(m.id) && (m.status === 'pending'
+      ? !m.declined && (links.newMachines.approval || (!this.linksByItself() && this.waited(m)))
+      : m.isNew && (m.name !== unnamed || this.waited(m))));
     if (!fresh.length) return;
     links.announced = [...links.announced, ...fresh.map(m => m.id)].slice(-500);
     try { this.writeSettings(); } catch { this.log('settings.saveFailed'); }
     for (const { id, name, code, status } of fresh) if (status === 'pending') this.options.onWaiting?.({ id, code }); else this.options.onJoined?.({ id, name });
+  }
+  /** It has been like this for a while. Asking the first time starts the clock. */
+  private waited({ id, status }: { id: string; status: string }) {
+    const key = `${status}:${id}`, over = this.waits.get(key);
+    if (over === undefined) { this.waits.set(key, false); this.later(this.timing.noticeMs, () => { this.waits.set(key, true); this.announce(); }); }
+    return over === true;
   }
   /** The person has seen that these machines joined. They keep the default access until something else is chosen. */
   machinesSeen() {
@@ -1924,7 +1942,7 @@ export class CloudService {
     this.keys.clear(); this.keysVersion++; this.declined.clear(); this.local = null; this.authenticated = false; this.online = false; this.lifecycle.reset();
     this.authIssue = ''; this.authFailures = 0; this.authTimer = null;
     this.busy = { establish: false, rotate: false, profile: false }; this.again = { rotate: false, profile: false };
-    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkRetry = null; this.linkIssue = ''; this.listed = ''; this.nameless.clear();
+    this.keyWork = null; this.reading.clear(); this.vouching.clear(); this.linking = false; this.linkRetry = null; this.linkIssue = ''; this.listed = ''; this.waits.clear();
     this.chain = Promise.resolve(); this.queued = null; this.queuedForce = false;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear(); this.syncTimer = null;
@@ -1963,18 +1981,19 @@ export class CloudService {
       return settings;
     } catch { return null; }
   }
-  /** `before`: there are settings, so without this file they are an older Kiln's. */
-  private readLinks(before: boolean): Links {
+  /** `older`: the settings were last written by a Kiln without this file. */
+  private readLinks(older: boolean): Links {
+    let absent = false;
     try {
       const value = JSON.parse(fs.readFileSync(this.vault!.linksFile, 'utf8'));
       if (value.enrollment === this.settingsOwner()) return linksSchema.parse(value);
-    } catch (error) {
-      // Before per-machine access there was only this machine's Cloud sync settings, so the machines it already had keep exactly that.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...defaultLinks(),
-        ...(before ? { access: Object.fromEntries(this.record!.pins.filter(p => p.deviceId !== this.record!.deviceId).map(p => [p.deviceId, 'change' as const])) } : {}) };
-    }
-    // Damaged, or another enrollment's: the other machines start again with viewing, and new ones ask until a linked machine says otherwise.
-    return { ...defaultLinks(), newMachines: { approval: true, version: 0 } };
+      // An older Kiln signed out and in again, and left this behind.
+      absent = typeof value.enrollment === 'string';
+    } catch (error) { absent = (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+    // Before per-machine access there was only this machine's Cloud sync settings, so the machines it already had keep exactly that.
+    if (absent && older) return { ...defaultLinks(), access: Object.fromEntries(this.record!.pins.filter(p => p.deviceId !== this.record!.deviceId).map(p => [p.deviceId, 'change' as const])) };
+    // New here, or lost: the other machines start with viewing. Whether new ones need approval is in this machine's own profile too.
+    return defaultLinks();
   }
   private writeSettings() {
     if (!this.settings || !this.record) return;
@@ -1987,7 +2006,7 @@ export class CloudService {
       const sharing = this.settings.guided
         ? { ...defaultSettings(this.settings.name).sharing, sharedAt: this.settings.sharing.sharedAt }
         : this.settings.sharing;
-      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, sharing, enrollment: this.settingsOwner() }, null, 2));
+      atomicWrite(this.vault!.settingsFile, JSON.stringify({ ...this.settings, sharing, links: true, enrollment: this.settingsOwner() }, null, 2));
     } catch { throw new CloudError('CLOUD_SETTINGS', 'Kiln couldn’t save this machine’s Cloud settings. Check file permissions and try again.'); }
   }
 }

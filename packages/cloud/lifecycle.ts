@@ -65,6 +65,8 @@ export type LifecycleHost = {
   saveRecord(generation: number): void;
   changed(): void;
   log(event: string, fields?: Record<string, unknown>): void;
+  /** Older keys were read from the key history. */
+  historyRead(): void;
   watchError(generation: number, error: Error): void;
   fail(code: string, message: string): never;
 };
@@ -172,6 +174,7 @@ export class KeyLifecycle {
       const found = readContinuity(records as HistoryRecord[], held, s.record.accountId, historyDigest);
       if (found && (!this.continuity || found.generation >= this.continuity.generation)) this.continuity = found;
       this.loadedAt = atMost;
+      if (found) this.host.historyRead();
       // A key history record names the recovery key its writer verified: a device that joined later seals to it as well.
       if (found?.recovery && !s.record.recovery && found.recovery.deployment === this.host.deployment) { s.record.recovery = found.recovery; this.host.saveRecord(s.generation); }
     } catch (error) { this.host.log('history.unreadable', { code: cloudErrorCode(error) ?? 'INVALID' }); }

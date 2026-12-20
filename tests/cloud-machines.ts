@@ -38,8 +38,8 @@ export function testBox(key = randomBytes(32)): TestBox {
 
 export type Machine = {
   service: CloudService; folder: string; box: TestBox; urls: string[]; local: LocalInventory; transport: () => TestTransport | undefined;
-  /** Every approval dialog shown, and how the next ones are answered (a function may wait). `joined`: names from join notices. */
-  joined: string[]; checks: TrustCheck[]; /** What the dialog that turns approval off listed, each time. */ opened: string[][]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
+  /** Every approval dialog shown, and how the next ones are answered (a function may wait). `joined`: names from join notices; `asked`: codes from notices about waiting machines. */
+  joined: string[]; asked: string[]; checks: TrustCheck[]; /** What the dialog that turns approval off listed, each time. */ opened: string[][]; answer: boolean | ((check: TrustCheck) => Promise<boolean>);
   /** While set, reads of the local inventory wait for it, then answer with `local` as it is then. `reading`: reads waiting. */
   hold: Promise<void> | null; reading: number;
   /** Added to the real time for this machine's clock. */
@@ -50,15 +50,15 @@ export type Machine = {
   io: RecoveryIO;
   restart(): Machine;
 };
-export function machine(cloud: TestCloud | null, local: LocalInventory, options: { config?: CloudConfig | null; box?: TestBox; folder?: string; io?: RecoveryIO; /** The service's change notices, as the desktop main process receives them. */ onChange?: () => void; requestFacts?: () => FactSource[] | null; canReport?: CloudOptions['canReport'] } = {}): Machine {
+export function machine(cloud: TestCloud | null, local: LocalInventory, options: { config?: CloudConfig | null; box?: TestBox; folder?: string; io?: RecoveryIO; /** The service's change notices, as the desktop main process receives them. */ onChange?: () => void; requestFacts?: () => FactSource[] | null; canReport?: CloudOptions['canReport']; timing?: CloudOptions['timing'] } = {}): Machine {
   const folder = options.folder ?? fs.mkdtempSync(path.join(process.env.KILN_TEST_TMP ?? os.tmpdir(), 'kiln-cloud-'));
   const made: TestTransport[] = [];
   const config = options.config === undefined ? CONFIG : options.config;
   const self: Machine = {
-    folder, box: options.box ?? testBox(), urls: [], local, joined: [], checks: [], opened: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
+    folder, box: options.box ?? testBox(), urls: [], local, joined: [], asked: [], checks: [], opened: [], answer: true, hold: null, reading: 0, clockOffset: 0, browserFails: false, io: options.io ?? {},
     transport: () => made.at(-1),
     service: undefined as never,
-    restart() { void self.service.close(); return machine(cloud, self.local, { config, box: self.box, folder, io: self.io, onChange: options.onChange, requestFacts: options.requestFacts, canReport: options.canReport }); },
+    restart() { void self.service.close(); return machine(cloud, self.local, { config, box: self.box, folder, io: self.io, onChange: options.onChange, requestFacts: options.requestFacts, canReport: options.canReport, timing: options.timing }); },
   };
   self.service = new CloudService({
     config, folder, box: self.box, onChange: options.onChange, requestFacts: options.requestFacts, canReport: options.canReport,
@@ -70,13 +70,14 @@ export function machine(cloud: TestCloud | null, local: LocalInventory, options:
       return self.local;
     },
     onJoined: ({ name }) => { self.joined.push(name); },
+    onWaiting: ({ code }) => { self.asked.push(code); },
     confirmOpen: async codes => { self.opened.push(codes); return self.answer !== false; },
     confirmTrust: async check => { self.checks.push(check); return typeof self.answer === 'function' ? self.answer(check) : self.answer; },
     saveRecoveryFile: file => self.io.saveRecoveryFile ? self.io.saveRecoveryFile(file) : Promise.reject(new Error('no save dialog in this test')),
     chooseRecoveryFile: () => self.io.chooseRecoveryFile ? self.io.chooseRecoveryFile() : Promise.reject(new Error('no open dialog in this test')),
     confirmFreshStart: info => self.io.confirmFreshStart ? self.io.confirmFreshStart(info) : Promise.resolve(false),
     platform: 'linux', appVersion: '0.26.0', now: () => Date.now() + self.clockOffset,
-    timing: { pollMs: 5, heartbeatMs: 3_600_000, publishDelayMs: 5, retryMs: 20, maxRetryMs: 150, syncRetryMs: 30, namelessMs: 1500 },
+    timing: { pollMs: 5, heartbeatMs: 3_600_000, publishDelayMs: 5, retryMs: 20, maxRetryMs: 150, syncRetryMs: 30, noticeMs: 1500, ...options.timing },
   });
   return self;
 }
@@ -84,6 +85,13 @@ export async function until(cloud: TestCloud, check: () => boolean | Promise<boo
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await check()) return; await cloud.settle(1); }
   assert.fail(`timed out waiting for ${what}${detail ? `: ${detail()}` : ''}`);
+}
+/** Kiln 0.31 reads the settings it knows and writes only those. Another file beside them stays. */
+export function runOn031(m: Machine) {
+  const known = ['schemaVersion', 'guided', 'name', 'sharing', 'removalPending', 'inventoryGeneration', 'sharedDigest', 'sharedKeyGeneration', 'sharedChoice', 'enrollment'];
+  const saved = JSON.parse(fs.readFileSync(settingsFile(m.folder), 'utf8'));
+  assert.deepEqual(Object.keys(saved).filter(key => !known.includes(key)), ['links'], 'only the mark is lost on 0.31');
+  fs.writeFileSync(settingsFile(m.folder), JSON.stringify({ ...saved, links: undefined }));
 }
 export const status = (m: Machine) => m.service.state().status;
 export type Connected = Extract<CloudState, { status: 'connected' }>;

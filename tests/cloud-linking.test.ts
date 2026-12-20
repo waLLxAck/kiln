@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { backend, everything, revoke, type Backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, selfId, share, status, until, vaultFile, waiting, type Machine } from './cloud-machines';
+import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, runOn031, selfId, share, status, until, vaultFile, waiting, type Machine } from './cloud-machines';
 import { createDeviceSecrets } from '../packages/cloud/crypto';
 import { leastAccess, limitReport, newerChoice, openLimited } from '../packages/cloud/machine-access';
 import { evaluateTrust, type TrustRecord } from '../packages/cloud/trust';
@@ -167,6 +167,7 @@ test('machines linked before per-machine access keep what they could do; later o
   await desk.service.close();
   // As Kiln 0.31 left it: nothing about access.
   fs.rmSync(linksFile(desk.folder));
+  runOn031(desk);
   const again = desk.restart(); again.service.start();
   await until(cloud, () => status(again) === 'connected' && Boolean(other(again, selfId(laptop))), 'the desk to start again');
   assert.equal(again.service.accessOf(selfId(laptop)), 'change');

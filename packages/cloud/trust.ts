@@ -23,7 +23,9 @@
  * never accepted again, and the library key it may know is never used to encrypt anything again.
  *
  * Only accepted devices may hand this device a library key it encrypts with, and only accepted devices get a new key when this
- * device renews it. With approval on, a server that adds a device of its own to the fleet therefore gets nothing.
+ * device renews it. With approval on, a server that adds a device of its own to the fleet therefore gets nothing from a device
+ * that knows approval is on. One that was off when the person turned it on learns that from the others' profiles, so a server
+ * that holds those back can still have it accept a device.
  */
 import { envelopeDigest, keyFingerprint, verifyStatement } from '../protocol/cloud';
 import type { Fleet, FleetDevice, Me } from './schemas';

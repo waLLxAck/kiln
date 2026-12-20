@@ -256,6 +256,7 @@ test('guided Machines focuses linked machines and what each may do here, manages
     // A machine that can't read yet what the account chose asks too, and the switch says why.
     connected.asking = true; await changed();
     await expect(button('Approve…')).toBeVisible();
+    await expect(button('Don’t approve')).toHaveCount(0);
     connected.approval = true; await changed();
     await expect(page.locator('.cloud-waiting')).toContainText('shows 0000-0000');
     await expect(page.getByRole('button', { name: 'Kiln Cloud sync status' })).toContainText('A machine wants to join');

@@ -242,7 +242,7 @@ export function CloudSwitcher({ state, managed, onAdd, selected, onSelect, selfN
       </button>
       {m.status === 'pending' && connected?.asking && <>
         <button className={`button ${m.declined ? '' : 'primary'} cloud-trust`} disabled={!connected.ready} title="Check that the new machine shows this code" onClick={() => trust(m)}><ShieldCheck size={14} />Approve…</button>
-        {!m.declined && <button className="button cloud-trust" onClick={() => dontApprove(m)}>Don’t approve</button>}
+        {connected.approval && !m.declined && <button className="button cloud-trust" onClick={() => dontApprove(m)}>Don’t approve</button>}
       </>}
       {m.status === 'unverified' && <button className="button cloud-trust" title="Compare fingerprints with that machine’s screen" onClick={() => verify(m.id)}><ShieldCheck size={14} />Check…</button>}
     </div>)}

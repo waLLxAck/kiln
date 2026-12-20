@@ -65,9 +65,9 @@ export const locationSchema = z.enum(skillLocations);
 /**
  * A device's label (chosen by the person, never the hostname), platform and Kiln version. `newMachines` is the account's choice
  * about approving new machines as this device knows it (machine-access.ts). Left out until someone changes it, because Kiln 0.31
- * and earlier can't read a profile that has it.
+ * and earlier can't read a profile with a field they don't know. From 0.32 on such a field is ignored, so later ones can add some.
  */
-export const profileSchema = z.strictObject({ schemaVersion: z.literal(1), name: z.string().trim().min(1).max(80), platform: z.enum(['win32', 'darwin', 'linux']).or(z.string().max(20)), appVersion: z.string().max(40), newMachines: newMachines.optional() });
+export const profileSchema = z.object({ schemaVersion: z.literal(1), name: z.string().trim().min(1).max(80), platform: z.enum(['win32', 'darwin', 'linux']).or(z.string().max(20)), appVersion: z.string().max(40), newMachines: newMachines.optional() });
 export type DeviceProfile = z.infer<typeof profileSchema>;
 
 const copyState = z.enum(['installed', 'outdated', 'changed', 'external']);

@@ -8,8 +8,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { backend, call, clerkToken, person, revoke, type Backend } from './cloud-fixture';
 import { TestCloud } from './cloud-transport';
-import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, selfId, settingsFile, share, status, until, waiting, type Machine } from './cloud-machines';
+import { admit, approveJoin, connected, founder, joins, keyIdOf, linksFile, other, runOn031, selfId, share, status, until, waiting, type Machine } from './cloud-machines';
 import { newerChoice, nextChoice } from '../packages/cloud/machine-access';
+import { profileSchema } from '../packages/cloud/schemas';
 import { confirmOpenJoining } from '../apps/desktop/machine-dialogs';
 
 const links = (m: Machine) => JSON.parse(fs.readFileSync(linksFile(m.folder), 'utf8'));
@@ -22,6 +23,15 @@ async function pair(options?: Parameters<typeof founder>[2]) {
   await admit(cloud, desk, laptop);
   await until(cloud, () => other(laptop, selfId(desk))?.name === 'Desk' && other(desk, selfId(laptop))?.name === 'Laptop', 'the names to arrive');
   return { t, cloud, desk, laptop };
+}
+/** A machine joins and is removed again, so the library key is renewed. */
+async function renewKey(t: Backend, cloud: TestCloud, desk: Machine, ip: string) {
+  const old = await joins(cloud, t, 'Old', ip);
+  await admit(cloud, desk, old);
+  const id = selfId(old);
+  await old.service.close();
+  await revoke(t, 'ada', id);
+  await until(cloud, () => connected(desk).ready && !other(desk, id), 'a renewed key');
 }
 
 test('a machine that wakes up learns that approval is on before it links anyone, also after the key was renewed', async () => {
@@ -60,7 +70,7 @@ test('a machine Kiln Cloud lists as linked without any approval isn’t accepted
   await close(desk, laptop, planted);
 });
 
-test('a machine that can’t read yet whether approval is on links nobody by itself, and offers to approve by hand', async () => {
+test('a machine that joins while the key is being renewed learns that approval is on from what was said before, and links nobody', async () => {
   const t = backend(), cloud = new TestCloud(t), desk = await founder(cloud, t);
   await desk.service.setApproval({ required: true });
   const old = await joins(cloud, t, 'Old', '5');
@@ -77,9 +87,10 @@ test('a machine that can’t read yet whether approval is on links nobody by its
   await approveJoin(cloud, desk, mini);
   await cloud.settle(10);
   assert.equal(status(stranger), 'pending');
-  assert.deepEqual([connected(mini).approval, connected(mini).asking], [false, true], 'the mini can’t say, so it asks');
+  assert.deepEqual([connected(mini).approval, connected(mini).asking], [true, true]);
   release();
-  await until(cloud, () => connected(mini).approval, 'the choice to arrive');
+  await cloud.settle(10);
+  assert.equal(sent(mini, 'devices:admit'), 0);
   assert.equal(status(stranger), 'pending');
   await close(desk, mini, stranger);
 });
@@ -137,10 +148,7 @@ test('running an older Kiln in between doesn’t raise what other machines may d
   await desk.service.setApproval({ required: true });
   await laptop.service.close(); await desk.service.close();
   // Kiln 0.31 reads the fields it knows and writes only those.
-  const known = ['schemaVersion', 'guided', 'name', 'sharing', 'removalPending', 'inventoryGeneration', 'sharedDigest', 'sharedKeyGeneration', 'sharedChoice', 'enrollment'];
-  const saved = JSON.parse(fs.readFileSync(settingsFile(desk.folder), 'utf8'));
-  assert.deepEqual(Object.keys(saved).filter(key => !known.includes(key)), [], 'nothing in that file is lost on 0.31');
-  fs.writeFileSync(settingsFile(desk.folder), JSON.stringify(saved));
+  runOn031(desk);
   const again = desk.restart(); again.service.start();
   await until(cloud, () => status(again) === 'connected' && Boolean(other(again, laptopId)), 'the desk to start again');
   assert.deepEqual([again.service.accessOf(laptopId), connected(again).approval], ['none', true]);
@@ -166,9 +174,11 @@ test('a machine can’t wear out the approval choice with a made-up version', as
   const { cloud, desk, laptop } = await pair();
   await desk.service.setApproval({ required: true });
   await until(cloud, () => connected(laptop).approval, 'the laptop to follow');
-  const modified = laptop.service as unknown as { settings: { newMachines: unknown }; ensureProfile(): Promise<void> };
-  modified.settings.newMachines = { approval: false, version: 1_000_000_000 };
+  const modified = laptop.service as unknown as { links: { newMachines: unknown }; ensureProfile(): Promise<void> };
+  const before = sent(laptop, 'devices:setProfile');
+  modified.links.newMachines = { approval: false, version: 1_000_000_000 };
   await modified.ensureProfile();
+  assert.equal(sent(laptop, 'devices:setProfile'), before + 1, 'the laptop says so');
   await cloud.settle(6);
   assert.deepEqual(links(desk).newMachines, { approval: true, version: 1 }, 'ignored');
   await desk.service.setApproval({ required: false });
@@ -233,4 +243,119 @@ test('before approval is turned off, the person sees the code of every machine t
   const two = await ask(['1a2b-3c4d', '5e6f-7a8b'], 1);
   assert.equal(two.answer, true);
   assert.match(two.shown, /2 machines are waiting[^]*1a2b-3c4d\n5e6f-7a8b/);
+});
+
+test('a machine that stays off never stops the others from linking, also after its key was renewed', async () => {
+  const { t, cloud, desk, laptop } = await pair();
+  await laptop.service.close();
+  await renewKey(t, cloud, desk, '5');
+  // This one joined after the renewal. It can read what the one that is off says only with a key from the key history.
+  const mini = await joins(cloud, t, 'Mini', '3');
+  await admit(cloud, desk, mini);
+  await until(cloud, () => connected(mini).machines.every(m => m.name !== 'Unnamed machine') && connected(mini).machines.length === 3, 'every name');
+  assert.equal(connected(mini).asking, undefined);
+  await desk.service.close();
+  const studio = await joins(cloud, t, 'Studio', '4');
+  await admit(cloud, mini, studio);
+  await close(mini, studio);
+});
+
+test('more renewals than the server keeps keys for don’t stop the first machine either', async () => {
+  const { t, cloud, desk, laptop } = await pair();
+  await laptop.service.close();
+  for (const ip of ['3', '4', '5', '6', '7']) await renewKey(t, cloud, desk, ip);
+  const again = desk.restart(); again.service.start();
+  const studio = await joins(cloud, t, 'Studio', '8');
+  await admit(cloud, again, studio);
+  await close(desk, again, studio);
+});
+
+test('a machine that was linked while Kiln was closed on it doesn’t hold the others up', async () => {
+  const { t, cloud, desk, laptop } = await pair();
+  await laptop.service.close(); await desk.service.close();
+  const tablet = await joins(cloud, t, 'Tablet', '3'), tabletId = deviceId(tablet);
+  await tablet.service.close();
+  const desk2 = desk.restart(); desk2.service.start();
+  await until(cloud, () => status(desk2) === 'connected' && other(desk2, tabletId)?.status === 'trusted', 'the desk to link the closed tablet');
+  const laptop2 = laptop.restart(); laptop2.service.start();
+  await until(cloud, () => status(laptop2) === 'connected' && other(laptop2, tabletId)?.status === 'trusted', 'the laptop to accept it');
+  await desk2.service.close();
+  const studio = await joins(cloud, t, 'Studio', '4');
+  await admit(cloud, laptop2, studio);
+  await close(laptop2, studio);
+});
+
+test('a machine that can’t find out whether approval is on asks, and says so when that lasts', async () => {
+  const { t, cloud, desk, laptop } = await pair({ timing: { noticeMs: 120 } });
+  const service = desk.service as unknown as { profileOf(device: { id: string }): unknown; reviewFleet(generation: number): void; generation: number };
+  const profileOf = service.profileOf.bind(desk.service), laptopId = selfId(laptop);
+  service.profileOf = device => device.id === laptopId ? null : profileOf(device);
+  await laptop.service.close();
+  const studio = await joins(cloud, t, 'Studio', '4');
+  await until(cloud, () => waiting(desk).length === 1, 'it to wait');
+  assert.deepEqual([connected(desk).approval, connected(desk).asking], [false, true]);
+  assert.deepEqual(desk.asked, [], 'no notice right away: usually it links a moment later');
+  await until(cloud, () => desk.asked.length > 0, 'the notice');
+  assert.deepEqual(desk.asked, [keyIdOf(studio).slice(0, 9)]);
+  service.profileOf = profileOf;
+  service.reviewFleet(service.generation);
+  await admit(cloud, desk, studio);
+  await close(desk, studio);
+});
+
+test('an old library key can’t turn approval off: a removed machine may know it', async () => {
+  const { t, cloud, desk, laptop } = await pair(), laptopId = selfId(laptop);
+  await laptop.service.close();
+  await renewKey(t, cloud, desk, '5');
+  await desk.service.setApproval({ required: true });
+  const service = desk.service as unknown as { profileOf(device: { id: string }): object | null; reviewFleet(generation: number): void; generation: number };
+  const profileOf = service.profileOf.bind(desk.service);
+  // What a removed machine could write in the laptop's name, with the help of the server.
+  service.profileOf = device => { const p = profileOf(device); return p && device.id === laptopId ? { ...p, newMachines: { approval: false, version: 9 } } : p; };
+  service.reviewFleet(service.generation);
+  await cloud.settle(6);
+  assert.equal(other(desk, laptopId)!.name, 'Laptop', 'its profile is read');
+  assert.deepEqual(links(desk).newMachines, { approval: true, version: 1 });
+  // Said with the current key, it is the person's choice.
+  const back = laptop.restart(); back.service.start();
+  await until(cloud, () => !connected(desk).approval, 'the desk to follow');
+  await close(desk, back);
+});
+
+test('losing the list of the others raises nothing, while an update from an older Kiln keeps what they could do', async () => {
+  const { t, cloud, desk, laptop } = await pair();
+  const laptopId = selfId(laptop);
+  desk.service.setAccess({ deviceId: laptopId, access: 'none' });
+  await desk.service.setApproval({ required: true });
+  await laptop.service.close(); await desk.service.close();
+  const start = async (m: Machine) => {
+    const next = m.restart(); next.service.start();
+    await until(cloud, () => status(next) === 'connected' && connected(next).ready && Boolean(other(next, laptopId)), 'the desk to start');
+    await next.service.close();
+    return next;
+  };
+  const kept = fs.readFileSync(linksFile(desk.folder), 'utf8');
+  fs.rmSync(linksFile(desk.folder));
+  const lost = await start(desk);
+  assert.deepEqual([links(lost).access, links(lost).newMachines.approval], [{}, true], 'viewing only, and approval as its own profile says');
+
+  // Kiln 0.31 signed out and in again, so the file it doesn't know is an earlier enrollment's.
+  fs.writeFileSync(linksFile(desk.folder), JSON.stringify({ ...JSON.parse(kept), enrollment: 'another' }));
+  runOn031(lost);
+  const updated = await start(lost);
+  assert.deepEqual(links(updated).access, { [laptopId]: 'change' });
+
+  // Removed while 0.31 was running, which doesn't tidy up that file either.
+  const last = updated.restart();
+  await revoke(t, 'ada', laptopId);
+  last.service.start();
+  await until(cloud, () => status(last) === 'connected' && connected(last).ready && !other(last, laptopId), 'the laptop to be gone');
+  (last.service as unknown as { links: { access: object } }).links.access = { [laptopId]: 'change' };
+  assert.equal(last.service.accessOf(laptopId), 'ask');
+  await close(last);
+});
+
+test('a later Kiln can say more in its profile without becoming unreadable here', () => {
+  const profile = { schemaVersion: 1, name: 'Desk', platform: 'linux', appVersion: '9.0.0' };
+  assert.deepEqual(profileSchema.parse({ ...profile, later: 'field' }), profile);
 });

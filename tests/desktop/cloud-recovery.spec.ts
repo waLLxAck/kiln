@@ -103,7 +103,7 @@ test('Kiln Cloud: a locked library is recovered one allowed step at a time, then
     await expect(tile).toBeVisible();
     await page.screenshot({ path: 'test-results/cloud-recovery-locked.png' });
     await tile.getByRole('button', { name: 'Choose recovery key…' }).click();
-    await expect(page.getByText('Library recovered. Make a new recovery key if the old file might be exposed.')).toBeVisible();
+    await expect(page.getByText('Library recovered. New machines now need your approval; you can change that under “Access to this machine”. Make a new recovery key if the old file might be exposed.')).toBeVisible();
     await expect(page.locator('.cloud-locked')).toHaveCount(0);
 
     // Recovered: a machine was removed since the recovery key was made, so the card suggests a new one.
