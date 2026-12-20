@@ -78,7 +78,7 @@ function fixture(t: TestContext, options: { /** Kiln Cloud's version has another
   const original = pack(body('original')), cloud = options.ahead ? original : pack(body('cloud', 'new second'), options.changedFile);
   const variant = { base: original.revision, revision: local.revision };
   const transport = {}, calls: string[] = [], prompts: RunInput[] = [];
-  const state = { seq: 2, session: 1, now: 1000, error: false, variant: true, base: original.revision, candidate: options.candidate, prior: baseId };
+  const state = { seq: 2, session: 1, now: 1000, error: false, variant: true, base: original.revision, candidate: options.candidate, prior: baseId, libraryId, included: true, onRefresh: undefined as (() => void) | undefined };
   const info = (bundle: PortableBundle, id: string) => ({ releaseId: id, revision: bundle.revision, readable: true, prior: id === releaseId ? state.prior : null });
   const deps = {
     rpc: async (method: string, args: unknown) => { calls.push(method); return options.rpc && ['cloudLocal.compare', 'cloudLocal.compareAccept'].includes(method) ? options.rpc(method, args) : router.call(method, args); },
@@ -90,8 +90,8 @@ function fixture(t: TestContext, options: { /** Kiln Cloud's version has another
     guide: { call: async () => ({ thisDeviceId: device, setup: 'complete', localOnly: [],
       rules: { [itemId]: { variants: state.variant ? { [device]: { ...variant, base: state.base } } : {} } } }) } as unknown as GuidedSync,
     sync: {
-      view: () => ({ library: { identity: library }, rows: [{ name: 'example' }] }), libraryId: () => libraryId,
-      refreshLocal: async () => { calls.push('refreshLocal'); },
+      view: () => ({ library: { identity: library }, rows: [{ itemId, name: 'example', included: state.included }] }), libraryId: () => state.libraryId,
+      refreshLocal: async () => { calls.push('refreshLocal'); state.onRefresh?.(); },
       call: async (method: string) => { calls.push(method); },
       history: async () => ({ seq: state.seq, tip: state.candidate ? info(original, baseId) : info(cloud, releaseId),
         withdrawn: false, problems: 0, candidates: state.candidate ? [info(cloud, releaseId)] : [],
@@ -429,4 +429,18 @@ test('isolated Cloud release history verifies the original and incoming bundles 
   assert.equal(desktop.row(itemId).cloud.current?.revision, remote);
   assert.equal(desktop.row(itemId).local?.revision, wb.getItem(itemId).revision);
   assert.equal(desktop.row(itemId).local?.status, 'captured');
+});
+
+test('a library switch during refreshLocal skips follow-up keep and include calls', async t => {
+  for (const mode of ['copy', 'cloud'] as const) {
+    const f = fixture(t);
+    f.state.variant = false;
+    f.state.included = false;
+    f.state.onRefresh = () => { f.state.libraryId = 'e'.repeat(64); };
+    const view = await f.compare();
+    const saved = await f.save(view.token, { mode });
+    assert.equal(mode === 'cloud' ? saved.itemId === f.itemId : saved.itemId !== f.itemId, true);
+    assert.ok(f.calls.includes('refreshLocal'));
+    assert.ok(!f.calls.includes('cloudSync.include'));
+  }
 });

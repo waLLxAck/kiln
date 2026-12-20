@@ -32,10 +32,15 @@ test('a draft that only needs approving says so wherever it is listed, and a ski
   paused.included = false; paused.local!.revision = 'b'.repeat(64);
   guide.rules.combined.variants[self] = { base: 'd'.repeat(64), revision: 'b'.repeat(64) };
   guide.needsReview = [{ itemId: 'received', title: 'Taken from Cloud', action: 'receive', revision: null, targetIds: [], detail: '', problem: 'Saved here from Kiln Cloud. Approve it to use it.', review: 'incoming' }];
-  const rows = new Map([received, combined, paused].map(row => [row.itemId, row])), activity = cloudActivity(guide, rows);
-  assert.deepEqual([[...activity.held].sort(), activity.conflicts.size, activity.updates.size, activity.summary], [['combined', 'received'], 0, 0, '2 to review']);
+  const pendingDraft = skill('pending-draft', 'Pending draft', 'both');
+  guide.rules['pending-draft'] = rule({ pending: true }); pendingDraft.approveIn = 'review';
+  guide.pending = ['pending-draft', 'ready'];
+  const ready = skill('ready', 'Ready', 'both'); guide.rules.ready = rule({ pending: true });
+  const rows = new Map([received, combined, paused, pendingDraft, ready].map(row => [row.itemId, row])), activity = cloudActivity(guide, rows);
+  assert.deepEqual([...readyBatch(guide, rows)], ['ready']);
+  assert.deepEqual([[...activity.held].sort(), activity.conflicts.size, activity.updates.size, [...activity.pending], activity.summary], [['combined', 'pending-draft', 'received'], 0, 0, ['ready'], '3 to review · 1 ready']);
   assert.deepEqual([received, combined, paused].map(row => deviceStatus(guide, row, self).label), ['To approve', 'To approve', 'Paused']);
-  assert.deepEqual(guideItems([...rows.values()], guide).map(item => [item.row.itemId, item.group, item.review]), [['received', 'blocked', 'incoming'], ['combined', 'blocked', undefined], ['paused', 'private', undefined]]);
+  assert.deepEqual(guideItems([...rows.values()].slice(0, 3), guide).map(item => [item.row.itemId, item.group, item.review]), [['received', 'blocked', 'incoming'], ['combined', 'blocked', undefined], ['paused', 'private', undefined]]);
   guide.localOnly = ['received']; guide.needsReview = [];
   assert.ok(!cloudActivity(guide, rows).held.has('received'), 'Local only skills stay private');
 });

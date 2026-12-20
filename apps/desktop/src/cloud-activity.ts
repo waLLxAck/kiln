@@ -8,9 +8,9 @@ export const countLabel = (count: number, label: string) => count + ' ' + label 
 export function readyBatch(guide: GuideState, rows: Map<string, SyncRow>) {
   const conflicts = new Set(guide.conflicts);
   return new Set(guide.pending.filter(id => {
-    const release = rows.get(id)?.cloud;
+    const row = rows.get(id), release = row?.cloud;
     return release?.state === 'current' && release.current?.readable && !release.candidates.length &&
-      !release.problems && !conflicts.has(id);
+      !release.problems && !conflicts.has(id) && !row?.approveIn;
   }));
 }
 
