@@ -1,6 +1,6 @@
 {
   "name": "@kiln/account",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "private": true,
   "type": "module",
   "description": "Kiln Cloud account site: sign-in, device enrollment approval and revocation",
