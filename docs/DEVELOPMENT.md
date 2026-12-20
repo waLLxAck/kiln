@@ -116,7 +116,7 @@ Verification: `npm test`, `npm run build`, and `npx playwright test tests/deskto
 
 ## Kiln Cloud
 
-The stable 0.31.0 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
+The stable 0.31.1 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
 
 Hosted [sign-in](GUIDE.md#link-two-machines) returns from the system browser to the running desktop on the same computer for confirmation. **Use a code instead** starts a separate request. Saved servers take precedence over the release default and keep using codes, as does Kiln 0.26.0.
 
