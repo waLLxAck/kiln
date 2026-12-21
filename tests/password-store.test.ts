@@ -102,12 +102,12 @@ test('the first keyring check says once which store Electron picked, and nothing
 test('the sidebar keeps its Kiln Cloud button while this machine’s keys are kept but can’t be read', () => {
   const render = (state: CloudState | null) => renderToString(createElement(CloudQuick, { state, error: '', machines: () => {}, onSaved: async () => {} }));
   const locked = render({ status: 'unavailable', reason: 'No keyring was found.', stored: true });
-  assert.match(locked, /aria-label="Kiln Cloud sync status"/);
+  assert.match(locked, /aria-label="Kiln Cloud sync status: Keys locked\. Opens Machines"/, 'a screen reader hears the state too');
   assert.match(locked, /Keys locked/);
   assert.match(locked, /data-attention="true"/);
   assert.match(locked, /title="No keyring was found\."/);
   assert.doesNotMatch(locked, /aria-haspopup/, 'it opens Machines, where Try again and Forget… are');
-  assert.match(render({ status: 'recovery', reason: 'Kiln couldn’t decrypt them.' }), /Keys can’t be read/);
+  assert.match(render({ status: 'recovery', reason: 'Kiln couldn’t decrypt them.' }), /aria-label="Kiln Cloud sync status: Keys can’t be read\. Opens Machines"/);
   // Nothing is kept: the sidebar offers Connect to Kiln Cloud instead (Cloud.tsx canSignIn).
   assert.equal(render({ status: 'unavailable', reason: 'No keyring was found.', stored: false }), '');
   assert.equal(render({ status: 'signedOut' }), '');

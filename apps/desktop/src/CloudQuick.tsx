@@ -46,8 +46,9 @@ export function CloudQuick({ state, error, machines, onSaved, onResolve, onOpenI
 
   // Keys kept on this machine that can't be read now: say so instead of disappearing. Machines has Try again and Forget….
   if (state && ((state.status === 'unavailable' && state.stored) || state.status === 'recovery')) {
-    return <button className="nav-item cloud-quick" aria-label="Kiln Cloud sync status" data-attention title={state.reason} onClick={machines}>
-      <CloudOff size={17} /><span>Kiln Cloud<small>{state.status === 'recovery' ? 'Keys can’t be read' : 'Keys locked'}</small></span><TriangleAlert />
+    const label = state.status === 'recovery' ? 'Keys can’t be read' : 'Keys locked';
+    return <button className="nav-item cloud-quick" aria-label={`Kiln Cloud sync status: ${label}. Opens Machines`} data-attention title={state.reason} onClick={machines}>
+      <CloudOff size={17} /><span>Kiln Cloud<small>{label}</small></span><TriangleAlert />
     </button>;
   }
   if (!state || !('account' in state)) return null;
