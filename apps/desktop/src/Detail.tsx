@@ -124,8 +124,13 @@ export function Detail({ jobs, detail, snapshot, providers, sameTitle, installat
   const shelved = ['archived', 'rejected'].includes(item.status);
 
   const openItem = () => void perform(() => api('desktop.openItem', { id: item.id }));
-  // CodeMirror loads on first use, so focus it once it is on screen (tried for about a second).
-  const focusEditor = (tries = 20) => { const content = document.querySelector<HTMLElement>('.item-code .cm-content'); if (content) content.focus(); else if (tries > 0) setTimeout(() => focusEditor(tries - 1), 50); };
+  // CodeMirror loads on first use, so focus it once it is on screen (tried for about a second), unless one of the editor's fields
+  // was picked meanwhile: what is typed there stays there.
+  const focusEditor = (tries = 20) => {
+    const active = document.activeElement;
+    if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && active.closest('.item-editor')) return;
+    const content = document.querySelector<HTMLElement>('.item-code .cm-content'); if (content) content.focus(); else if (tries > 0) setTimeout(() => focusEditor(tries - 1), 50);
+  };
   const startEdit = () => { setView('content'); draft.start(); requestAnimationFrame(() => focusEditor()); };
   // The grid has its own run bar (and Run options… for the full dialog), so Test only opens it.
   const test = () => setView('tests');

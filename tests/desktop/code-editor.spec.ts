@@ -103,8 +103,16 @@ test('item editor: CodeMirror with live checks, Ctrl+F/H/S, bundled text files, 
     await expect(page.locator('.item-editor')).toHaveCount(0);
     expect(await page.evaluate(id => localStorage.getItem(`kiln-draft:${id}`), skill.id)).toBeNull();
 
+    // A field picked before the content editor takes the focus keeps it, so what is typed there stays there.
+    await page.evaluate(async () => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Edit text"]')!.click();
+      for (let n = 0; n < 5; n++) await Promise.resolve();
+      document.querySelector<HTMLInputElement>('.item-editor input[name="title"]')!.focus();
+      // Past the frame the editor takes the focus in, and the retries while it loads.
+      await new Promise(resolve => setTimeout(resolve, 200));
+    });
+    await expect(form.getByLabel('Title', { exact: true })).toBeFocused();
     // Every field is kept in the private draft and comes back after switching items; the library marks the draft.
-    await page.getByRole('button', { name: 'Edit text', exact: true }).click();
     await form.getByLabel('Title', { exact: true }).fill('Renamed in the draft');
     await form.getByLabel('Tags', { exact: true }).fill('alpha, beta');
     await form.getByLabel('Collection', { exact: true }).fill('Work');
