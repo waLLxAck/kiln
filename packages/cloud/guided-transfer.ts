@@ -125,7 +125,7 @@ export class GuidedTransfer implements GuideTransfers {
           const preview = await sync.incomingPreview(itemId, head.releaseId, authorize);
           authorize();
           check(preview.release.current && preview.revision === revision && preview.name === name && preview.library.match === 'same');
-          check(!preview.nameConflicts.length, 'Another skill uses this folder name. Compare them individually.');
+          check(!preview.nameConflicts.length, 'Another approved skill here uses this folder name. Consolidate them in Library, or rename one.');
           check(!preview.blocked.length && !preview.problems.length, 'Review this incoming version individually.');
           // Approving this exact version here was its review, scripts and all: installing it needs no second look.
           if (!(preview.state === 'current' && row.local?.approved === revision)) {

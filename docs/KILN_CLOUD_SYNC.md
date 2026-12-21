@@ -37,7 +37,9 @@ authorized manual reports and publications can continue while setup is deferred.
 4. Review the exact revisions, actions, destinations and warnings. **Confirm and sync** applies eligible
    changes, saves defaults and permissions, replaces the [manual reporting choice](KILN_CLOUD_INVENTORY.md)
    and turns off legacy **Publish future approvals** for this library. Check **Cloud sync results** for each skill.
-   Review blocked items individually in **Machines → Skills in Kiln Cloud**.
+   Skills listed under **Review first** offer the step that settles each one, here or later in **Manage sync**.
+   Another skill approved or installed here under the same folder name holds that folder: consolidate or rename one first.
+   A draft never approved holds none.
 
 One machine can start up to [60 uploads per minute](../packages/protocol/releases.ts). If a large batch
 hits the limit, completed uploads stay in Cloud. Wait a minute and review only the remaining skills in
@@ -50,7 +52,7 @@ smaller batches.
 | Assign | Save the indicated machine choices. A Core install on a peer may still await dispatch |
 | Skip here | Keep local files. Record the local choice or assignment exception where applicable |
 | Remove here | Remove only the reviewed, unchanged installations Kiln owns |
-| Blocked | Leave the skill for individual review. Other eligible changes can proceed |
+| Review first | Leave the skill as it is. Its row offers the step that settles it (its Publish review, its incoming review, Resolve for a copy in the way, or Library); setup checks the plan again afterwards. Other eligible changes can proceed |
 
 ## Status and assignments
 

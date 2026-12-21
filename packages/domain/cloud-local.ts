@@ -757,9 +757,8 @@ export class CloudLocal {
       if (state === 'draft-conflict') blocked.push(block('LOCAL_DRAFT_CONFLICT', 'This skill has a draft here that is not approved. Approve or restore it first; it won’t be replaced.'));
     }
     if (blocked.length && state !== 'draft-conflict') state = 'blocked';
-    const facts = factsCache(this.wb);
-    const others = this.wb.listItems().filter(i => i.id !== bundle.item && i.kind === 'skill').filter(i => { try { return facts.get(i).name === bundle.name; } catch { return false; } });
-    facts.save();
+    const others = this.sameName(bundle.item, bundle.name);
+    factsCache(this.wb).save();
     const after: Record<string, string> = { 'SKILL.md': Buffer.from(bundle.authoring.content).toString('base64'), ...bundle.authoring.files };
     const before: Record<string, string> = base ? { 'SKILL.md': Buffer.from(base.content).toString('base64'), ...base.files } : {};
     const text = (b64: string | undefined) => { if (b64 === undefined) return null; const t = Buffer.from(b64, 'base64').toString('utf8'); return t.length > DIFF_TEXT_LIMIT ? `${t.slice(0, DIFF_TEXT_LIMIT)}\n… truncated for display` : t; };
@@ -874,10 +873,16 @@ export class CloudLocal {
     return !this.approvalOf(itemId, revision) && this.wb.approvals(true).some(a =>
       a.itemId === itemId && a.revision === revision && a.trust === 'local' && a.revokedAt);
   }
-  private nameTaken(itemId: string, name: string) {
+  private nameTaken(itemId: string, name: string) { return this.sameName(itemId, name).length > 0; }
+  /**
+   * Other skills here that hold this folder name: ones approved (on any machine) or installed by Kiln. A draft never approved
+   * can't be installed, so it holds no folder. It is often an older import of the same skill, which Library flags as a duplicate.
+   */
+  private sameName(itemId: string, name: string) {
     const facts = factsCache(this.wb);
-    return this.wb.listItems().some(i => {
-      if (i.id === itemId || i.kind !== 'skill') return false;
+    const holders = new Set([...this.wb.approvals().map(a => a.itemId), ...this.deployments.receipts().map(r => r.itemId)]);
+    return this.wb.listItems().filter(i => {
+      if (i.id === itemId || i.kind !== 'skill' || !holders.has(i.id)) return false;
       try { return facts.get(i).name === name; } catch { return false; }
     });
   }

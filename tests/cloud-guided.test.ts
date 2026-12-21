@@ -1716,3 +1716,28 @@ test('an edit approved here on top of the Kiln Cloud version is newer here, not 
   assert.equal(b.row(id).relation, 'same');
   await until(cloud, () => /Mine/.test(fs.readFileSync(a.copy('ahead'), 'utf8')), 'the edit to reach the other machine');
 });
+
+test('a draft of the same skill never approved here holds no folder name: the approved one publishes and installs, and an approved one still waits', async t => {
+  const { a, b, cloud } = await pair(t);
+  await a.choose([], true);
+  const id = a.create('shared-skill');
+  // An older import of the same skill, never approved: Kiln can't install it, so it doesn't hold the folder.
+  a.create('shared-skill', false);
+  const pending = await a.approved(id, 'core');
+  assert.equal(a.row(id).cloud.state, 'current');
+  await b.join();
+  const draft = b.create('shared-skill', false);
+  await b.choose([], true);
+  await a.call('dispatch', { version: pending.version, confirm: true });
+  b.guide.cloudChanged();
+  await until(cloud, () => fs.existsSync(b.copy('shared-skill')), 'the second machine to install it', 8000);
+  // Approved here, the other skill could be installed under that name too: the two need sorting out first.
+  approve(b.wb, draft);
+  a.change(id, 'Read it twice.');
+  await a.approved(id, 'publish');
+  let state = await b.refresh();
+  await until(cloud, async () => (state = await b.refresh()).needsReview.length > 0, 'the update to wait on the second machine', 8000);
+  assert.deepEqual(state.needsReview.map(s => [s.itemId, s.problem]),
+    [[id, 'Another approved skill here uses this folder name. Consolidate them in Library, or rename one.']]);
+  assert.doesNotMatch(fs.readFileSync(b.copy('shared-skill'), 'utf8'), /Read it twice/);
+});

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronsRight, Cloud, Loader2, ShieldCheck } from 'lucide-react';
-import type { GuidePreview, GuidePreviewInput, GuideSettings, GuideState } from '../../../packages/cloud/guided-contract';
+import type { GuidePreview, GuidePreviewInput, GuideSettings, GuideState, GuideStep } from '../../../packages/cloud/guided-contract';
 import type { SyncTarget, SyncView } from '../../../packages/cloud/sync';
 import type { MachineAccess } from '../../../packages/cloud/machine-access';
 import type { Installation, Snapshot } from '../../../packages/protocol/schema';
@@ -11,7 +11,7 @@ import { SkillCloud } from './CloudSkillApproval';
 import { GuidedLocations, hasDestinations, initialDestinations, prepareDestinations, type DestinationSelection } from './GuidedLocations';
 import { GuidedSkills } from './GuidedSkills';
 import { guideChanged, guideError, GuideOutcomes } from './GuidedStatus';
-import { guideChoices, guideItems, initialPicks, type GuideItem, type Picks } from './guided-model';
+import { copyIssues, guideChoices, guideItems, initialPicks, type GuideItem, type Picks } from './guided-model';
 import { allowsLess, accessText, AccessSelect } from './MachineAccess';
 import './guided-setup.css';
 
@@ -95,9 +95,12 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     catch (failure) { setError(guideError(failure)); }
     finally { setBusy(''); }
   };
-  /** `previous`: check again in place after resolving a copy, keeping the folders, preferences and every choice still offered. */
-  const load = async (previous?: Draft) => {
-    setPreview(undefined); setExpired(false);
+  /**
+   * `previous`: check again in place after resolving a copy, keeping the folders, preferences and every choice still offered.
+   * `keep`: the review stays on screen meanwhile; its plan is made again right after.
+   */
+  const load = async (previous?: Draft, keep = false) => {
+    if (!keep) { setPreview(undefined); setExpired(false); }
     const guide = await api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 });
     if (!active.current) return;
     if (guide.setup === 'unavailable') throw new Error(guide.problem || 'Cloud sync isn’t available. Check your connection and try again.');
@@ -112,12 +115,27 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     const picks = Object.fromEntries(items.map(({ row, group }) => [row.itemId,
       groups.get(row.itemId) === group && previous?.picks[row.itemId] || fresh[row.itemId]]));
     const access = { ...initialAccess(connection, guide.setup !== 'complete'), ...previous?.access };
-    setDraft({ guide, view, items, settings, locations, picks, access });
+    const next: Draft = { guide, view, items, settings, locations, picks, access };
+    setDraft(next);
     if (!previous || joining) {
       setJoin(view.library.adoptable.length === 1 ? view.library.adoptable[0].library : '');
       setStage(joining ? 'join' : 'skills');
     }
     guideChanged();
+    return joining ? undefined : next;
+  };
+  /** After a dialog over setup closes: read the skills again in place and, on the review, make the plan again with what it settled. */
+  const again = async (current: Draft | undefined) => {
+    setBusy('Checking skills and folders…');
+    const reviewing = stage === 'review';
+    try {
+      const next = await load(current, reviewing);
+      if (next && reviewing && active.current) await plan(next);
+    } catch (failure) {
+      // The plan on screen no longer matches what was just changed: it can't be confirmed.
+      if (reviewing) setPreview(undefined);
+      throw failure;
+    }
   };
   // Setup stays still from the click until the list is read again, so a choice made while the copy opens isn't replaced by `draft`.
   const resolve = (itemId: string, targetId: string) => {
@@ -125,13 +143,12 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     return run('Opening the copy…', async () => {
       await onResolve(itemId, targetId);
       if (!active.current) return;
-      setBusy('Checking skills and folders…');
-      await load(draft);
+      await again(draft);
     });
   };
   const retry = () => {
     setDraft(undefined);
-    void run('Checking Kiln Cloud…', load);
+    void run('Checking Kiln Cloud…', async () => { await load(); });
   };
   const cloudReviews = useContext(SkillCloud);
   /** Like `resolve`: the review opens over setup, which checks again in place when it closes. */
@@ -140,8 +157,7 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     return run(label, async () => {
       await open();
       if (!active.current) return;
-      setBusy('Checking skills and folders…');
-      await load(draft);
+      await again(draft);
     });
   };
   useEffect(() => {
@@ -179,24 +195,27 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
     setDraft(undefined); setJoin('');
     await load();
   });
-  const review = (current: Draft) => void run('Checking skills and folders…', async () => {
+  /** Prepares the chosen folders and asks for the plan to confirm. */
+  async function plan(current: Draft) {
     const targetIds = await prepareDestinations(current.locations, current.view.targets);
     if (!active.current) return;
     const settings = { ...current.settings, targetIds };
+    const setup = current.guide.setup !== 'complete', choices = guideChoices(current.items, current.picks, current.guide);
     const updateSettings = setup || !choices.length || JSON.stringify(settings) !== JSON.stringify(current.guide.settings);
     const input: GuidePreviewInput = { version: current.guide.version, setup: updateSettings, choices, settings };
-    const plan = await api<GuidePreview>('cloudGuide.preview', input);
+    const proposed = await api<GuidePreview>('cloudGuide.preview', input);
     if (!active.current) return;
     // Preparing new folders enrolls them locally. The preview refreshes the catalog with their exact target IDs.
     const view = await api<SyncView>('cloudSync.state', {}, { timeoutMs: 20_000 });
     if (view.status !== 'ready' || view.error || view.readOnly || view.library.identity !== current.view.library.identity ||
-      plan.settings.targetIds.some(id => !view.targets.some(t => t.targetId === id))) throw new Error('The library or folders changed. Check again.');
+      proposed.settings.targetIds.some(id => !view.targets.some(t => t.targetId === id))) throw new Error('The library or folders changed. Check again.');
     // A folder scan can discover drafts. Keep them visible without adding them to the plan or resetting the selection.
     const discovered = guideItems(view.rows.filter(r => !current.picks[r.itemId] && r.local && !r.local.approved), current.guide);
     const picks = { ...current.picks, ...initialPicks(discovered, current.guide, true) };
     setDraft({ ...current, view, items: [...current.items, ...discovered], picks });
-    setPreview(plan); setExpired(false); setStage('review');
-  });
+    setPreview(proposed); setExpired(false); setStage('review');
+  }
+  const review = (current: Draft) => void run('Checking skills and folders…', () => plan(current));
   /**
    * What the other machines may do here. `less`: only what takes something away. That goes first, so this machine reports and
    * applies nothing in between that the person just ruled out. The rest comes after the plan, so what was confirmed is applied first.
@@ -260,7 +279,13 @@ function GuideDialog({ cloud, connection, snapshot, installations, refresh, onOp
           <p className="guide-note"><ShieldCheck size={16} />{inventory}</p>
           <p className="guide-footnote">Review saves these folders in Kiln and may scan them locally, even if you finish later. Publishing, assignments and installs wait for confirmation.</p>
         </>}
-        {draft && stage === 'review' && (preview || applying) && <Review connection={connection} draft={draft} plan={(preview ?? applying)!} />}
+        {draft && stage === 'review' && (preview || applying) && <Review connection={connection} draft={draft} plan={(preview ?? applying)!}
+          settle={preview && !busy ? {
+            publish: itemId => void reviewed('Waiting for the Publish review…', () => cloudReviews.publish({ itemId })),
+            review: itemId => void reviewed('Waiting for the review…', () => cloudReviews.review(itemId)),
+            resolve: onResolve ? (itemId, targetId) => void resolve(itemId, targetId) : undefined,
+            inspect: onOpenItem ? leave : undefined,
+          } : undefined} />}
         {stage === 'review' && !preview && error && <p>Check again to see which changes were saved before trying another sync.</p>}
       </div>
       {busy && !loading && <p role="status" className="guide-working"><Loader2 className="spin" size={14} /> {progress?.total
@@ -338,7 +363,22 @@ function folders(ids: string[], targets: SyncTarget[]) {
     return target ? `${target.label} (${target.place})` : 'Unavailable folder';
   }).join(', ');
 }
-function Review({ connection, draft, plan }: { connection: Connected; draft: Draft; plan: GuidePreview }) {
+/** What settles a skill the plan leaves out, each opened over setup, which then makes the plan again. */
+type Settle = {
+  publish: (itemId: string) => void; review: (itemId: string) => void;
+  resolve?: (itemId: string, targetId: string) => void; inspect?: (itemId: string) => void;
+};
+/** The one next step for a skill left out of the plan: its own review first, then the copy in the way, else the skill in Library. */
+function Settle({ step, view, settle }: { step: GuideStep; view: SyncView; settle: Settle }) {
+  const row = view.rows.find(r => r.itemId === step.itemId);
+  const copy = row && copyIssues(row)[0];
+  if (step.review === 'publish') return <button className="text-button" title="Check every file of the version approved here, then publish it" onClick={() => settle.publish(step.itemId)}>Review and publish…</button>;
+  if (step.review === 'incoming') return <button className="text-button" title="Check every file and change of the Kiln Cloud version, then approve it here" onClick={() => settle.review(step.itemId)}>Review…</button>;
+  if (copy && settle.resolve) return <button className="text-button" title="Compare this copy with the approved version, then keep, replace or remove it" onClick={() => settle.resolve!(copy.itemId, copy.targetId)}>Resolve…</button>;
+  if (row?.local && !row.local.deleted && settle.inspect) return <button className="text-button" onClick={() => settle.inspect!(step.itemId)}>Open in Library</button>;
+  return null;
+}
+function Review({ connection, draft, plan, settle }: { connection: Connected; draft: Draft; plan: GuidePreview; settle?: Settle }) {
   const { guide, view } = draft;
   const blocked = plan.steps.filter(step => step.problem);
   const changes = plan.steps.filter(step => !step.problem && step.action !== 'skip');
@@ -357,7 +397,8 @@ function Review({ connection, draft, plan }: { connection: Connected; draft: Dra
     </div>
     {!guide.writeTrust && <p className="guide-warning guide-footnote">This build requires local confirmation for updates, installs and removals.</p>}
     <p className="guide-footnote">Machines that can view this one automatically receive encrypted status reports for Cloud-managed skills only.</p>
-    <h4>{changes.length} ready · {blocked.length} blocked · {plan.steps.length - changes.length - blocked.length} skipped</h4>
+    <h4>{changes.length} ready · {blocked.length} to review first · {plan.steps.length - changes.length - blocked.length} skipped</h4>
+    {blocked.length > 0 && <p className="guide-footnote">Confirm and sync applies what’s ready. The skills to review first stay as they are until you settle them, here or later in Manage sync.</p>}
     {!changes.length && <p>Confirm to save your preferences and any exclusions.</p>}
     {changes.some(step => plan.rules[step.itemId]?.pending) && <p className="guide-footnote">New Core skills wait for <b>Sync all machines</b> before other computers install them.</p>}
     <ul className="guide-results" aria-label="Changes to confirm">
@@ -365,7 +406,7 @@ function Review({ connection, draft, plan }: { connection: Connected; draft: Dra
         const rule = plan.rules[step.itemId];
         const assigned = rule?.scope === 'selected' ? guide.devices.filter(d => rule.included.includes(d.id)) : [];
         return <li key={step.itemId}>
-          <span className={step.problem ? 'guide-warning' : 'guide-action'}>{step.problem ? 'Blocked' : actionNames[step.action]}</span>
+          <span className={step.problem ? 'guide-warning' : 'guide-action'}>{step.problem ? 'Review first' : actionNames[step.action]}</span>
           <div className="guide-description">
             <strong><bdi>{step.title}</bdi> {step.revision && <code title={step.revision}>{step.revision.slice(0, 8)}</code>}</strong>
             <span>{step.detail}</span>
@@ -373,6 +414,7 @@ function Review({ connection, draft, plan }: { connection: Connected; draft: Dra
             {!!step.targetIds.length && <small>{folders(step.targetIds, view.targets)}</small>}
             {!step.problem && step.action !== 'skip' && step.action !== 'remove' && rule && <small>{rule.scope === 'core' ? 'Core' : 'Selected machines'}{assigned.length ? ' · ' + assigned.map(d => d.label + (d.online ? '' : ' (offline)')).join(', ') : ''}</small>}
           </div>
+          {step.problem && settle && <Settle step={step} view={view} settle={settle} />}
         </li>;
       })}
     </ul>

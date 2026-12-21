@@ -357,7 +357,9 @@ test('scripts, native code, secrets, changed invocation and name collisions wait
     assert.equal((await send.apply(blocked, allow)).ok, false);
   }
   for (const id of [script, binary, permission, flags, collision]) await publish(a, id);
+  // Approved here, so it holds the folder name (a draft never approved holds none, see cloud-guided.test.ts).
   const own = b.wb.create({ title: 'Mine', kind: 'skill', content: skill('collision', 'My private copy.') });
+  approve(b.wb, own.id);
   await join();
   for (const id of [script, binary, collision, permission]) {
     const blocked = await receive.preview(request(b, 'receive', id, true), allow);
