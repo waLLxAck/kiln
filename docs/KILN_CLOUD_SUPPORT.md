@@ -60,6 +60,7 @@ If **Retry cleanup** appears, check local file permissions and retry. This only 
 - **Can't connect to Kiln Cloud** because the clock is off by more than 15 minutes. Turn on automatic time, then **Check again**.
 - **The machine joined the wrong account.** Kiln shows **Approved for** with that account's masked address. Remove the machine on that account's site, or sign out on the machine, and add it again while signed in to the right account.
 - **Kiln won't add the machine** on Linux without a working keyring: it refuses to keep keys in plain text. Set up a Secret Service or KWallet keyring first.
+- **Kiln Cloud keys are locked on Hyprland, Sway, i3 or LXQt, though GNOME Keyring is running.** Electron finds no keyring on desktops it doesn't recognise. Since 0.31.4 Kiln uses the Secret Service there by itself. Before 0.31.4 it needed `--password-store=gnome-libsecret` on the command line, and an update's restart left that out: quit Kiln, start it from its launcher, then **Try again**. If you keep your secrets in KWallet instead, put `{ "linuxPasswordStore": "kwallet6" }` in `~/.kiln/desktop-settings.json` and restart Kiln.
 
 ## Something went stale
 

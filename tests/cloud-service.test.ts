@@ -87,6 +87,7 @@ test('Kiln refuses to add a machine without protected storage, before any networ
   assert.match(fake('unknown').unavailable() ?? '', /keyring/);
   assert.equal(fake('gnome_libsecret').unavailable(), null);
   assert.equal(fake('kwallet6').unavailable(), null);
+  assert.match(fake('gnome_libsecret', false).unavailable() ?? '', /keyring/, 'a Secret Service that doesn’t answer');
   assert.match(electronSecretBox({ isEncryptionAvailable: () => false, encryptString: s => Buffer.from(s), decryptString: b => b.toString() }, 'darwin').unavailable() ?? '', /protected storage/);
   assert.equal(electronSecretBox({ isEncryptionAvailable: () => true, encryptString: s => Buffer.from(s), decryptString: b => b.toString() }, 'win32').unavailable(), null);
 });

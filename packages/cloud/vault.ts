@@ -77,15 +77,29 @@ export type VaultLoad =
  * Electron's safeStorage as a SecretBox. On Linux, `getSelectedStorageBackend()` names the store; `basic_text` (and `unknown`)
  * mean no real protection, so Kiln refuses them.
  */
-export function electronSecretBox(safeStorage: { isEncryptionAvailable(): boolean; encryptString(text: string): Buffer; decryptString(data: Buffer): string; getSelectedStorageBackend?(): string }, platform = process.platform): SecretBox {
+export function electronSecretBox(safeStorage: { isEncryptionAvailable(): boolean; encryptString(text: string): Buffer; decryptString(data: Buffer): string; getSelectedStorageBackend?(): string }, platform = process.platform,
+  log?: (event: string, fields: Record<string, unknown>) => void): SecretBox {
+  // The first check also says, once, which store Electron picked: Kiln reads the keyring only when it needs it.
+  let logged = !log;
+  const check = () => {
+    // On Linux Kiln asks for the Secret Service where Chromium would pick no keyring (apps/desktop/password-store.ts), so a
+    // keyring that doesn't answer shows up here as unavailable encryption, not as `basic_text`. Both mean no keyring.
+    const keyring = 'No keyring was found (GNOME Keyring, KWallet or another Secret Service). Kiln won’t store this machine’s keys without one.';
+    if (!safeStorage.isEncryptionAvailable()) return platform === 'linux' ? keyring : 'This computer has no protected storage for secrets, so Kiln can’t keep this machine’s keys safe.';
+    if (platform === 'linux') {
+      const backend = safeStorage.getSelectedStorageBackend?.() ?? 'unknown';
+      if (backend === 'basic_text' || backend === 'unknown') return keyring;
+    }
+    return null;
+  };
   return {
     unavailable() {
-      if (!safeStorage.isEncryptionAvailable()) return 'This computer has no protected storage for secrets, so Kiln can’t keep this machine’s keys safe.';
-      if (platform === 'linux') {
-        const backend = safeStorage.getSelectedStorageBackend?.() ?? 'unknown';
-        if (backend === 'basic_text' || backend === 'unknown') return 'No keyring was found (GNOME Keyring, KWallet or another Secret Service). Kiln won’t store this machine’s keys without one.';
+      const reason = check();
+      if (!logged) {
+        logged = true;
+        log!('keyring.checked', { available: reason === null, ...(platform === 'linux' ? { backend: safeStorage.getSelectedStorageBackend?.() ?? 'unknown' } : {}) });
       }
-      return null;
+      return reason;
     },
     encrypt: text => safeStorage.encryptString(text),
     decrypt: data => safeStorage.decryptString(data),

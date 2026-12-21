@@ -162,6 +162,9 @@ span.cloud-warn { display: inline-flex; align-items: center; gap: 4px; margin: 0
 .fleet-machine.cloud-add:hover { border-color: var(--accent); background: var(--panel); }
 .fleet-machine.cloud-add:focus-visible { outline: 2px solid var(--ring); }
 .fleet-machine.cloud-pending { gap: 10px; padding: 6px 14px 6px 8px; border-style: dashed; }
+/* A long reason (why the keys are locked) wraps, so Try again and Forget… stay on screen. */
+.fleet-machine.cloud-pending .fleet-machine-text { flex: 1 1 auto; }
+.fleet-machine.cloud-pending .fleet-machine-text small { white-space: normal; }
 .cloud-notice { display: flex; align-items: center; gap: 8px; flex-basis: 100%; margin: 0 2px; }
 .cloud-notice .icon-button { width: 22px; height: 22px; }
 .cloud-code { margin: 6px 0 14px; text-align: center; font: 600 34px/1.2 var(--mono, ui-monospace, monospace); letter-spacing: .12em; color: var(--text); padding: 14px; border-radius: var(--r-lg); background: var(--subtle); border: 1px solid var(--line); user-select: all; }

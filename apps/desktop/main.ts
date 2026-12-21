@@ -41,7 +41,13 @@ import { ReleaseError } from '../../packages/cloud/releases';
 import { CloudRemote } from '../../packages/cloud/remote';
 import { RemoteWriteController } from '../../packages/domain/cloud-gate';
 import { confirmRemote } from './remote-dialogs';
+import { desktopSettingsFile, linuxPasswordStore, readPasswordStorePreference } from './password-store';
 
+// Before the app is ready: the keyring safeStorage uses on Linux. The Secret Service where Chromium would use none (password-store.ts).
+const keyring = process.platform === 'linux' ? linuxPasswordStore(process.env,
+  app.commandLine.hasSwitch('password-store') ? app.commandLine.getSwitchValue('password-store') : null,
+  readPasswordStorePreference(desktopSettingsFile(privateRoot()))) : null;
+if (keyring?.append) app.commandLine.appendSwitch('password-store', keyring.append);
 protocol.registerSchemesAsPrivileged([{ scheme: 'kiln', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 if (process.env.KILN_LOCAL || process.env.KILN_DESKTOP_DATA) {
   const isolatedUserData = process.env.KILN_DESKTOP_DATA ?? path.join(process.env.KILN_LOCAL!, 'desktop');
@@ -554,6 +560,8 @@ if (singleInstance) void app.whenReady().then(async () => {
   let cloudNotice: ReturnType<typeof setTimeout> | undefined;
   const notifyCloud = () => { clearTimeout(cloudNotice); cloudNotice = setTimeout(() => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('kiln:cloud-changed'); }, 100); };
   const cloudFolder = path.join(privateRoot(), 'cloud');
+  // One for every Cloud client. It logs the keyring Electron picked when Kiln first needs it, so a locked keyring never prompts at start.
+  const secrets = electronSecretBox(safeStorage, process.platform, log);
   connection = new CloudConnection(cloudFolder, process.env, buildInfo().cloud, log);
   const server = connection.view();
   let trustedBuild = false, checkingBuild = false;
@@ -579,7 +587,7 @@ if (singleInstance) void app.whenReady().then(async () => {
     }
   };
   cloud = new CloudService({
-    config: connection.active, folder: cloudFolder, box: electronSecretBox(safeStorage),
+    config: connection.active, folder: cloudFolder, box: secrets,
     transport: convexTransport, openUrl: url => shell.openExternal(url),
     localInventory: () => backend.call('rpc', 'cloudLocal.inventory', {}),
     // While remote installs are allowed here: where the person wants the skills they share (packages/cloud/remote-inventory.ts).
@@ -657,7 +665,7 @@ if (singleInstance) void app.whenReady().then(async () => {
   cloudRemote = new CloudRemote({
     cloud: cloud!, rpc: (method, args) => backend.call('rpc', method, args),
     syncRows: () => { const view = cloudSync?.view(); return view?.status === 'ready' ? view.rows : null; },
-    folder: cloudFolder, box: electronSecretBox(safeStorage), gate: remoteWrites,
+    folder: cloudFolder, box: secrets, gate: remoteWrites,
     writeTrust: remoteWriteTrust, confirm: prompt => confirmRemote(dialog, main, prompt),
     log, onChange: () => notifyCloud(),
   });
@@ -683,7 +691,8 @@ if (singleInstance) void app.whenReady().then(async () => {
     try { await backend.call('rpc', 'items.read', { id: finished.itemId }); } catch { return; }
     await main.webContents.executeJavaScript(openRunScript(finished));
   } });
-  log('app.started', { version: app.getVersion(), pid: process.pid });
+  log('app.started', { version: app.getVersion(), pid: process.pid,
+    ...(keyring ? { keyring: { source: keyring.source, store: keyring.store, desktop: process.env.XDG_CURRENT_DESKTOP ?? null } } : {}) });
   let tick = Date.now();
   setInterval(() => { const elapsed = Date.now() - tick; tick = Date.now(); if (elapsed > 1500) log('main.stall', { durationMs: elapsed - 1000 }); }, 1000).unref();
   setInterval(() => log('app.load', { memory: process.memoryUsage(), processes: app.getAppMetrics().map(p => ({ type: p.type, cpu: p.cpu.percentCPUUsage, memory: p.memory })) }), 15000).unref();
