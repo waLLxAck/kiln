@@ -35,6 +35,7 @@ export const requests = {
     version, itemId, revision, action: z.enum(['publish', 'customize', 'core', 'selected', 'local', 'receive']),
     deviceIds: deviceIds.optional(),
     reviewed: z.strictObject({ token: z.string().regex(/^[a-f\d]{32}$/), acknowledgeFindings: z.boolean() }).optional(),
+    installHere: z.literal(true).optional(),
     confirm,
   }),
   keep: z.strictObject({ version, itemId, revision, confirm }),

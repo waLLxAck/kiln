@@ -472,7 +472,7 @@ export function ReviewDialog({ itemId, releaseId, synced, onClose, onDone, onIns
         {(saved || v.state !== 'current') && <button className="button primary" disabled={busy || !ready || (!note.trim() && !evidence.length) || (!(passing('typical') && passing('boundary')) && !waiver.trim())} onClick={() => void run(async () => {
           await api('cloudSync.approve', { token: v.token, note, evidence, waivedChecks: passing('typical') && passing('boundary') ? '' : waiver, confirm: true });
           if (!synced) return 'Approved here';
-          const guide = await installApproved(itemId, v.revision).catch(() => api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 })).catch(() => null);
+          const guide = await installApproved(itemId, v.revision, true).catch(() => api<GuideState>('cloudGuide.refresh', {}, { timeoutMs: 60_000 })).catch(() => null);
           guideChanged();
           const result = guide?.outcomes.find(o => o.itemId === itemId);
           if (result?.ok) return `Approved “${v.title}” and installed it here.`;

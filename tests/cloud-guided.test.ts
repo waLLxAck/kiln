@@ -1675,11 +1675,17 @@ for (const signed of [true, false]) test(`approving a skill another machine assi
     await a.approved(itemId, 'selected', [a.id(), b.id()]);
     const before = await b.refresh();
     assert.equal(before.withheld?.some(w => w.itemId === itemId) || before.needsReview.some(s => s.itemId === itemId), true, `${access}: waits for the person`);
-    // The person opens Kiln Cloud's version, reads it and approves it here: that confirms installing it, as it does for any other.
+    // The person opens Kiln Cloud's version, reads it and approves it here.
     const review = await b.sync.call('cloudSync.incomingPreview', { itemId }) as { token: string; blocked: unknown[] };
     assert.deepEqual(review.blocked, []);
     await b.sync.call('cloudSync.approve', { token: review.token, note: 'Read it.', waivedChecks: 'Reviewed only.', confirm: true });
-    const done = await b.approved(itemId, 'receive');
+    const receive = async (installHere?: true) => b.call('afterApproval', { itemId, revision: b.wb.getItem(itemId).revision, version: (await b.call('state')).version, action: 'receive', ...(installHere ? { installHere } : {}), confirm: true });
+    // Approved the way Library does, whose dialog doesn't say it installs: that machine's access still applies.
+    const library = await receive();
+    assert.equal(library.withheld?.some(w => w.itemId === itemId) || library.needsReview.some(s => s.itemId === itemId), true, `${access}: Library leaves it waiting`);
+    assert.equal(fs.existsSync(b.copy(a.wb.getItem(itemId).title)), false);
+    // Approved in the version's own review, which says that installs it: that is the person's choice.
+    const done = await receive(true);
     assert.deepEqual([done.withheld?.some(w => w.itemId === itemId), done.needsReview.some(s => s.itemId === itemId)], [false, false], `${access}: nothing left to confirm`);
     assert.ok(fs.existsSync(b.copy(a.wb.getItem(itemId).title)), `${access}: installed`);
   }

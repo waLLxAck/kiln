@@ -1287,16 +1287,30 @@ export class CloudService {
    * never turns approval off: a machine removed since may know that key. The one that renewed the key says it with the new one.
    */
   private choice() {
-    const mine = this.links.newMachines, older: NewMachines[] = [];
+    const mine = this.links.newMachines;
     let choice = mine;
     for (const device of this.fleet?.devices ?? []) if (this.trustView?.accepted.has(device.id)) {
       const theirs = this.profileOf(device)?.newMachines;
-      if (!theirs || !plausibleChoice(mine, theirs)) continue;
-      if (!theirs.approval && device.profile!.keyGeneration < this.fleet!.keyGeneration) older.push(theirs);
-      else choice = newerChoice(choice, theirs);
+      if (theirs && plausibleChoice(mine, theirs) && !this.olderOff(device, theirs)) choice = newerChoice(choice, theirs);
     }
-    // Where approval is off anyway they only count on, so that the next change made here is newer than theirs.
-    return choice.approval ? choice : older.reduce(newerChoice, choice);
+    return choice;
+  }
+  private olderOff(device: Fleet['devices'][number], theirs: NewMachines) {
+    return !theirs.approval && device.profile!.keyGeneration < this.fleet!.keyGeneration;
+  }
+  /**
+   * A change made here counts on from every choice this machine has seen, an older key's "off" included: a machine still on that
+   * key keeps it as its own until a newer one reaches it. Taking that count as this machine's own would publish it under the
+   * current key, where it could outrank "approval on".
+   */
+  private nextHere(approval: boolean) {
+    const mine = this.links.newMachines;
+    let version = mine.version;
+    for (const device of this.fleet?.devices ?? []) if (this.trustView?.accepted.has(device.id)) {
+      const theirs = this.profileOf(device)?.newMachines;
+      if (theirs && plausibleChoice(mine, theirs) && this.olderOff(device, theirs)) version = Math.max(version, theirs.version);
+    }
+    return nextChoice({ ...mine, version }, approval);
   }
   /**
    * This machine may link others without asking: approval is off, and no machine it accepts says something it can't read. That
@@ -1362,7 +1376,7 @@ export class CloudService {
     if (!required && !await (this.options.confirmOpen?.(this.machines().filter(m => m.status === 'pending').map(m => m.code)) ?? true)) return this.state();
     if (!this.alive(s)) this.stale();
     this.followChoice(s.generation);
-    this.saveLinks({ newMachines: nextChoice(this.links.newMachines, required) });
+    this.saveLinks({ newMachines: this.nextHere(required) });
     this.log('approval.changed', { required });
     this.changed();
     await this.ensureProfile();

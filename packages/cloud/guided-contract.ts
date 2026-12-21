@@ -30,6 +30,9 @@ export type GuideApprovalInput = {
   deviceIds?: string[];
   /** Publish from that review. Without it, scripts, tool permissions and likely private details stop publication with `review: 'publish'`. */
   reviewed?: ReviewedPublish;
+  /** 'receive' from the version's own review, which says that approving it installs it here. Only that confirms the install whatever
+   * the machine that assigned or published it may do here; an approval in Library follows that machine's access. */
+  installHere?: true;
   confirm: true;
 };
 /** A customization stays as it is, compared with this shared version: only a newer one needs comparing again. */

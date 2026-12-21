@@ -54,7 +54,8 @@ type Live = Binding & {
    * to the mapping each had then). Installing that revision into those folders needs no second review on an unsigned build. Kept until
    * a transfer of it succeeds, so a retry after an interruption (such as the publication's own change notice) still installs
    * it, or until a check finds that version already in place (another path installed it). */
-  approvedHere: Map<string, { revision: string; targets: Record<string, string> }>;
+  /** `inReview`: approved in the version's own review (`GuideApprovalInput.installHere`), whoever assigned or published it. */
+  approvedHere: Map<string, { revision: string; targets: Record<string, string>; inReview?: true }>;
   /** `CloudSync.placesVersion()` when the view acted on was read: a change since means a folder choice it shows is out of date. */
   places: number;
   running?: Promise<unknown>; wake?: Wake; client: DistributionClient;
@@ -885,7 +886,8 @@ export class GuidedSync {
     // Only a version that installs here is confirmed: this machine is assigned and syncs the skill. One that doesn't withdraws
     // an earlier approval.
     const confirm = (rule: DistributionRule) => {
-      if (assigned(rule, live.device) && row.included && basis.row?.included !== false) live.approvedHere.set(itemId, { revision, targets: folders });
+      if (assigned(rule, live.device) && row.included && basis.row?.included !== false)
+        live.approvedHere.set(itemId, { revision, targets: folders, ...(action === 'receive' && input.installHere ? { inReview: true as const } : {}) });
       else live.approvedHere.delete(itemId);
     };
     if (action === 'receive') {
@@ -947,7 +949,7 @@ export class GuidedSync {
     const here = live.approvedHere.get(itemId);
     if (!here || here.revision !== revision || !targetIds.some(id => id in here.targets)) return;
     const targets = Object.fromEntries(Object.entries(here.targets).filter(([id]) => !targetIds.includes(id)));
-    if (Object.keys(targets).length) live.approvedHere.set(itemId, { revision, targets });
+    if (Object.keys(targets).length) live.approvedHere.set(itemId, { ...here, targets });
     else live.approvedHere.delete(itemId);
   }
   /** After a failed transfer: a folder can hold the new version though its call failed (a later step of that call did). Read
@@ -968,9 +970,10 @@ export class GuidedSync {
     const state = this.deps.cloud.state();
     return state.status === 'connected' && state.machines.every(m => m.self || m.status === 'pending' || this.accessOf(m.id) === 'change');
   }
-  /** The person approved installing exactly this version here (in its own review, say): their choice, whoever assigned it. */
+  /** The person approved installing exactly this version here in its own review: their choice, whoever assigned or published it. */
   private confirmedHere(live: Live, request: TransferRequest) {
-    return request.action === 'receive' && live.approvedHere.get(request.itemId)?.revision === request.revision;
+    const here = live.approvedHere.get(request.itemId);
+    return request.action === 'receive' && here?.revision === request.revision && Boolean(here.inReview);
   }
   /** What the machines behind a task may do here, the least of them, and which one that is. */
   private allowed(live: Live, task: Task, row: SyncRow): { access: MachineAccess; by: string } {

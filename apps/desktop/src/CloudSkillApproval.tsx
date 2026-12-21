@@ -30,10 +30,14 @@ export function useApproveDraft(openItem?: (itemId: string) => void) {
   const { review } = useContext(SkillCloud);
   return async ({ itemId, approveIn }: Pick<SyncRow, 'itemId' | 'approveIn'>) => approveIn === 'review' ? review(itemId) : openItem?.(itemId);
 }
-/** Kiln Cloud's current version was just approved here: sync installs exactly that one without asking again, and it replaces a customization. */
-export async function installApproved(itemId: string, revision: string): Promise<GuideState> {
+/**
+ * Kiln Cloud's current version was just approved here: sync installs exactly that one without asking again, and it replaces a
+ * customization. `inReview`: approved in that version's own review, which says so, so it installs even from a machine that may only
+ * view this one. Elsewhere that machine's access still applies.
+ */
+export async function installApproved(itemId: string, revision: string, inReview = false): Promise<GuideState> {
   const { version } = await api<GuideState>('cloudGuide.state');
-  return api<GuideState>('cloudGuide.afterApproval', { itemId, revision, action: 'receive', version, confirm: true } satisfies GuideApprovalInput, { timeoutMs: 60_000 });
+  return api<GuideState>('cloudGuide.afterApproval', { itemId, revision, action: 'receive', version, ...(inReview ? { installHere: true as const } : {}), confirm: true } satisfies GuideApprovalInput, { timeoutMs: 60_000 });
 }
 export const localApproval: Approval = async local => ({ value: await local(), note: '' });
 

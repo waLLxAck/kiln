@@ -424,9 +424,14 @@ test('a choice written with an older key doesn’t beat a newer key’s “appro
     service.fleet.devices = devices;
     assert.deepEqual(service.choice(), { approval: true, version: 1 });
   }
-  // With approval off anyway, its count still matters: the next change made here must be newer.
+  // With approval off anyway it isn't this machine's choice either: shared under the current key, it could outrank “approval on”.
+  // Its count only makes the next change made here newer.
   says[miniId] = { approval: false, version: 1 };
-  assert.deepEqual(service.choice(), { approval: false, version: 9 });
+  const mine = links(desk).newMachines;
+  assert.deepEqual(service.choice(), { approval: false, version: Math.max(1, mine.version) });
+  assert.ok(mine.version < 9);
+  await desk.service.setApproval({ required: true });
+  assert.deepEqual(links(desk).newMachines, { approval: true, version: 10 });
   await close(desk, mini);
 });
 

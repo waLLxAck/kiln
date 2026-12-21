@@ -311,7 +311,7 @@ test('a machine receiving a shared skill with scripts: Sync settings opens its r
     await expect(panel).toBeVisible();
     await expect(panel.getByRole('heading', { name: 'Needs attention' })).toHaveCount(0);
     await expect(entry).toHaveCount(0);
-    expect(calls.findLast(c => c.method === 'cloudGuide.afterApproval')?.args).toEqual({ itemId: notes.itemId, revision, action: 'receive', version: state.version, confirm: true });
+    expect(calls.findLast(c => c.method === 'cloudGuide.afterApproval')?.args).toEqual({ itemId: notes.itemId, revision, action: 'receive', version: state.version, installHere: true, confirm: true });
     expect(calls.filter(c => c.method === 'cloudConflict.preview')).toHaveLength(1);
     expect(errors).toEqual([]);
   } finally {
