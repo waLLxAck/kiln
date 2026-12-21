@@ -109,6 +109,28 @@ test('clickable filters preserve search text and keyboard selection still works'
   } finally { await f.close(); }
 });
 
+test('a filter typed straight after a search is offered before the list catches up', async () => {
+  const f = await fixture();
+  try {
+    const search = f.page.getByRole('combobox', { name: 'Search library' });
+    await search.fill('review'); await search.press('Escape');
+    await expect(titles(f.page)).toHaveText(['Code review']);
+    // Clear, type a filter and press Enter between two renders of the list: the list follows the box in a later task, so it still
+    // shows the search for "review" when Enter is pressed.
+    await f.page.evaluate(async () => {
+      const settle = async () => { for (let n = 0; n < 5; n++) await Promise.resolve(); };
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Search library"]')!;
+      document.querySelector<HTMLButtonElement>('button.query-clear')!.click(); await settle();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'status:approved');
+      input.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await settle();
+    });
+    await expect(f.page.locator('.q-token')).toContainText('approved');
+    await expect(search).toHaveValue('');
+    await expect(titles(f.page)).toHaveText(['Release checklist']);
+  } finally { await f.close(); }
+});
+
 test('empty-query filter browsing supports ArrowDown and Tab without changing normal search navigation', async () => {
   const f = await fixture();
   try {

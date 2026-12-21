@@ -538,7 +538,10 @@ export default function App() {
   const discover = section === 'library' && !stage && !collection;
   const remoteRows = useMemo(() => discover && guide ? filterCloudRows(guide, cloudItems, scope, tokens, searchText) : [],
     [discover, guide, cloudItems, scope, tokens, searchText]);
-  const filterPool = useMemo(() => base.filter(bySearch), [base, searchText, searchSet]);
+  // Suggestions follow the box, not the list a moment behind it: with no search text there (a filter being typed), they count the
+  // whole view, so a filter typed and picked straight after a search is offered.
+  const boxSearches = Boolean(searchFor(query));
+  const filterPool = useMemo(() => boxSearches ? base.filter(bySearch) : base, [base, boxSearches, searchText, searchSet]);
   // A search orders by relevance; another order picked during it lasts until the search is cleared, then the view's own order is back.
   const relevance = Boolean(searchText) && (searchSort ?? 'relevance') === 'relevance';
   const order = (searchText && searchSort && searchSort !== 'relevance' ? searchSort : sort) ?? defaultSort;
