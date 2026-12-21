@@ -221,10 +221,14 @@ test('real worker: a scan answers nothing ahead of changes queued before it, so 
   const events: { event: string; fields?: Record<string, unknown> }[] = [];
   const backend = new Backend(first.root, local, (event, fields) => events.push({ event, fields }), { node: process.execPath, script: '' }, { workerFile: path.resolve('apps/desktop/backend-worker.ts') });
   try {
-    assert.equal((await backend.call('settings')).shortcut, 'Alt+1');
+    // Sent before the worker listens, so it reads them all at once and the changes are queued when the scan starts. Sent to a
+    // listening worker, a slow wake-up can hand it the scan alone; the scan then rightly takes the first change, and the read
+    // asked later runs beside the queue, ahead of the switch.
+    const before = backend.call('settings');
     const scan = backend.call('rpc', 'cloudLocal.catalog', {});
     // A change that finishes without waiting on I/O, so the switch is queued by the time a message left in the port is read.
     const queued = [backend.call('saveSettings', { theme: 'dark' }), backend.call('attach', second.root)];
+    assert.equal((await before).shortcut, 'Alt+1');
     await until(() => events.some(e => e.event === 'backend.started' && e.fields?.method === 'cloudLocal.catalog'));
     const settings = await backend.call('settings');
     await Promise.all([scan, ...queued]);
