@@ -1,6 +1,6 @@
 # Kiln Cloud skill sync
 
-The [regular 0.31.3 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
+The [regular 0.31.4 download](../README.md#download) includes [guided setup](GUIDE.md#set-up-cloud-sync)
 and [manual sync](#manual-sync). The hosted development pilot is invitation-only. Use synthetic,
 non-sensitive data there. Self-managed servers need a [matching deployment](KILN_CLOUD_SETUP.md#2-convex)
 with [`convex/distribution`](../convex/distribution.ts) and its schema. See the [decision log](KILN_CLOUD_SYNC_UX.md)
