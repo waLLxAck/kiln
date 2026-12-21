@@ -756,7 +756,9 @@ export class CloudSync {
         : !current ? 'unreadable'
         : approved?.revision === current.revision ? 'same'
         : approved && approved.rendered && approved.rendered === current.rendered ? 'metadata'
-        : published?.releaseId === current.releaseId || (combined && approved?.revision === skill.revision) ? 'local-newer'
+        // Published from here, combined with it in Resolve changes, or an edit of it approved here: newer here, not a competing change.
+        : published?.releaseId === current.releaseId || (combined && approved?.revision === skill.revision)
+          || (approved && !approved.received && current.revision && approved.from.includes(current.revision)) ? 'local-newer'
         : !approved || approved.received || published?.revision === approved.revision ? 'cloud-newer'
         : 'diverged';
       const queued = store.queue.find(e => e.itemId === itemId) ?? null;

@@ -1697,3 +1697,22 @@ for (const signed of [true, false]) test(`approving a skill another machine assi
   assert.deepEqual(later.withheld?.map(w => [w.itemId, w.action]), [[viewed, 'receive']]);
   assert.doesNotMatch(fs.readFileSync(b.copy('from-a-viewer'), 'utf8'), /Second edition/);
 });
+
+test('an edit approved here on top of the Kiln Cloud version is newer here, not a conflict, and publishing it settles it', async t => {
+  const { a, b, cloud } = await pair(t), id = a.create('ahead');
+  const setup = await a.choose([{ itemId: id, action: 'core' }], true);
+  await b.join(); await b.choose([], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await until(cloud, () => fs.existsSync(b.copy('ahead')), 'the first version to install on both');
+  const shared = b.row(id).cloud.current!.revision;
+  // This machine edits the version it has from Kiln Cloud and approves the edit. Nothing changed in Kiln Cloud since.
+  edit(b.wb, id, v => { v.content = v.content.replace('Read the entire file.', 'Mine. Read the entire file.'); }); approve(b.wb, id);
+  assert.equal(b.wb.getRevision(id).parent, shared);
+  const guide = await b.refresh(), view = b.sync.view(), row = b.row(id), rows = new Map(view.rows.map(r => [r.itemId, r]));
+  assert.deepEqual([row.relation, guide.conflicts.includes(id), cloudActivity(guide, rows).conflicts.has(id), canCompareSkill(guide, view, row)],
+    ['local-newer', false, false, false], 'it was made from the shared version, so it is simply newer here');
+  assert.deepEqual(guide.needsReview.map(s => [s.itemId, s.review]), [[id, 'publish']]);
+  await b.approved(id, 'publish');
+  assert.equal(b.row(id).relation, 'same');
+  await until(cloud, () => /Mine/.test(fs.readFileSync(a.copy('ahead'), 'utf8')), 'the edit to reach the other machine');
+});

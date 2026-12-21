@@ -50,7 +50,7 @@ import { mergeInProgress } from '../git/run';
 import { bundleDigest, encodeBundle, validateBundle, type PortableBundle, BUNDLE_FORMAT, BUNDLE_VERSION } from '../cloud/bundles';
 import { readDestination, type ApplyCheck, type DeploymentService } from '../deployment/service';
 import { skillLocation, targetSkillsFolder } from '../providers/skill-locations';
-import { factsCache } from './revision-facts';
+import { factsCache, type RevisionFactsCache } from './revision-facts';
 import { MAX_ATTACHMENT_BYTES } from '../protocol/limits';
 import type { Workbench } from './workbench';
 import { EXPORT_LIMITS } from '../cloud/export-plan';
@@ -241,7 +241,8 @@ export class CloudLocal {
       return {
         itemId: item.id, title: item.title, name, revision: item.revision, status: item.status, deleted: Boolean(item.deletedAt),
         rendered: current?.rendered ?? null,
-        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, byAccount: approvedByAccount(approved), received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held } : null,
+        approved: approved ? { revision: approved.revision, createdAt: approved.createdAt, title: approvedTitle, rendered: approvedRendered, byAccount: approvedByAccount(approved), received: holds.origin(item.id, approved.revision).fromCloud, heldFromGitHub: holds.origin(item.id, approved.revision).held,
+          from: approvedAncestors(facts, item, approved.revision, new Set(mine.map(a => a.revision))) } : null,
         received: holds.receivedRevisions(item.id, approved?.revision ?? null),
         // The Kiln Cloud version the current revision was combined with in Resolve changes, whether or not it is approved yet.
         combined: combined.get(item.id)?.flatMap(libraryId => this.resolution({ libraryId, itemId: item.id, revision: item.revision }) ?? [])[0] ?? null,
@@ -1162,3 +1163,22 @@ export class CloudLocal {
     return { destination: data.destination, exported: file.count, skipped, bytes: written.bytes, sha256: written.sha256 };
   }
 }
+
+/** The revisions approved here that `revision` was made from, nearest first, under the same skill name: an edit of one of them
+ * is newer than it, not a competing change. Publishing checks the same (`conflictDraft`). Revision facts are cached, so this
+ * reads no revision bodies after the first scan. */
+function approvedAncestors(facts: RevisionFactsCache, item: Pick<Item, 'id' | 'revision'>, revision: string, approvedHere: Set<string>) {
+  const found: string[] = [], seen = new Set([revision]);
+  try {
+    const { name } = facts.get(item, revision);
+    let parent = facts.get(item, revision).parent;
+    while (parent && !seen.has(parent) && seen.size <= MAX_ANCESTORS) {
+      seen.add(parent);
+      const ancestor = facts.get(item, parent);
+      if (approvedHere.has(parent) && ancestor.name === name) found.push(parent);
+      parent = ancestor.parent;
+    }
+  } catch { /* A missing or damaged revision ends the line: what was found before it stands. */ }
+  return found;
+}
+const MAX_ANCESTORS = 200;

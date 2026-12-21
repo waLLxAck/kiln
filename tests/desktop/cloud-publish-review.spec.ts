@@ -13,7 +13,7 @@ import { offlineEnv } from './offline';
 type Reply = { id: number; ok: boolean; data?: unknown; error?: { message: string } };
 
 // The desktop's actual approval and library routes. Only the account, its guide and its Cloud versions are simulated.
-test('a shared skill with scripts: approving opens its Publish review, and the Library and Sync settings offer it while it waits', async ({}, info) => {
+test('a shared skill with scripts: approving opens its Publish review, and the Library, Kiln Cloud’s panel and Sync settings offer it while it waits', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-publish-review-')), home = path.join(root, 'home');
   const env = offlineEnv(root, path.join(root, 'library'), {
     HOME: home, USERPROFILE: home, KILN_HOST_DATA: path.join(root, 'host'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
@@ -66,7 +66,7 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
     const changed = () => page.evaluate(() => window.dispatchEvent(new Event('kiln:cloud-changed')));
     const ok = (data: unknown) => ({ ok: true, data });
     await page.exposeFunction('__kilnCall', async (method: string, args: unknown) => {
-      if (method.startsWith('cloudGuide.afterApproval') || method === 'cloudSync.publishPreview' || method === 'approvals.approve') calls.push({ method, args });
+      if (method.startsWith('cloudGuide.afterApproval') || method === 'cloudGuide.refresh' || method === 'cloudSync.publishPreview' || method === 'approvals.approve') calls.push({ method, args });
       switch (method) {
         case 'cloud.state': return ok(cloud);
         case 'cloud.access': case 'cloudRemote.view': return ok(null);
@@ -134,6 +134,24 @@ test('a shared skill with scripts: approving opens its Publish review, and the L
     next.withdrawn = false;
     await expect(review).toHaveCount(0);
     await page.locator('#cloud').screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }).catch(() => panel.screenshot({ path: info.outputPath('library-panel.png'), animations: 'disabled' }));
+
+    // Kiln Cloud's panel in the sidebar lists it as newer here, not as a conflict, and Publish… opens the same review.
+    // The panel stays open underneath and checks again once the review closes.
+    await page.getByRole('button', { name: 'Kiln Cloud sync status' }).click();
+    const quick = page.getByRole('dialog', { name: 'Kiln Cloud' }), entry = quick.getByRole('listitem').filter({ hasText: item.title });
+    await expect(entry).toContainText('Newer here than in Kiln Cloud. Publish it to update the shared version.');
+    await expect(entry.getByRole('button')).toHaveText(['Publish…']);
+    await expect(quick).not.toContainText('conflict');
+    await quick.screenshot({ path: info.outputPath('cloud-panel.png'), animations: 'disabled' });
+    const refreshes = calls.filter(c => c.method === 'cloudGuide.refresh').length;
+    await entry.getByRole('button', { name: 'Publish…' }).click();
+    await expect(review).toContainText('scripts/probe.py');
+    await review.getByRole('button', { name: 'Not now', exact: true }).click();
+    await expect(review).toHaveCount(0);
+    await expect(quick).toBeVisible();
+    await expect.poll(() => calls.filter(c => c.method === 'cloudGuide.refresh').length).toBeGreaterThan(refreshes);
+    await page.keyboard.press('Escape');
+    await expect(quick).toHaveCount(0);
 
     // And so does Sync settings, instead of only "Open in Library". It checks again after the review closes.
     await page.evaluate(() => window.dispatchEvent(new Event('kiln:guided-setup')));

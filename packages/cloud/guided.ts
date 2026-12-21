@@ -632,7 +632,8 @@ export class GuidedSync {
     if (problem) return block(problem);
     if (outgoing) {
       if (!row.local?.approved || row.can.publish) return block(row.can.publish || 'Approve this revision first.');
-      if (!promote && row.cloud.current && (local?.active ? local.revision !== row.cloud.current.revision : row.relation === 'diverged'))
+      // Made from the Cloud version (or published from here): nothing in Kiln Cloud is left to review first.
+      if (!promote && row.relation !== 'local-newer' && row.cloud.current && (local?.active ? local.revision !== row.cloud.current.revision : row.relation === 'diverged'))
         return block('Review the new Cloud version before publishing local changes.');
     } else if (!remove && action !== 'returnCore' && row.local && row.local.approved !== row.cloud.current?.revision &&
       (row.relation === 'local-newer' || row.relation === 'diverged' || (local && row.local.approved !== local.revision)))

@@ -66,7 +66,7 @@ export function deviceStatus(guide: GuideState, row: SyncRow, id: string): Devic
     const waiting = guide.needsReview.find(s => s.itemId === itemId);
     const issues = copyIssues(row);
     if (issues.length) return status('attention', 'Check copies', issues.map(issue => issue.text).join(' '), installed);
-    if (waiting) return status('attention', 'Review', waiting.problem || waiting.detail, installed);
+    if (waiting) return status('attention', waiting.review === 'publish' ? 'Newer here' : 'Review', waiting.problem || waiting.detail, installed);
     const withheld = guide.withheld?.find(s => s.itemId === itemId);
     if (withheld) return status('excluded', 'Not applied', `${guide.devices.find(d => d.id === withheld.by)?.label ?? 'Another machine'} changed this, and it can’t change this machine. Change its access to install it here.`, installed);
     if (!row.included) return status('excluded', 'Paused', 'Sync is paused for this skill here.', installed);
