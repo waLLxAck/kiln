@@ -49,17 +49,17 @@ test('setup’s review offers the step that settles each skill it leaves out, an
     const video = await create('Video breakdown', 'video-breakdown', { 'scripts/probe.py': Buffer.from('print("probe")\n').toString('base64') });
     const notes = await create('Meeting notes', 'meeting-notes');
     // In Kiln Cloud, and another approved skill here installs under the same folder name.
-    const grill = await create('Grill me', 'grill-me');
+    const standup = await create('Standup notes', 'standup-notes');
     const row = (item: Item, source: 'local' | 'both') => {
       const r = skill(item.id, item.title, source);
       r.local!.revision = r.local!.approved = item.revision;
       if (r.cloud.current) r.cloud.current.revision = r.cloud.current.rendered = item.revision;
       return r;
     };
-    view.rows.push(row(video, 'local'), row(notes, 'local'), row(grill, 'both'));
-    state.rules[grill.id] = rule();
+    view.rows.push(row(video, 'local'), row(notes, 'local'), row(standup, 'both'));
+    state.rules[standup.id] = rule();
     const problems = new Map<string, Pick<GuideStep, 'problem' | 'review'>>([
-      [video.id, { problem: scripts, review: 'publish' }], [grill.id, { problem: sameName }],
+      [video.id, { problem: scripts, review: 'publish' }], [standup.id, { problem: sameName }],
     ]);
     const previews: GuidePreviewInput[] = [];
     const publishPreview = () => ({ itemId: video.id, token: 'f'.repeat(32), ready: true, blocked: [], title: video.title, name: 'video-breakdown',
@@ -132,8 +132,8 @@ test('setup’s review offers the step that settles each skill it leaves out, an
     await expect(setup).not.toContainText('Blocked');
     await expect(entry(video.title).locator('.guide-warning').first()).toHaveText('Review first');
     await expect(entry(video.title).getByRole('button')).toHaveText(['Review and publish…']);
-    await expect(entry(grill.title)).toContainText(sameName);
-    await expect(entry(grill.title).getByRole('button')).toHaveText(['Open in Library']);
+    await expect(entry(standup.title)).toContainText(sameName);
+    await expect(entry(standup.title).getByRole('button')).toHaveText(['Open in Library']);
     await expect(entry(notes.title).getByRole('button')).toHaveCount(0);
     await expect(button('Confirm and sync')).toBeVisible();
     await setup.locator('.guide-body').screenshot({ path: info.outputPath('review-actions.png'), animations: 'disabled' });
@@ -155,9 +155,9 @@ test('setup’s review offers the step that settles each skill it leaves out, an
     await setup.locator('.guide-body').screenshot({ path: info.outputPath('review-after-publish.png'), animations: 'disabled' });
 
     // Open in Library leaves setup for later and shows the skill, where its copies can be consolidated.
-    await entry(grill.title).getByRole('button', { name: 'Open in Library' }).click();
+    await entry(standup.title).getByRole('button', { name: 'Open in Library' }).click();
     await expect(setup).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: grill.title, level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: standup.title, level: 1 })).toBeVisible();
     expect(state.setup).toBe('later');
     expect(calls.map(c => c.method)).not.toContain('cloudGuide.apply');
     expect(errors).toEqual([]);
