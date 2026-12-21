@@ -1661,3 +1661,33 @@ test('a change nobody can be named for counts as every linked machine’s: attri
   const later = attribute(three, skipped, 'me', { ...all, keyGeneration: 2 });
   assert.equal(attribute(later, { ...skipped, version: 9, rules: { x: rule(['me']) } }, 'me', { ...all, keyGeneration: 2 }).rules.x.ask, undefined);
 });
+
+for (const signed of [true, false]) test(`approving a skill another machine assigned here, in its own review, installs it whatever that machine may do${signed ? '' : ', also on a build that confirms installs itself'}`, async t => {
+  const { a, b } = await pair(t);
+  b.controls.signed = signed;
+  const seed = a.create('shared-first'), viewed = a.create('from-a-viewer'), asked = a.create('from-an-asker');
+  const setup = await a.choose([{ itemId: seed, action: 'core' }], true);
+  await a.call('dispatch', { version: setup.version, confirm: true });
+  await b.join(); await b.choose([], true);
+  for (const [itemId, access] of [[viewed, 'view'], [asked, 'ask']] as const) {
+    b.m.service.setAccess({ deviceId: a.id(), access });
+    await a.refresh();
+    await a.approved(itemId, 'selected', [a.id(), b.id()]);
+    const before = await b.refresh();
+    assert.equal(before.withheld?.some(w => w.itemId === itemId) || before.needsReview.some(s => s.itemId === itemId), true, `${access}: waits for the person`);
+    // The person opens Kiln Cloud's version, reads it and approves it here: that confirms installing it, as it does for any other.
+    const review = await b.sync.call('cloudSync.incomingPreview', { itemId }) as { token: string; blocked: unknown[] };
+    assert.deepEqual(review.blocked, []);
+    await b.sync.call('cloudSync.approve', { token: review.token, note: 'Read it.', waivedChecks: 'Reviewed only.', confirm: true });
+    const done = await b.approved(itemId, 'receive');
+    assert.deepEqual([done.withheld?.some(w => w.itemId === itemId), done.needsReview.some(s => s.itemId === itemId)], [false, false], `${access}: nothing left to confirm`);
+    assert.ok(fs.existsSync(b.copy(a.wb.getItem(itemId).title)), `${access}: installed`);
+  }
+  // What it changes next is that machine's again.
+  b.m.service.setAccess({ deviceId: a.id(), access: 'view' });
+  a.change(viewed, 'Second edition.');
+  await a.approved(viewed, 'publish');
+  const later = await b.refresh();
+  assert.deepEqual(later.withheld?.map(w => [w.itemId, w.action]), [[viewed, 'receive']]);
+  assert.doesNotMatch(fs.readFileSync(b.copy('from-a-viewer'), 'utf8'), /Second edition/);
+});

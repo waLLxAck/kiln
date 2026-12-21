@@ -116,7 +116,8 @@ Each machine decides [what every other machine can do to it](GUIDE.md#choose-wha
 attributed to the machine that signed it: the release author for a new version, the assignment author for an install or
 removal, and the less permitted of the two counts. **Can change** follows the local permissions below, **Can change, ask me
 first** waits for review, and changes from a machine set to **Can view** or **No access** stay in the account library and
-are listed as held back. New machines start at **Can view**. Kiln reads the setting again before writing.
+are listed as held back. Approving a version here in its review installs that version whatever the setting. New machines
+start at **Can view**. Kiln reads the setting again before writing.
 
 Automatic writes require a trusted signed build, active access, allowed server operations and the corresponding
 local permissions. Kiln checks the assignment, exact revision, folder mapping, approval, ownership and current

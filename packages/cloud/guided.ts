@@ -968,9 +968,15 @@ export class GuidedSync {
     const state = this.deps.cloud.state();
     return state.status === 'connected' && state.machines.every(m => m.self || m.status === 'pending' || this.accessOf(m.id) === 'change');
   }
+  /** The person approved installing exactly this version here (in its own review, say): their choice, whoever assigned it. */
+  private confirmedHere(live: Live, request: TransferRequest) {
+    return request.action === 'receive' && live.approvedHere.get(request.itemId)?.revision === request.revision;
+  }
   /** What the machines behind a task may do here, the least of them, and which one that is. */
   private allowed(live: Live, task: Task, row: SyncRow): { access: MachineAccess; by: string } {
-    const { itemId } = row, assignment = live.assignments.now?.rules[itemId], makers = changedBy(task, row, live.local.managed[itemId], assignment?.by ?? null);
+    const { itemId } = row, assignment = live.assignments.now?.rules[itemId];
+    if (this.confirmedHere(live, task.request)) return { access: 'change', by: live.device };
+    const makers = changedBy(task, row, live.local.managed[itemId], assignment?.by ?? null);
     const found = makers.map((id): { access: MachineAccess; by: string } => {
       if (id === live.device) return { access: 'change', by: id };
       if (id) return { access: this.accessOf(id), by: id };
@@ -1035,8 +1041,10 @@ export class GuidedSync {
       const changes = live.changed, places = live.places, uploads = this.deps.uploadsSince?.() ?? null;
       const approvedHere = this.approvedTransfer(live, request, row), reached: string[] = [];
       const allowed = () => this.deps.writeTrust() || (approvedHere && Boolean(this.deps.approvalTrust?.()));
-      // The person may take away what the other machine can do here at any moment, also while its change is being prepared.
-      const permitted = () => this.allowed(live, { request, step }, row).access === 'change';
+      // The person may take away what the other machine can do here at any moment, also while its change is being prepared. A
+      // version they approved here themselves is theirs for the whole transfer: writing it uses up that approval part way through.
+      const confirmed = this.confirmedHere(live, request);
+      const permitted = () => confirmed || this.allowed(live, { request, step }, row).access === 'change';
       // Checked before each step, so quitting, a library switch or an operator's pause stops an approved install too, and so
       // do a folder choice made since the view was read and uploads paused and resumed meanwhile (the transfer's scope check).
       const moved = () => changes !== live.changed || places !== this.deps.sync.placesVersion() || uploads !== (this.deps.uploadsSince?.() ?? null);

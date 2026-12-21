@@ -699,7 +699,7 @@ Open **Machines → Kiln Cloud → Access to this machine…**. Each machine kee
 | **Can change** | Its updates, installs and removals are applied by themselves, following [your sync settings](#set-up-cloud-sync). Public builds and the hosted pilot still ask you to confirm each one. |
 
 - **During Cloud sync setup** Kiln shows the same choices. It selects **Can change** for machines linked before this one, unless you already chose something for them. Check this before you confirm.
-- **A change that isn’t allowed** stays in your account library. Machines shows how many are held back and from which machine, with **Change access**.
+- **A change that isn’t allowed** stays in your account library. Machines shows how many are held back and from which machine, with **Change access**. To take one version anyway, choose **Review…** beside it in **Skills in Kiln Cloud** and **Approve here**: that installs it, and that machine's next change is held back again.
 - **No access** deletes the last report that machine could read. Until that succeeds, for example while this machine is offline, the report can still be read. Kiln keeps trying. What was already read can’t be taken back.
 - **Every linked machine can read the account library**, whatever you choose here. To stop that, choose **Remove…**, which opens the account site.
 - **Machines on Kiln 0.31 or earlier** show a report you closed to a machine as unreadable, and don’t have these choices.
