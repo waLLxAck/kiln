@@ -163,7 +163,9 @@ it lists a refused choice until the skill changes, is shared or is kept local.
 - **Keep this version** on this machine's side pauses incoming sync for an ordinary skill. Resume with
   **Sync on this machine**. For a customization it records the shared version it was compared with, so only a newer one
   asks again. Keeping both does the same for the skill you had. A paused skill needs no review. When an ordinary skill's local draft was made from the Cloud version shown, it
-  pauses nothing and opens the skill in **Library** to approve. Choosing the account version in
+  pauses nothing and opens the skill in **Library** to approve. Once approved it is **Newer here**, not a conflict, and
+  publishing it updates the shared version. Kiln tells by the revision history: the approved revision descends from
+  Kiln Cloud's version, which was also approved here under the same skill name (what publishing checks too). Choosing the account version in
   **Compare versions…** is independent.
 - **Manage machines… → Remove…** offers **Remove from this machine** and, for Core, **Remove from Core**.
   Check affected machines and preserved customizations, then **Review removal** and confirm. The first choice
@@ -184,7 +186,7 @@ menu lists individual actions, with reasons for unavailable ones.
 | Up to date | The approved revision here is current in Kiln Cloud |
 | Title or description differs | Metadata differs while installed files match |
 | Newer in Kiln Cloud | The current version has yet to be approved here |
-| Newer here | A newer local approval followed this machine’s publication. **Review and publish…** shares it |
+| Newer here | The approval here was made from Kiln Cloud's current version: an edit of it (a kept installed copy, say) approved here, or a newer approval after this machine published it. It is no conflict. **Publish…** in Kiln Cloud's panel and **Review and publish…** share it |
 | Changed here and in Kiln Cloud | Both changed since they last agreed |
 | Only in Kiln Cloud / Only in this library | One side only |
 | Withdrawn | Unavailable for new installs. Installed copies stay |
