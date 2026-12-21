@@ -108,8 +108,11 @@ test('item editor: CodeMirror with live checks, Ctrl+F/H/S, bundled text files, 
       document.querySelector<HTMLButtonElement>('button[aria-label="Edit text"]')!.click();
       for (let n = 0; n < 5; n++) await Promise.resolve();
       document.querySelector<HTMLInputElement>('.item-editor input[name="title"]')!.focus();
-      // Past the frame the editor takes the focus in, and the retries while it loads.
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // Until the content editor is on screen (or the second its focus is retried for is up), then one retry more: past the
+      // moment it would take the focus.
+      const deadline = Date.now() + 1200;
+      while (!document.querySelector('.item-code .cm-content') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, 60));
     });
     await expect(form.getByLabel('Title', { exact: true })).toBeFocused();
     // Every field is kept in the private draft and comes back after switching items; the library marks the draft.
