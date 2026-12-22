@@ -15,8 +15,11 @@ import { initialiseRepository } from '../packages/git/standard';
 process.env.KILN_ORGANISE_DELAY_MS = '3600000';
 const skill = (name: string, body = 'Read the diff.') => `---\nname: ${name}\ndescription: Review a change.\n---\n\n${body}\n`;
 const approve = (router: Router, item: { id: string; revision: string }) => router.approve({ id: item.id, revision: item.revision, reviewer: 'Human', scope: 'Test', note: 'Reviewed', waivedChecks: 'Fixture' });
-/** Every file under a folder with its bytes, to prove nothing changed. */
-function contents(folder: string, skip = /^$/) {
+/**
+ * Every file under a folder with its bytes, to prove nothing changed. Not the caches an open library saves by itself a few seconds
+ * after a change, which can fall between two looks.
+ */
+function contents(folder: string, skip = /(^|\/)((library|records)-cache|revisions-checked)\.json(\.[0-9a-f-]+\.tmp)?$/) {
   const found: Record<string, string> = {};
   const visit = (at: string) => { for (const e of fs.readdirSync(at, { withFileTypes: true })) { const full = path.join(at, e.name), name = path.relative(folder, full).split(path.sep).join('/'); if (skip.test(name)) continue; if (e.isDirectory()) visit(full); else found[name] = fs.readFileSync(full).toString('base64'); } };
   if (fs.existsSync(folder)) visit(folder);
@@ -165,10 +168,10 @@ test('doctor and a dry run change nothing even for a library with edits Kiln has
     // Closed, as when only the CLI runs, with its text edited in a text editor.
     b.wb.close();
     fs.appendFileSync(path.join(b.library, 'workbench/items', item.id, 'content.md'), 'Edited outside Kiln.\n');
-    const before = [b.library, b.local, b.home].map(folder => contents(folder));
+    const before = [b.library, b.local, b.home].map(folder => contents(folder, /^$/));
     const found = await examine(b.library, b.local); assert.equal(found.library, b.library);
     await previewSync(b.library, b.local, { force: true });
-    assert.deepEqual([b.library, b.local, b.home].map(folder => contents(folder)), before);
+    assert.deepEqual([b.library, b.local, b.home].map(folder => contents(folder, /^$/)), before, 'closed, so not even a cache');
 
     // The copy is this machine, not a new one: what was asked of it here is in its plan.
     const id = b.router.fleet.identity().id;
