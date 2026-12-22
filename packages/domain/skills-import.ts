@@ -65,16 +65,19 @@ const isVendorFolder = (folder: string) => VENDOR_FOLDERS.some(parts => parts.jo
 const LEFTOVER = /^\.(replaced|kiln-stage|kiln-backup)-/;
 /** Folders no scan or background discovery looks in: the apps' own skills, and what a replaced copy left behind. */
 export const notTheirOwn = (folder: string) => LEFTOVER.test(path.basename(folder)) || isVendorFolder(folder);
-/** Names of the skills Claude and Codex installed themselves on this machine. */
-export function vendorSkillNames(home = process.env.KILN_HOME ?? os.homedir()) {
-  const names = new Set<string>();
+/** The skills Claude and Codex installed themselves on this machine: each name with the content of its copies. */
+export function vendorSkills(home = process.env.KILN_HOME ?? os.homedir()) {
+  const found = new Map<string, Set<string>>();
   const visit = (folder: string, depth: number) => {
     let entries: fs.Dirent[]; try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
-    if (entries.some(e => e.name === 'SKILL.md')) { try { names.add(skillTitle(folder, fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8'))); } catch { /* Unreadable: nothing to recognise. */ } return; }
+    if (entries.some(e => e.name === 'SKILL.md')) {
+      try { const bundle = skillBundle(folder, 'local-import'), name = skillTitle(folder, bundle.content); found.set(name, (found.get(name) ?? new Set()).add(contentKey(bundle))); } catch { /* Unreadable: nothing to recognise. */ }
+      return;
+    }
     if (depth < 4) for (const entry of entries) if (entry.isDirectory()) visit(path.join(folder, entry.name), depth + 1);
   };
   for (const parts of VENDOR_FOLDERS) visit(path.join(home, ...parts), 0);
-  return names;
+  return found;
 }
 export type LocalSkill = { root: string; name: string; path: string; realPath: string; linked: boolean; hasSkillFile: boolean; /** True when the library already holds identical content. */ imported: boolean; fileCount: number; validation: string[]; error: string | null };
 /**

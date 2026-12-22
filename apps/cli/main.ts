@@ -5,7 +5,8 @@ import { Router } from '../../packages/domain/router';
 import { WorkbenchError } from '../../packages/domain/errors';
 import { defaultLibrary, privateRoot } from '../../packages/storage/config';
 import { parseArguments } from './arguments';
-import type { SyncPreview } from '../../packages/domain/sync-preview';
+import { examine } from '../../packages/domain/doctor';
+import { previewSync, type SyncPreview } from '../../packages/domain/sync-preview';
 import type { SyncEntry } from '../../packages/fleet/service';
 
 const help = `Kiln workbench · schema version 1
@@ -140,7 +141,7 @@ function previewSummary(preview: SyncPreview) {
   const starts = (text: string) => preview.installs.filter(e => e.result.startsWith(text)), reason = (e: SyncPreview['installs'][number]) => `${line(e)}: ${e.result.replace(/^[a-z ]+: /, '')}`;
   const trashed = starts('skipped: item is in the trash').length;
   return {
-    dryRun: true, wouldPull: pullSummary(preview).replace(/^(pulled|merged) /, ''), ...(preview.fetchError ? { fetchError: preview.fetchError } : {}),
+    dryRun: true, wouldPull: pullSummary(preview).replace(/^(pulled|merged) /, ''), ...(preview.fetchError ? { fetchError: preview.fetchError } : {}), ...(preview.warning ? { warning: preview.warning } : {}),
     wouldInstall: starts('would install').map(line), wouldUpdate: starts('would update').map(line), wouldReplace: starts('would replace').map(reason),
     wouldSkip: starts('skipped').filter(e => e.result !== 'skipped: item is in the trash').map(reason), wouldFail: starts('failed').map(reason),
     alreadyCurrent: starts('already installed').length, ...(trashed ? { inTrash: trashed } : {}), note: 'Nothing was changed.',
@@ -178,6 +179,10 @@ try {
   if (/^cloud/i.test(resource)) throw new WorkbenchError('UNKNOWN_METHOD', 'Kiln Cloud actions run in the Kiln desktop app.');
   const [id] = ids;
   const root = path.resolve(option('library', defaultLibrary()));
+  // These two answer from a copy: opening the library itself can already save edits made outside Kiln.
+  const looking = resource !== 'library' ? null : action === 'doctor' ? () => examine(root, option('local', privateRoot()))
+    : action === 'sync' && option('dry-run') ? async () => previewSummary(await previewSync(root, option('local', privateRoot()), { force: Boolean(option('force')) })) : null;
+  if (looking) { process.stdout.write(JSON.stringify({ schemaVersion: 1, ok: true, data: await looking() }, null, 2) + '\n'); return; }
   wb = new Workbench(root, option('local', privateRoot()));
   // Commit messages come from a plain template here; the desktop app asks Codex.
   const router = new Router(wb, { composer: null });
@@ -258,8 +263,7 @@ try {
     result = !report ? scan : action === 'skills' ? { days: report.days, since: report.since, skills: report.skills, unused: report.unused } : action === 'spend' ? { days: report.days, since: report.since, spend: report.spend, prices: report.prices } : report;
   }
   else if (resource === 'usage' && action === 'item') result = router.call('usage.item', { itemId: id, days: Number(option('days', '30')) || 30 });
-  else if (resource === 'library' && (action === 'doctor' || action === 'fix')) result = await router.call(`library.${action}`, {});
-  else if (resource === 'library' && action === 'sync' && option('dry-run')) result = previewSummary(await router.call('library.previewSync', { force: Boolean(option('force')) }) as SyncPreview);
+  else if (resource === 'library' && action === 'fix') result = await router.call('library.fix', {});
   else if (resource === 'library' && action === 'sync') {
     const started = new Date().toISOString();
     const synced = await router.call('library.sync', { force: Boolean(option('force')) }) as { fetchError: string; warning?: string; pull: { status: string; count?: number; reason?: string; items?: { title: string }[]; pushError?: string }; installs: SyncEntry[] };

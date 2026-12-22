@@ -45,8 +45,9 @@ export function contentChecks(value: Checked): ContentCheck[] {
       }
     }
     // A link in code, or to something with a space in it, is an example rather than a file. Blanked in place, so lines still count.
-    const prose = value.content.replace(/^(```|~~~)[\s\S]*?^\1|`[^`\n]*`/gm, code => code.replace(/[^\n]/g, ' '));
-    for (const match of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
+    // A fence closes with at least as many of the same mark, alone on its line, or runs to the end.
+    const prose = value.content.replace(/^ {0,3}(?:(`{3,})[^`\n]*\n[\s\S]*?(?:^ {0,3}\1`*[ \t]*\r?$|(?![\s\S]))|(~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2~*[ \t]*\r?$|(?![\s\S])))|`[^`\n]*`/gm, code => code.replace(/[^\n]/g, ' '));
+    for (const match of prose.matchAll(/\]\(([^)\s]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)/g)) {
       const reference = match[1].split('#')[0].replace(/^\.\//, '');
       const present = Object.hasOwn(value.files, reference) || (reference.endsWith('/') && Object.keys(value.files).some(name => name.startsWith(reference)));
       if (reference && !/^(https?:|mailto:)/i.test(reference) && !present) problems.push({ message: reference.startsWith('../') ? `This link leaves the skill’s folder, so it won’t work once installed: ${reference}` : `This link points at a file the skill doesn’t have: ${reference}`, line: lineAt(value.content, match.index ?? 0), warning: true });

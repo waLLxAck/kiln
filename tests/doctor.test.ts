@@ -6,16 +6,17 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { Workbench } from '../packages/domain/workbench';
 import { Router } from '../packages/domain/router';
-import type { Diagnosis } from '../packages/domain/doctor';
-import type { SyncPreview } from '../packages/domain/sync-preview';
+import { examine, type Diagnosis } from '../packages/domain/doctor';
+import { withLibraryCopy } from '../packages/domain/library-copy';
+import { previewSync, type SyncPreview } from '../packages/domain/sync-preview';
 import type { PublishJob } from '../packages/protocol/schema';
 import { initialiseRepository } from '../packages/git/standard';
 
 process.env.KILN_ORGANISE_DELAY_MS = '3600000';
 const skill = (name: string, body = 'Read the diff.') => `---\nname: ${name}\ndescription: Review a change.\n---\n\n${body}\n`;
 const approve = (router: Router, item: { id: string; revision: string }) => router.approve({ id: item.id, revision: item.revision, reviewer: 'Human', scope: 'Test', note: 'Reviewed', waivedChecks: 'Fixture' });
-/** Every file under a folder with its bytes, to prove nothing changed. Git's record of the last fetch is allowed to. */
-function contents(folder: string, skip = /\.git\/(FETCH_HEAD|ORIG_HEAD|index|refs\/remotes|logs|objects)/) {
+/** Every file under a folder with its bytes, to prove nothing changed. */
+function contents(folder: string, skip = /^$/) {
   const found: Record<string, string> = {};
   const visit = (at: string) => { for (const e of fs.readdirSync(at, { withFileTypes: true })) { const full = path.join(at, e.name), name = path.relative(folder, full).split(path.sep).join('/'); if (skip.test(name)) continue; if (e.isDirectory()) visit(full); else found[name] = fs.readFileSync(full).toString('base64'); } };
   if (fs.existsSync(folder)) visit(folder);
@@ -40,7 +41,7 @@ function pair() {
   const clone = () => { const library = path.join(root, 'b', 'library'); execFileSync('git', ['clone', '-q', '-c', 'core.autocrlf=false', origin, library], { windowsHide: true }); const b = machine('b', library); b.wb.enroll({ name: 'Claude', provider: 'claude', root: b.home, scope: 'personal' }); return b; };
   return { root, a, clone, async close() {
     if (previous === undefined) delete process.env.KILN_HOME; else process.env.KILN_HOME = previous;
-    for (const m of machines) { await m.router.publisher.idle(); await m.router.gitQueue.idle(); m.wb.close(); }
+    for (const m of machines) { await m.router.publisher.idle(); await m.router.gitQueue.idle(); try { m.wb.close(); } catch { /* Closed by the test. */ } }
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
   } };
 }
@@ -150,4 +151,100 @@ test('an approval is pushed after another machine wrote installs.json, whether t
     assert.deepEqual(failures(a), []);
     assert.deepEqual([a.wb.installs()[first.id], a.wb.installs()[second.id]], [['claude', 'codex'], ['claude']]);
   } finally { await f.close(); }
+});
+
+test('doctor and a dry run change nothing even for a library with edits Kiln has not saved, and see what this machine was asked to install', async () => {
+  const f = pair();
+  try {
+    const { a } = f, b = f.clone();
+    const item = a.wb.create({ title: 'shared', kind: 'skill', content: skill('shared') }); approve(a.router, item); await a.router.publisher.idle();
+    await b.router.call('library.sync', {}); b.router.flushOrganisation(); await b.router.publisher.idle(); await b.router.fleet.idle();
+    // Closed, as when only the CLI runs, with its text edited in a text editor.
+    b.wb.close();
+    fs.appendFileSync(path.join(b.library, 'workbench/items', item.id, 'content.md'), 'Edited outside Kiln.\n');
+    const before = [b.library, b.local, b.home].map(folder => contents(folder));
+    const found = await examine(b.library, b.local); assert.equal(found.library, b.library);
+    await previewSync(b.library, b.local, { force: true });
+    assert.deepEqual([b.library, b.local, b.home].map(folder => contents(folder)), before);
+
+    // The copy is this machine, not a new one: what was asked of it here is in its plan.
+    const id = b.router.fleet.identity().id;
+    assert.equal(await withLibraryCopy(b.library, b.local, async copy => copy.fleet.identity().id), id);
+
+    // A damaged record of approvals is said in the preview too.
+    fs.writeFileSync(path.join(b.wb.local, 'fleet', 'seen-approved.json'), '{');
+    assert.match((await previewSync(b.library, b.local, { force: false })).warning ?? '', /can't be read/);
+    // Git settings that point the copy back at the real files are refused before anything is pulled.
+    execFileSync('git', ['-C', b.library, 'config', 'core.worktree', b.library], { windowsHide: true });
+    await assert.rejects(previewSync(b.library, b.local, { force: false }), /elsewhere/);
+  } finally { await f.close(); }
+});
+
+test('two approved skills for one folder: a dry run installs the first and skips the second, as a sync does', async () => {
+  const f = pair();
+  try {
+    const { a } = f, b = f.clone();
+    for (const [title, body] of [['one', 'First.'], ['two', 'Second.']]) approve(a.router, a.wb.create({ title, kind: 'skill', content: skill('same-folder', body) }));
+    await a.router.publisher.idle();
+    const outcome = (list: { result: string }[]) => list.map(e => e.result.replace('would install the', 'installed')).sort();
+    const preview = await b.router.call('library.previewSync', {}) as SyncPreview;
+    assert.deepEqual(outcome(preview.installs), ['installed approved revision', 'skipped: a different folder of this name is already there']);
+    assert.deepEqual(outcome((await b.router.call('library.sync', {}) as { installs: { result: string }[] }).installs), outcome(preview.installs));
+  } finally { await f.close(); }
+});
+
+test('doctor keeps a withdrawal that has not reached GitHub, tells a bad draft from a bad approval, and does not take a skill of one’s own for an app’s', async () => {
+  const f = pair();
+  try {
+    const { a } = f, git = (...args: string[]) => execFileSync('git', ['-C', a.library, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+    a.wb.enroll({ name: 'Claude', provider: 'claude', root: a.home, scope: 'personal' });
+    const kept = a.wb.create({ title: 'kept', kind: 'skill', content: skill('kept') }), withdrawn = a.wb.create({ title: 'withdrawn', kind: 'skill', content: skill('withdrawn') });
+    approve(a.router, kept); approve(a.router, withdrawn); await a.router.publisher.idle();
+    const url = git('remote', 'get-url', 'origin'); git('remote', 'set-url', 'origin', path.join(f.root, 'missing.git'));
+    await a.router.call('approvals.unapprove', { id: withdrawn.id, revision: withdrawn.revision }); await a.router.publisher.idle();
+    const [job] = a.router.publisher.list(); assert.deepEqual([job.action, job.status], ['unapprove', 'failed']);
+    a.wb.setMeta({ id: withdrawn.id, expect: withdrawn.revision, deleted: true });
+    a.wb.update({ id: kept.id, expect: kept.revision, summary: 'Half done', value: { ...a.wb.authoring(kept.id), content: '---\nname: kept\n---\n' } });
+
+    const home = process.env.KILN_HOME!, vendor = path.join(home, '.claude/skills/synced/0c6f/docx'), own = path.join(home, '.agents/skills/docx');
+    for (const folder of [vendor, own]) fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(vendor, 'SKILL.md'), skill('docx')); fs.writeFileSync(path.join(own, 'SKILL.md'), skill('docx', 'My own.'));
+    const theirs = a.wb.create({ title: 'docx', kind: 'skill', content: skill('docx'), source: 'local-import:docx' }), mine = a.wb.create({ title: 'docx', kind: 'skill', content: skill('docx', 'My own.'), source: 'local-import:docx' });
+
+    const found = await a.router.call('library.doctor', {}) as Diagnosis;
+    assert.deepEqual(found.problems.find(p => p.kind === 'push-failed')?.items.map(i => i.title), ['withdrawn']);
+    assert.equal(found.problems.some(p => ['push-dead', 'invalid'].includes(p.kind)), false);
+    assert.deepEqual(found.problems.find(p => p.kind === 'invalid-draft')?.items.map(i => i.id), [kept.id]);
+    assert.deepEqual(found.problems.find(p => p.kind === 'vendor-drafts')?.items.map(i => i.id), [theirs.id]);
+    assert.ok(mine);
+
+    git('remote', 'set-url', 'origin', url);
+    const fixed = await a.router.call('library.fix', {}) as { cleared: string[]; retried: { title: string; status: string }[] };
+    assert.deepEqual([fixed.cleared, fixed.retried], [[], [{ title: 'withdrawn', status: 'done' }]]);
+    assert.equal(JSON.parse(git('show', `origin/main:workbench/items/${withdrawn.id}/item.json`)).status, 'captured');
+  } finally { await f.close(); }
+});
+
+test('the trash takes all or none, even when one item turns out damaged', async () => {
+  const f = pair();
+  try {
+    const { wb, router } = f.a, good = wb.create({ title: 'good', kind: 'prompt', content: 'Good.' }), damaged = wb.create({ title: 'damaged', kind: 'prompt', content: 'Damaged.' });
+    fs.rmSync(path.join(wb.itemDir(damaged.id), 'content.md'));
+    assert.throws(() => router.call('items.trash', { ids: [good.id, damaged.id] }));
+    assert.equal(wb.getItem(good.id).deletedAt, null);
+  } finally { await f.close(); }
+});
+
+test('a retry of an old push counts from the retry, and a failure settled by another Kiln goes away here', async () => {
+  const f = pair(), other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+  try {
+    const folder = path.join(f.a.wb.local, 'publish', 'jobs'); fs.mkdirSync(folder, { recursive: true });
+    const old = new Date(Date.now() - 86_400_000).toISOString(), write = (id: string, extra: Partial<PublishJob>) => fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, itemId: '', revision: '', title: 'Library organisation', action: 'organise', status: 'failed', message: '', composer: '', commit: '', startedAt: old, error: 'Offline', ...extra }));
+    const [retried, gone] = ['6f0c4b2e-6d1f-4c0c-9a55-2f1f6a3f9b11', '6f0c4b2e-6d1f-4c0c-9a55-2f1f6a3f9b12'];
+    write(retried, { status: 'pushing', pid: other.pid, attemptedAt: new Date().toISOString(), error: undefined }); write(gone, {});
+    const { publisher } = new Router(f.a.wb, { composer: null });
+    assert.deepEqual([publisher.list().find(j => j.id === retried)?.status, publisher.list().find(j => j.id === gone)?.status], ['pushing', 'failed']);
+    fs.rmSync(path.join(folder, `${gone}.json`));
+    assert.equal(publisher.list().some(j => j.id === gone), false); assert.throws(() => publisher.retry(gone), /no longer exists/);
+  } finally { other.kill(); await f.close(); }
 });

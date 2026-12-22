@@ -1010,6 +1010,25 @@ export class Workbench {
       writeJson(this.itemFile(item.id), next); this.record(data.deleted ? 'deleted' : 'organised', data.deleted ? 'Moved to trash; recoverable' : 'Updated library organisation', item.id, item.revision); return next;
     });
   }
+  /** Moves items to the trash or brings them back, all or none: each is read and checked first, and a write that fails undoes the others. */
+  setTrashed(ids: string[], trashed: boolean): Item[] {
+    this.dirty = true;
+    return this.mutate(() => {
+      const items = ids.map(id => this.reconcileItem(idSchema.parse(id))), written: Item[] = [];
+      try {
+        const moved = items.map(item => {
+          const next: Item = { ...item, deletedAt: trashed ? now() : null, updatedAt: now() };
+          if (!trashed) delete next.mergedInto;
+          written.push(item); writeJson(this.itemFile(item.id), next); return next;
+        });
+        for (const item of moved) this.record(trashed ? 'deleted' : 'organised', trashed ? 'Moved to trash; recoverable' : 'Updated library organisation', item.id, item.revision);
+        return moved;
+      } catch (error) {
+        for (const item of written) { try { writeJson(this.itemFile(item.id), item); } catch { /* The one that failed: it was never changed. */ } }
+        throw error;
+      }
+    });
+  }
   /** Permanently removes an item that is already in the trash, together with its approvals and experiments. Installed copies are untouched. */
   purge(input: unknown) {
     this.dirty = true;

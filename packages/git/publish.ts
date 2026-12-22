@@ -52,7 +52,7 @@ export const codexComposer: Composer = async input => {
 const settled = (job: PublishJob) => job.status === 'done' || job.status === 'failed';
 /** Whether another running Kiln process still has this unfinished job. After an hour it hasn't: the process ID was reused. */
 function elsewhere(job: PublishJob) {
-  if (job.pid === undefined || job.pid === process.pid || Date.now() - Date.parse(job.startedAt) > 3_600_000) return false;
+  if (job.pid === undefined || job.pid === process.pid || Date.now() - Date.parse(job.attemptedAt ?? job.startedAt) > 3_600_000) return false;
   try { process.kill(job.pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 /**
@@ -65,6 +65,8 @@ export class Publisher {
   private chain = Promise.resolve();
   private active = 0;
   private controllers = new Map<string, AbortController>();
+  /** Jobs this process has queued or is running; what it holds of them is newer than their files. */
+  private own = new Set<string>();
   private readonly folder: string;
   /** What the last commit has, for deciding without Git whether organising needs a job (organise.ts). */
   readonly committed = new CommittedFiles();
@@ -85,17 +87,20 @@ export class Publisher {
     }
   }
   private interrupted(job: PublishJob) { job.status = 'failed'; job.error = 'Kiln closed before this reached GitHub. Retry to push it.'; job.finishedAt = now(); this.save(job); }
-  /** Jobs another Kiln process is running (the app while the CLI runs, or the reverse) change on disk, so they are read again. */
+  /** Unfinished and failed jobs this process isn't working on: another Kiln (the app while the CLI runs, or the reverse) may finish, retry or dismiss them. */
   private readElsewhere() {
     for (const job of [...this.jobs.values()]) {
-      if (settled(job) || job.pid === undefined || job.pid === process.pid) continue;
-      let latest = job; try { latest = readJson(path.join(this.folder, 'jobs', `${job.id}.json`)) as PublishJob; } catch { this.jobs.delete(job.id); continue; }
+      if (job.status === 'done' || this.own.has(job.id)) continue;
+      const file = path.join(this.folder, 'jobs', `${job.id}.json`);
+      if (!fs.existsSync(file)) { this.jobs.delete(job.id); continue; }
+      let latest = job; try { latest = readJson(file) as PublishJob; } catch { continue; /* Being written: read next time. */ }
       this.jobs.set(job.id, latest);
       if (!settled(latest) && !elsewhere(latest)) this.interrupted(latest);
     }
   }
   /** Forgets a failed job for good, for one that can never succeed (domain/doctor.ts). */
   dismiss(id: string) {
+    this.readElsewhere();
     const job = this.jobs.get(id); invariant(job, 'NOT_FOUND', 'This publish job no longer exists.');
     invariant(job.status === 'failed', 'PUBLISH_ACTIVE', 'This job is still running.');
     this.jobs.delete(id);
@@ -211,14 +216,15 @@ export class Publisher {
     for (const old of this.jobs.values()) if (old.action === 'organise' && old.status === 'failed' && old.id !== job.id) { old.status = 'done'; old.error = undefined; this.save(old); }
   }
   retry(id: string) {
+    this.readElsewhere();
     const job = this.jobs.get(id); invariant(job, 'NOT_FOUND', 'This publish job no longer exists.');
     invariant(job.status === 'failed', 'PUBLISH_ACTIVE', 'This job is still running.');
-    job.status = 'queued'; job.pid = process.pid; job.error = undefined; job.finishedAt = undefined; this.save(job); this.schedule(job); return job;
+    job.status = 'queued'; job.pid = process.pid; job.attemptedAt = now(); job.error = undefined; job.finishedAt = undefined; this.save(job); this.schedule(job); return job;
   }
   cancelAll() { for (const controller of this.controllers.values()) controller.abort(); }
   private schedule(job: PublishJob) {
-    this.active++;
-    this.chain = this.chain.then(() => this.run(job)).catch(() => {}).finally(() => { this.active--; });
+    this.active++; this.own.add(job.id);
+    this.chain = this.chain.then(() => this.run(job)).catch(() => {}).finally(() => { this.active--; this.own.delete(job.id); });
   }
   private save(job: PublishJob) { this.jobs.set(job.id, job); writeJson(path.join(this.folder, 'jobs', `${job.id}.json`), job); }
   /** Share lookups within a synchronous check, never across waits in the Git queue. */

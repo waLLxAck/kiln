@@ -250,20 +250,29 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
   const same = (a: Buffer | null, b: Buffer | null) => a === null || b === null ? a === b : a.equals(b);
   const bytesNow = (file: string) => { try { return fs.readFileSync(path.join(wb.root, file)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
   const putBytes = (file: string, bytes: Buffer | null) => { const full = path.join(wb.root, file); if (bytes === null) fs.rmSync(full, { force: true }); else atomicWrite(full, bytes); };
+  const restore = () => {
+    for (const c of carried) if (readText(c.file) !== c.text) put(c.file, c.text);
+    // Only what was changed, so a folder that refused the change can't stop the rest from coming back.
+    for (const a of taken) for (const f of a.files) if (!same(bytesNow(f.file), f.here)) putBytes(f.file, f.here);
+  };
   return {
     files: new Set([...planned.map(p => p.file), ...arrived.flatMap(a => a.files.map(f => f.file))]),
     apply() {
+      const ready: typeof arrived = [];
       for (const a of arrived) {
         // All of an item or none of it: one file edited since makes it a draft again, and Git then refuses the merge.
         try { if (!a.files.every(f => same(bytesNow(f.file), f.here))) continue; } catch { continue; }
-        taken.push(a); for (const f of a.files) putBytes(f.file, f.committed);
+        ready.push(a);
       }
-      for (const c of planned) {
-        try { if (readText(c.file) !== c.text) continue; } catch { continue; }
-        put(c.file, c.committed); carried.push(c);
-      }
+      try {
+        for (const a of ready) { taken.push(a); for (const f of a.files) putBytes(f.file, f.committed); }
+        for (const c of planned) {
+          try { if (readText(c.file) !== c.text) continue; } catch { continue; }
+          carried.push(c); put(c.file, c.committed);
+        }
+      } catch (error) { restore(); throw error; }
     },
-    restore() { for (const c of carried) put(c.file, c.text); for (const a of taken) for (const f of a.files) putBytes(f.file, f.here); },
+    restore,
     reapply() {
       for (const a of taken) {
         const full = path.join(wb.root, a.record);
@@ -296,18 +305,24 @@ async function arrivedItems(wb: Workbench, local: string[], incoming: Set<string
   for (const file of local) { const part = split(file); if (part && uuid.test(part.id)) changed.set(part.id, [...changed.get(part.id) ?? [], file]); }
   const ids = [...changed.keys()].filter(id => changed.get(id)!.includes(`${prefix}${id}/item.json`) && incoming.has(`${prefix}${id}/item.json`));
   if (!ids.length) return [];
-  const record = (id: string) => `${prefix}${id}/item.json`, theirs = await committedTexts(wb.root, ref, ids.map(record)), withdrawn = wb.approvals().filter(a => a.revokedAt), found: Arrived[] = [];
+  const record = (id: string) => `${prefix}${id}/item.json`, theirs = await committedTexts(wb.root, ref, ids.map(record)), decisions = wb.approvals(true), found: Arrived[] = [];
+  /** The last word here on this revision was to withdraw its approval. */
+  const withdrawn = (id: string, revision: unknown) => Boolean(decisions.filter(a => a.itemId === id && a.revision === revision).sort((a, b) => (b.revokedAt ?? b.createdAt).localeCompare(a.revokedAt ?? a.createdAt))[0]?.revokedAt);
   for (const id of ids) {
     try {
       const ours = JSON.parse(fs.readFileSync(path.join(wb.root, record(id)), 'utf8')) as Record<string, unknown>, github = JSON.parse(theirs.get(record(id)) ?? '') as Record<string, unknown>;
       const snapshot = (revision: unknown) => `${prefix}${id}/revisions/${String(revision)}.json`;
       if (ours.revision !== github.revision && (!incoming.has(snapshot(ours.revision)) || fs.existsSync(path.join(wb.root, snapshot(github.revision))))) continue;
       // An approval withdrawn here, or a choice between two versions still open, is the user's to settle.
-      if ((Array.isArray(ours.conflictHeads) && ours.conflictHeads.length) || withdrawn.some(a => a.itemId === id && a.revision === ours.revision) || !wb.isSaved(id)) continue;
+      if ((Array.isArray(ours.conflictHeads) && ours.conflictHeads.length) || withdrawn(id, ours.revision)) continue;
       // Older revisions only this machine has are left where they are: they stay in its history.
-      const files = changed.get(id)!.filter(file => incoming.has(file) || !split(file)!.rest.startsWith('revisions/')), heads = await catFile(wb.root, files.map(file => `HEAD:${file}`));
+      const files = changed.get(id)!.filter(file => incoming.has(file) || !split(file)!.rest.startsWith('revisions/'));
+      // Read before the check, so an edit made after it differs from what `apply` expects.
+      const here = files.map(file => { const full = path.join(wb.root, file); return fs.existsSync(full) ? fs.readFileSync(full) : null; });
+      if (!wb.isSaved(id)) continue;
+      const heads = await catFile(wb.root, files.map(file => `HEAD:${file}`));
       const head = heads.get(`HEAD:${record(id)}`);
-      found.push({ record: record(id), ours, head: head ? JSON.parse(head.toString('utf8')) as Record<string, unknown> : {}, files: files.map(file => ({ file, here: fs.existsSync(path.join(wb.root, file)) ? fs.readFileSync(path.join(wb.root, file)) : null, committed: heads.get(`HEAD:${file}`) ?? null })) });
+      found.push({ record: record(id), ours, head: head ? JSON.parse(head.toString('utf8')) as Record<string, unknown> : {}, files: files.map((file, i) => ({ file, here: here[i], committed: heads.get(`HEAD:${file}`) ?? null })) });
     } catch { /* Unreadable here or gone on GitHub: a real difference, left in the way. */ }
   }
   return found;

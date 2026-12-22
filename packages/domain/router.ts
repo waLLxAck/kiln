@@ -17,7 +17,7 @@ import { WorkbenchError } from './errors';
 import { conflicts, finishMerge, mergeFetched, resolveItemConflict } from '../git/conflicts';
 import { findDefaultRepository, githubLoginStatus, githubState, listGitHubRepositories, listKilnRepositories, cloneGitHub, publishGitHub, startGitHubLogin } from '../git/github';
 import { applyInfrastructure, defaultParent, infrastructurePlan, initialiseRepository, inspectRepositoryFolder, standardStatus } from '../git/standard';
-import { diagnose, repair } from './doctor';
+import { examine, repair } from './doctor';
 import { importLocalSkills, scanLocalSkills } from './skills-import';
 import { previewSync } from './sync-preview';
 import { applyMigration, migrationPlan } from '../git/migration';
@@ -197,9 +197,8 @@ export class Router {
       try { pull = await this.gitQueue.run(() => this.pull()); }
       catch (error) { pull = { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }; }
     } else pull = { status: 'unavailable', reason: 'This library is not a Git repository on GitHub; installing what it already has.' };
-    const history = this.fleet.seenApprovals();
+    const warning = this.fleet.seenWarning();
     const installs = await this.fleet.sync({ force, newApprovals: true, fetchAgeMs: 60_000 });
-    const warning = 'problem' in history ? `Newly approved skills were not checked: Kiln's record of approvals it has already seen can't be read (${history.problem}). Repair or delete fleet/seen-approved.json in Kiln's private data, then sync again.` : '';
     // Publish every install wish that differs from the last commit, including ones left unpublished before this run.
     if (this.autoSyncReady()) {
       const file = path.relative(this.wb.root, path.join(this.wb.canonical, 'installs.json')).split(path.sep).join('/');
@@ -219,7 +218,7 @@ export class Router {
       case 'snapshot': { const snapshot = this.wb.snapshot(); return { ...snapshot, publish: this.publisher.list(), stamps: { installations: this.deployments.installationsStamp(snapshot) } }; }
       case 'publish.jobs': return this.publisher.list();
       case 'library.previewSync': return this.previewSync(args);
-      case 'library.doctor': return this.doctor();
+      case 'library.doctor': return examine(this.wb.root, path.dirname(this.wb.local));
       case 'library.fix': return repair(this);
       case 'publish.retry': return this.publisher.retry(z.object({ id: idSchema }).parse(args).id);
       case 'settings.youtube': return this.wb.saveYouTubeAuth(args);
@@ -408,20 +407,14 @@ export class Router {
   }
   /** What `syncLibrary` would do (sync-preview.ts). Its own method, so nothing that follows a sync (reports, organisation commits) runs. */
   private async previewSync(input: unknown) {
-    const { force } = z.object({ force: z.boolean().default(false) }).parse(input ?? {}), ready = this.autoSyncReady();
-    return previewSync(this.wb, { force, ready, fetchError: ready ? (await this.fetcher.fetch()).error : '' });
-  }
-  /** Fetches, then lists what is wrong (doctor.ts). Offline, it answers from the last fetch. */
-  private async doctor() {
-    const fetchError = this.autoSyncReady() ? (await this.fetcher.fetch()).error : '';
-    return { ...(fetchError ? { fetchError } : {}), ...await diagnose(this) };
+    return previewSync(this.wb.root, path.dirname(this.wb.local), z.object({ force: z.boolean().default(false) }).parse(input ?? {}));
   }
   /** Moves items to the trash or back, all or none. An approved one is refused: other machines install it, so withdraw its approval first. */
   trash(args: unknown) {
     const { ids, restore } = z.object({ ids: z.array(idSchema).min(1).max(500), restore: z.boolean().default(false) }).parse(args);
     const items = [...new Set(ids)].map(id => this.wb.getItem(id)), approved = new Set(this.wb.approvals().map(a => a.itemId));
     if (!restore) for (const item of items) invariant(!approved.has(item.id), 'ITEM_APPROVED', `“${item.title}” is approved. Withdraw its approval in Kiln first.`);
-    return items.map(item => { const next = this.wb.setMeta({ id: item.id, expect: item.revision, deleted: !restore }); return { id: next.id, title: next.title, trashed: Boolean(next.deletedAt) }; });
+    return this.wb.setTrashed(items.map(item => item.id), !restore).map(item => ({ id: item.id, title: item.title, trashed: Boolean(item.deletedAt) }));
   }
   /** Groups of likely copies, each copy with enough to tell them apart (the CLI prints this as it is). */
   duplicates() {

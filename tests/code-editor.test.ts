@@ -87,6 +87,13 @@ test('a link to a file that won’t be there is a warning, never a problem, and 
   assert.deepEqual(contentWarnings(linked), ['This link leaves the skill’s folder, so it won’t work once installed: ../../docs/CLI.md', 'This link points at a file the skill doesn’t have: guide.md']);
 });
 
+test('links are found after nested code fences and with a title, and an open fence runs to the end', () => {
+  const missing = (body: string) => contentWarnings(authoring({ kind: 'skill', content: skill('fences', body) })).map(w => w.split(': ')[1]);
+  assert.deepEqual(missing('````md\n```\n[in](code.md)\n````\n\nSee [guide](missing.md).\n\n```sh\necho hello\n```\n'), ['missing.md']);
+  assert.deepEqual(missing('[a](one.md "One") [b](two.md \'Two\') `[c](three.md "x")`'), ['one.md', 'two.md']);
+  assert.deepEqual(missing('~~~\r\n[in](code.md)\r\n~~~\r\n[out](out.md)\r\n```\r\n[open](open.md)'), ['out.md']);
+});
+
 test('item drafts: the original { content, base } format still restores', () => {
   const old = JSON.stringify({ content: 'Hello', base: 'abc' });
   assert.deepEqual(parseDraft(old), { content: 'Hello', base: 'abc' });

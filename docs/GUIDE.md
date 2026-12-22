@@ -581,7 +581,7 @@ The unsigned Windows installer has the CLI too: set `ELECTRON_RUN_AS_NODE=1` and
 
 `fix` does only the repairs `doctor` marks `automatic`: it clears pushes that can never succeed and tries the others again. It never approves, deletes or replaces anything.
 
-`sync --dry-run` says what `sync` would do on this machine. It copies the library and Kiln's records to a temporary folder, runs the same pull and install decisions there, and removes the copy. Add `--force` to see what `sync --force` would replace. The only thing it updates is what Git knows of GitHub (a fetch).
+`sync --dry-run` says what `sync` would do on this machine. It copies the library and Kiln's records to a temporary folder, fetches, pulls and decides on installs there, and removes the copy. Add `--force` to see what `sync --force` would replace. `doctor` works on such a copy too, so neither changes your library, not even by saving an edit made outside Kiln.
 
 `items trash <id...>` moves 1–500 drafts to the trash, all or none, and `items untrash <id...>` brings them back. An approved item is refused. The trash belongs to this machine and isn't sent to the others.
 

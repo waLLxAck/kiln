@@ -5,7 +5,9 @@ import { gitStatus } from '../git/service';
 import { mergeInProgress } from '../git/run';
 import { contentWarnings, skillName, validateContent } from './content';
 import type { Router } from './router';
-import { vendorSkillNames } from './skills-import';
+import { withLibraryCopy } from './library-copy';
+import { localSkillRoots, vendorSkills } from './skills-import';
+import { contentKey } from './revision-facts';
 
 /**
  * One thing wrong with the library or this machine's copies, for an agent (or a person) to act on. `fix` is the next command to run.
@@ -24,10 +26,21 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 function deadJob(router: Router, job: { action: string; itemId: string; revision: string }) {
   if (job.action === 'organise') return false;
   let item: Item | undefined; try { item = router.wb.getItem(job.itemId); } catch { return true; }
-  return Boolean(item.deletedAt) || (job.action === 'approve' && !router.wb.approvals().some(a => a.itemId === job.itemId && a.revision === job.revision));
+  // A withdrawal still has to reach GitHub when the item is in the trash here.
+  return job.action === 'approve' && (Boolean(item.deletedAt) || !router.wb.approvals().some(a => a.itemId === job.itemId && a.revision === job.revision));
 }
 
-/** Everything Kiln can tell is wrong, worst first. Reads only; fetch first for an up-to-date answer about GitHub. */
+/** `kiln items trash` for these, in commands short enough for any shell (cmd.exe takes 8,191 characters). */
+const trashCommand = (items: Item[]) => Array.from({ length: Math.ceil(items.length / 200) }, (_, i) => `kiln items trash ${items.slice(i * 200, (i + 1) * 200).map(item => item.id).join(' ')}`).join('; ');
+
+/** `kiln doctor`: fetches, then lists what is wrong. On a copy (library-copy.ts), so it changes nothing. Offline, it answers from the last fetch. */
+export function examine(root: string, localRoot: string): Promise<Diagnosis & { fetchError?: string }> {
+  return withLibraryCopy(root, localRoot, async (router, linked) => {
+    const fetchError = linked ? 'This library is a linked Git worktree, so GitHub was not checked. Run doctor in the main checkout for that.' : router.wb.repositoryState().ready ? (await router.fetcher.fetch()).error : '';
+    return { ...(fetchError ? { fetchError } : {}), ...await diagnose(router), library: root };
+  });
+}
+/** Everything Kiln can tell is wrong, worst first. Opening the library and looking at its copies can record what is found, so use `examine` to only look. */
 export async function diagnose(router: Router): Promise<Diagnosis> {
   const { wb } = router, problems: Problem[] = [], add = (problem: Problem) => { if (problem.items.length || problem.kind.startsWith('github')) problems.push(problem); };
   const skills = wb.listItems().filter(i => i.kind === 'skill'), title = new Map(skills.map(i => [i.id, i.title]));
@@ -50,30 +63,37 @@ export async function diagnose(router: Router): Promise<Diagnosis> {
   const about = (list: typeof copies) => list.map(c => ({ id: c.itemId, title: title.get(c.itemId)!, detail: c.destination }));
   add({ kind: 'copy-edited', level: 'review', title: 'Installed copies were edited after Kiln installed them', cause: 'A sync skips these, and your other machines don’t have the edits.', items: about(copies.filter(c => c.state === 'drifted')), fix: 'Compare the folder with `kiln items read <id> --full`. To keep the edits, save them with `kiln items update` and have the user approve', automatic: false });
   add({ kind: 'approved-differs', level: 'review', title: 'The approved version isn’t the one installed here', cause: 'Kiln doesn’t manage these folders, so work done in them never reached the library. Other machines get the approved version, which may be older.', items: about(copies.filter(c => c.state === 'external' && !c.matches && approved.has(c.itemId))).map(c => fs.existsSync(path.join(c.detail, '.git')) ? { ...c, detail: `${c.detail} (has its own Git history, which alone makes it differ)` } : c), fix: 'Compare the folder with `kiln items read <id> --full` before any other machine syncs', automatic: false });
-  add({ kind: 'copy-outdated', level: 'review', title: 'Installed copies are behind the approved version', cause: 'A newer version was approved since.', items: about(copies.filter(c => c.outdated)), fix: 'kiln sync', automatic: false });
+  add({ kind: 'copy-outdated', level: 'review', title: 'Installed copies are behind the approved version', cause: 'A newer version was approved since.', items: about(copies.filter(c => c.outdated)), fix: 'kiln sync. It covers the Claude, Codex, Copilot and shared Agents folders; for any other, `kiln skills install --input` with { itemId, targetId, confirm: true }', automatic: false });
 
   // Text that can't be approved or installed, and links that won't work. Drafts installed nowhere can wait.
-  const names = new Map<string, Item[]>(), broken: Problem['items'] = [], links: Problem['items'] = [];
+  const names = new Map<string, Item[]>(), broken: Problem['items'] = [], drafts: Problem['items'] = [], links: Problem['items'] = [];
   for (const item of skills) {
     try {
       const revision = wb.getRevision(item.id), name = (() => { try { return skillName(revision); } catch { return ''; } })() || item.title;
       names.set(name, [...(names.get(name) ?? []), item]);
       if (!approved.has(item.id) && !installed.has(item.id)) continue;
-      const errors = validateContent(revision), warnings = contentWarnings(revision);
+      // Other machines get the approved revision; a newer draft that isn't ready holds nothing up.
+      const good = approved.get(item.id), shared = good && good !== item.revision ? wb.getRevision(item.id, good) : revision;
+      const errors = good ? validateContent(shared) : [], unready = shared === revision && good ? [] : validateContent(revision), warnings = contentWarnings(shared);
       if (errors.length) broken.push({ id: item.id, title: item.title, detail: errors.join(' ') });
+      if (unready.length) drafts.push({ id: item.id, title: item.title, detail: unready.join(' ') });
       if (warnings.length) links.push({ id: item.id, title: item.title, detail: warnings.join(' ') });
     } catch (error) { broken.push({ id: item.id, title: item.title, detail: error instanceof Error ? error.message : String(error) }); }
   }
-  add({ kind: 'invalid', level: 'blocking', title: `${plural(broken.length, 'skill')} can’t be approved or installed`, cause: 'The text breaks a rule agents need, such as a missing description.', items: broken, fix: 'Correct the text with `kiln items update <id> --file … --expect …`, then have the user approve', automatic: false });
+  add({ kind: 'invalid', level: 'blocking', title: `${plural(broken.length, 'approved skill')} can’t be installed`, cause: 'The text breaks a rule agents need, such as a missing description.', items: broken, fix: 'Correct the text with `kiln items update <id> --file … --expect …`, then have the user approve', automatic: false });
+  add({ kind: 'invalid-draft', level: 'review', title: `${plural(drafts.length, 'draft')} can’t be approved yet`, cause: 'The text breaks a rule agents need. An approved version, if there is one, still syncs.', items: drafts, fix: 'Correct the text with `kiln items update <id> --file … --expect …`', automatic: false });
   add({ kind: 'links', level: 'review', title: `${plural(links.length, 'skill links', 'skills link')} to files that won’t be there`, cause: 'They still install. The links lead nowhere on another machine.', items: links, fix: 'Name the file in the text instead of linking to it, or add it to the skill', automatic: false });
 
   // Drafts nobody made on purpose, and drafts that share a skill's folder name.
-  const untouched = (item: Item) => !everApproved.has(item.id) && !received.has(item.id), vendor = vendorSkillNames();
-  const theirs = skills.filter(i => untouched(i) && (i.source.startsWith('local-import:.replaced-') || (i.source.startsWith('local-import:') && vendor.has(i.title))));
-  add({ kind: 'vendor-drafts', level: 'cleanup', title: `${plural(theirs.length, 'draft')} of skills Claude or Codex install themselves`, cause: 'An import picked them up. The apps keep their own copies up to date, so the library doesn’t need these.', items: theirs.map(i => ({ id: i.id, title: i.title })), fix: `kiln items trash ${theirs.map(i => i.id).join(' ')}`, automatic: false });
+  const untouched = (item: Item) => !everApproved.has(item.id) && !received.has(item.id), vendor = vendorSkills();
+  // The same name is not enough: a skill of the user's own can share it. It is the app's when the text matches, or when nothing here but the app has the name.
+  const roots = [...new Set([...localSkillRoots(), ...copies.map(c => path.dirname(c.destination))])], ownFolder = (name: string) => roots.some(root => fs.existsSync(path.join(root, name)));
+  const fromApp = (item: Item) => { const known = vendor.get(item.title); if (!known) return false; try { return known.has(contentKey(wb.getRevision(item.id))) || !ownFolder(item.title); } catch { return false; } };
+  const theirs = skills.filter(i => untouched(i) && (i.source.startsWith('local-import:.replaced-') || (i.source.startsWith('local-import:') && fromApp(i))));
+  add({ kind: 'vendor-drafts', level: 'cleanup', title: `${plural(theirs.length, 'draft')} of skills Claude or Codex install themselves`, cause: 'An import picked them up. The apps keep their own copies up to date, so the library doesn’t need these.', items: theirs.map(i => ({ id: i.id, title: i.title })), fix: trashCommand(theirs), automatic: false });
   const left = new Set(theirs.map(i => i.id)), clashes = [...names.values()].map(list => list.filter(i => !left.has(i.id))).filter(list => list.length > 1);
   const beside = clashes.flatMap(list => list.some(i => approved.has(i.id)) ? list.filter(untouched) : []);
-  add({ kind: 'old-drafts', level: 'cleanup', title: `${plural(beside.length, 'draft')} beside an approved skill of the same name`, cause: 'Only one skill can use a folder name, and the approved one has it.', items: beside.map(i => ({ id: i.id, title: i.title, detail: `created ${i.createdAt.slice(0, 10)}` })), fix: `kiln items trash ${beside.map(i => i.id).join(' ')}`, automatic: false });
+  add({ kind: 'old-drafts', level: 'cleanup', title: `${plural(beside.length, 'draft')} beside an approved skill of the same name`, cause: 'Only one skill can use a folder name, and the approved one has it.', items: beside.map(i => ({ id: i.id, title: i.title, detail: `created ${i.createdAt.slice(0, 10)}` })), fix: trashCommand(beside), automatic: false });
   const undecided = clashes.filter(list => !list.some(i => approved.has(i.id)) || list.filter(i => approved.has(i.id)).length > 1).flat();
   add({ kind: 'same-name', level: 'review', title: 'Skills share a name', cause: 'Only one of each name can be installed.', items: undecided.map(i => ({ id: i.id, title: i.title, detail: `${i.status}, created ${i.createdAt.slice(0, 10)}, ${i.collection || 'no collection'}` })), fix: 'Compare them with `kiln items read <id> <id> --full`, ask which to keep, then `kiln items trash` the others', automatic: false });
 

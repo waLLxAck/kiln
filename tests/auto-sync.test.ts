@@ -157,6 +157,29 @@ test('an item that already holds what GitHub brings never holds up a pull, and n
   } finally { w.close(); }
 });
 
+test('an approval withdrawn here holds the pull, and files put aside come back when one can’t be written', async () => {
+  const w = world();
+  try {
+    const known = await publish(w.a, 'Known', 'known'); await catchUp(w.b);
+    const next = w.b.wb.update({ id: known.id, expect: known.revision, summary: 'Newer', value: { ...w.b.wb.authoring(known.id), content: skill('known', '\nSecond.'), files: { 'docs/a.md': 'YQ==', 'more/b.md': 'Yg==' } } });
+    w.b.router.approve(approveArgs(next)); await w.b.router.publisher.idle();
+    const here = w.a.wb.update({ id: known.id, expect: known.revision, summary: 'Arrived', value: { ...w.a.wb.authoring(known.id), content: w.b.wb.getRevision(known.id).content, files: w.b.wb.getRevision(known.id).files } });
+    assert.equal(here.revision, next.revision);
+    await w.a.router.fetcher.fetch();
+    const bytes = () => Object.fromEntries(Object.entries(folderState(w.a.wb.itemDir(known.id))).map(([file, state]) => [file, state.split('@')[0]])), before = bytes();
+    const locked = path.join(w.a.wb.itemDir(known.id), 'files', 'more');
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      fs.chmodSync(locked, 0o555);
+      try { await assert.rejects(pullFetched(w.a.wb), /EACCES/); } finally { fs.chmodSync(locked, 0o755); }
+      assert.deepEqual(bytes(), before);
+    }
+    w.a.wb.approve(approveArgs(here)); w.a.wb.unapprove({ id: known.id, revision: here.revision });
+    assert.equal((await pullFetched(w.a.wb)).status, 'blocked', 'GitHub’s approval doesn’t undo the withdrawal');
+    w.a.wb.approve(approveArgs(here));
+    assert.equal((await pullFetched(w.a.wb)).status, 'pulled', 'approved again since');
+  } finally { w.close(); }
+});
+
 test('an item in the trash here stays there and lets GitHub’s newer version in; going back to an old version is still the user’s', async () => {
   const w = world();
   try {

@@ -19,7 +19,7 @@ export type FleetOptions = { log?: (event: string, fields?: Record<string, unkno
 /** The Git queue and background fetch shared with approvals and background sync, so reports never race them. */
 export type FleetGit = { queue: GitQueue; fetcher: BackgroundFetch };
 export type SyncEntry = { itemId: string; provider?: ProviderId | 'codex-native'; location?: string; label?: string; result: string; /** Installed because it was approved since this machine last looked, not because the library listed it. */ newApproval?: true };
-export type SyncOptions = { /** Set copies edited here aside and install the approved revision over them. */ force?: boolean; /** Also install skills approved since the last sync that nothing lists yet (`newApprovals`). */ newApprovals?: boolean; /** A fetch younger than this counts (one the caller just made). */ fetchAgeMs?: number; /** Say what would happen and write to no skill folder; no fetch either. Only on a copy of the library (domain/sync-preview.ts), whose records it does update. */ dryRun?: boolean };
+export type SyncOptions = { /** Set copies edited here aside and install the approved revision over them. */ force?: boolean; /** Also install skills approved since the last sync that nothing lists yet (`newApprovals`). */ newApprovals?: boolean; /** A fetch younger than this counts (one the caller just made). */ fetchAgeMs?: number; /** Say what would happen and write to no skill folder; no fetch either. Only on a copy of the library (domain/library-copy.ts), whose records it does update. */ dryRun?: boolean };
 
 /**
  * The fleet: this machine's identity, its report in the library, and the other machines' reports.
@@ -222,6 +222,11 @@ export class FleetService {
       const parsed = z.array(z.string()).safeParse(fs.existsSync(this.seenFile) ? readJson(this.seenFile) : []);
       return parsed.success ? { seen: new Set(parsed.data) } : { problem: 'it is not a list of item IDs' };
     } catch (error) { return { problem: error instanceof Error ? error.message : String(error) }; }
+  }
+  /** Why `newApprovals` would be skipped, for the person to act on; empty when it runs. */
+  seenWarning() {
+    const history = this.seenApprovals();
+    return 'problem' in history ? `Newly approved skills were not checked: Kiln's record of approvals it has already seen can't be read (${history.problem}). Repair or delete fleet/seen-approved.json in Kiln's private data, then sync again.` : '';
   }
   private newApprovals(options: SyncOptions) {
     const file = this.seenFile, entries: SyncEntry[] = [], history = this.seenApprovals();

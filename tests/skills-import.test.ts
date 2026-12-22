@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Workbench } from '../packages/domain/workbench';
-import { importLocalSkills, readSkillFolder, scanLocalSkills, vendorSkillNames } from '../packages/domain/skills-import';
+import { importLocalSkills, readSkillFolder, scanLocalSkills, vendorSkills } from '../packages/domain/skills-import';
 import { migrationPlan, applyMigration } from '../packages/git/migration';
 import { inspectRepositoryFolder, initialiseRepository } from '../packages/git/standard';
 
@@ -149,6 +149,6 @@ test('local scan leaves out the skills Claude and Codex install themselves, and 
     writeSkill(path.join(f.agents, 'review'), 'review');
     writeSkill(path.join(codex, 'mine'), 'mine');
     assert.deepEqual(scanLocalSkills(f.wb, [f.claude, f.agents, codex]).entries.map(e => e.name), ['mine', 'review']);
-    assert.deepEqual([...vendorSkillNames(f.home)].sort(), ['docx', 'imagegen']);
+    assert.deepEqual([...vendorSkills(f.home).keys()].sort(), ['docx', 'imagegen']);
   } finally { f.close(); }
 });
