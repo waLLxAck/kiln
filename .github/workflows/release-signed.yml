@@ -59,6 +59,7 @@ jobs:
           KILN_PUBLIC_BUILD: '1'
         run: |
           npm run build
+          node scripts/yt-dlp.mjs
           case "${{ matrix.platform }}" in
             win)
               npx electron-builder --win nsis --publish never

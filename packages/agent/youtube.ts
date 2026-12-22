@@ -58,17 +58,31 @@ export function ytDlpFolders(home = os.homedir(), platform: NodeJS.Platform = pr
   return [...pythons.map(folder => path.join(folder, 'Scripts')), path.join(local, 'Microsoft', 'WinGet', 'Links'), path.join(env.SCOOP || path.join(home, 'scoop'), 'shims'), path.join(home, '.local', 'bin')];
 }
 /**
- * The yt-dlp to run: the user's own on PATH or in one of `ytDlpFolders`, so a copy they keep up to date wins; otherwise the one bundled with
+ * The copies of yt-dlp to choose from, best first: the user's own on PATH or in one of `ytDlpFolders`, so a copy they keep up to date wins; then the one bundled with
  * Kiln (`KILN_BUNDLED_YT_DLP`, set by the desktop app). On Windows only `yt-dlp.exe` counts: every installer provides it, and it is the only
  * form that starts without a shell. Elsewhere a file that is not executable is passed over. Looked up on each fetch, so installing yt-dlp needs no restart.
  */
-export function findYtDlp(searchPath = process.env.PATH ?? process.env.Path ?? '', platform: NodeJS.Platform = process.platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string | null {
+export function ytDlpCopies(searchPath = process.env.PATH ?? process.env.Path ?? '', platform: NodeJS.Platform = process.platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
   const file = platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   const isFile = (candidate: string) => { try { if (platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK); return fs.statSync(candidate).isFile(); } catch { return false; } };
-  const lookIn = (folders: string[]) => folders.map(folder => path.join(folder, file)).find(isFile);
+  const lookIn = (folders: string[]) => folders.map(folder => path.join(folder, file)).filter(isFile);
   const onPath = searchPath.split(platform === 'win32' ? ';' : ':').map(folder => folder.replace(/^"|"$/g, '')).filter(folder => path.isAbsolute(folder));
   const bundled = env.KILN_BUNDLED_YT_DLP;
-  return lookIn(onPath) ?? lookIn(ytDlpFolders(home, platform, env)) ?? (bundled && isFile(bundled) ? bundled : null);
+  return [...new Set([...lookIn(onPath), ...lookIn(ytDlpFolders(home, platform, env)), ...(bundled && isFile(bundled) ? [bundled] : [])])];
+}
+/** Options every call passes. A yt-dlp too old to know them cannot fetch from YouTube. */
+const YT_DLP_OPTIONS = ['--js-runtimes', 'node', '--remote-components', 'ejs:github'];
+/**
+ * The first copy that starts and knows Kiln's options. One left behind by a Python that was removed or upgraded looks fine on disk but
+ * fails, as does a very old one, and neither should hide a working copy. When none works, the first, so its own error is reported.
+ */
+export async function findYtDlp(signal: AbortSignal, copies = ytDlpCopies()): Promise<string | null> {
+  if (copies.length > 1) for (const copy of copies) {
+    const tried = await capture(copy, [...YT_DLP_OPTIONS, '--version'], { signal, timeoutMs: 30_000, limit: 2000 }).catch(() => null);
+    if (signal.aborted) throw new Error('Cancelled');
+    if (tried?.code === 0) return copy;
+  }
+  return copies[0] ?? null;
 }
 /** Runs yt-dlp. Cancelling or timing out stops its whole tree, and the run settles even if something it started keeps the pipes open. */
 async function run(executable: string, args: string[], cwd: string, signal: AbortSignal, timeoutMs: number) {
@@ -128,9 +142,9 @@ export function chooseCaptions(info: { language?: unknown; subtitles?: unknown; 
  */
 export const fetchTranscript: TranscriptFetcher = async ({ url, folder, signal, onPhase, auth }) => {
   const id = youtubeId(url); if (!id) throw new Error('Not a YouTube link.');
-  const executable = findYtDlp(); if (!executable) throw new Error(YT_DLP_MISSING);
+  const executable = await findYtDlp(signal); if (!executable) throw new Error(YT_DLP_MISSING);
   const out = path.join(folder, 'video'); fs.mkdirSync(out, { recursive: true });
-  const common = ['--skip-download', '--js-runtimes', 'node', '--remote-components', 'ejs:github', '--quiet', '--no-warnings', '-o', '%(id)s.%(ext)s', ...youtubeCookieArgs(auth)];
+  const common = ['--skip-download', ...YT_DLP_OPTIONS, '--quiet', '--no-warnings', '-o', '%(id)s.%(ext)s', ...youtubeCookieArgs(auth)];
   const ytDlp = async (args: string[]) => {
     const result = await run(executable, [...common, ...args], out, signal, 180_000);
     if (result.code !== 0) throw youtubeDownloadError(result.code, result.output, auth?.youtubeBrowser);

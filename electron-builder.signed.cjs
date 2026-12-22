@@ -1,7 +1,7 @@
 // Signed release builds of Kiln (docs/KILN_CLOUD_RELEASE_TRUST.md). Opt in only:
 //
 //   export KILN_PUBLIC_BUILD=1
-//   npm run build && npx electron-builder --config electron-builder.signed.cjs --<win|mac|linux> --publish never
+//   npm run build && node scripts/yt-dlp.mjs && npx electron-builder --config electron-builder.signed.cjs --<win|mac|linux> --publish never
 //
 // with the signing identities in the environment (.github/workflows/release-signed.yml takes them from repository secrets).
 // Ordinary builds (npm run dist:*, release.yml) don't use this file and stay as they are: unsigned, and refusing remote installs.

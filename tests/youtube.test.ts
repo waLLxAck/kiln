@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AgentService } from '../packages/agent/service';
-import { chooseCaptions, cleanVtt, fetchTranscript, findYtDlp, timestamp, transcriptMarkdown, youtubeCookieArgs, youtubeDownloadError, youtubeId, ytDlpFolders, type VideoTranscript } from '../packages/agent/youtube';
+import { chooseCaptions, cleanVtt, fetchTranscript, findYtDlp, timestamp, transcriptMarkdown, youtubeCookieArgs, youtubeDownloadError, youtubeId, ytDlpCopies, ytDlpFolders, type VideoTranscript } from '../packages/agent/youtube';
 import { Workbench } from '../packages/domain/workbench';
 import { Router } from '../packages/domain/router';
 
@@ -18,18 +18,18 @@ test('yt-dlp is found where pip --user and the usual Windows installers put it, 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-ytdlp-windows-')), install = installer(home);
   const env = { ProgramFiles: path.join(home, 'Program Files') };
   try {
-    assert.equal(findYtDlp('', 'win32', home, env), null);
+    assert.deepEqual(ytDlpCopies('', 'win32', home, env), []);
     // pip falls back to a per-user install when it cannot write to the Python folder; that Scripts folder is never on PATH. Newest Python wins.
     install('AppData', 'Roaming', 'Python', 'Python39', 'Scripts', 'yt-dlp.exe');
     const user = install('AppData', 'Roaming', 'Python', 'Python314', 'Scripts', 'yt-dlp.exe');
     fs.mkdirSync(path.join(home, 'AppData', 'Roaming', 'Python', 'share'));
-    assert.equal(findYtDlp('', 'win32', home, env), user);
+    assert.equal(ytDlpCopies('', 'win32', home, env)[0], user);
     // Only yt-dlp.exe starts without a shell, so a .cmd wrapper or an extensionless script on PATH is passed over.
     const shims = path.join(home, 'shims'); install('shims', 'yt-dlp.cmd'); install('shims', 'yt-dlp');
-    assert.equal(findYtDlp(`"${shims}"`, 'win32', home, env), user);
+    assert.equal(ytDlpCopies(`"${shims}"`, 'win32', home, env)[0], user);
     // A copy on PATH comes first.
     const onPath = install('tools', 'yt-dlp.exe');
-    assert.equal(findYtDlp(`${shims};${path.dirname(onPath)}`, 'win32', home, env), onPath);
+    assert.equal(ytDlpCopies(`${shims};${path.dirname(onPath)}`, 'win32', home, env)[0], onPath);
 
     fs.mkdirSync(path.join(home, 'AppData', 'Local', 'Programs', 'Python', 'Python313'), { recursive: true });
     fs.mkdirSync(path.join(home, 'Program Files', 'Python312'), { recursive: true }); fs.mkdirSync(path.join(home, 'Program Files', 'Git'));
@@ -56,10 +56,10 @@ test('yt-dlp from pip install --user is found in ~/Library/Python on macOS and ~
   try {
     install('Library', 'Python', '3.9', 'bin', 'yt-dlp');
     const user = install('Library', 'Python', '3.12', 'bin', 'yt-dlp');
-    assert.equal(findYtDlp('', 'darwin', home, {}), user);
+    assert.equal(ytDlpCopies('', 'darwin', home, {})[0], user);
     assert.deepEqual(ytDlpFolders(home, 'darwin', {}).slice(0, 2), [path.join(home, 'Library', 'Python', '3.12', 'bin'), path.join(home, 'Library', 'Python', '3.9', 'bin')]);
     // A file that cannot be run, or a PATH entry relative to wherever Kiln was started, is passed over.
-    if (process.platform !== 'win32') { fs.chmodSync(user, 0o644); assert.equal(findYtDlp('.', 'darwin', home, {}), path.join(home, 'Library', 'Python', '3.9', 'bin', 'yt-dlp')); }
+    if (process.platform !== 'win32') { fs.chmodSync(user, 0o644); assert.equal(ytDlpCopies('.', 'darwin', home, {})[0], path.join(home, 'Library', 'Python', '3.9', 'bin', 'yt-dlp')); }
     assert.ok(ytDlpFolders(home, 'darwin', {}).includes('/opt/homebrew/bin'));
     assert.ok(ytDlpFolders(home, 'linux', {}).includes(path.posix.join(home, '.local', 'bin')));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -69,12 +69,25 @@ test('without a yt-dlp of their own, a fresh install uses the one bundled with K
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-ytdlp-bundled-')), install = installer(home);
   try {
     const bundled = install('Kiln', 'resources', 'yt-dlp', 'yt-dlp.exe'), env = { KILN_BUNDLED_YT_DLP: bundled };
-    assert.equal(findYtDlp('', 'win32', home, env), bundled);
-    assert.equal(findYtDlp('', 'win32', home, { KILN_BUNDLED_YT_DLP: path.join(home, 'missing', 'yt-dlp.exe') }), null);
+    assert.equal(ytDlpCopies('', 'win32', home, env)[0], bundled);
+    assert.deepEqual(ytDlpCopies('', 'win32', home, { KILN_BUNDLED_YT_DLP: path.join(home, 'missing', 'yt-dlp.exe') }), []);
     const user = install('AppData', 'Roaming', 'Python', 'Python314', 'Scripts', 'yt-dlp.exe');
-    assert.equal(findYtDlp('', 'win32', home, env), user);
+    assert.equal(ytDlpCopies('', 'win32', home, env)[0], user);
     const onPath = install('tools', 'yt-dlp.exe');
-    assert.equal(findYtDlp(path.dirname(onPath), 'win32', home, env), onPath);
+    assert.equal(ytDlpCopies(path.dirname(onPath), 'win32', home, env)[0], onPath);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a yt-dlp that cannot start, or is too old for Kiln’s options, does not hide a working one', { skip: process.platform === 'win32' }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-ytdlp-stale-')), signal = new AbortController().signal;
+  const script = (name: string, text: string) => { const file = path.join(home, name); fs.writeFileSync(file, text, { mode: 0o755 }); return file; };
+  try {
+    const orphan = script('orphan', '#!/no/such/python\n'), old = script('old', '#!/bin/sh\necho "no such option: --js-runtimes" >&2; exit 2\n'), works = script('works', '#!/bin/sh\necho 2026.12.12\n');
+    assert.equal(await findYtDlp(signal, [orphan, old, works]), works);
+    assert.equal(await findYtDlp(signal, [works, orphan]), works);
+    assert.equal(await findYtDlp(signal, [old, orphan]), old, 'none works: the first one’s error is reported');
+    assert.equal(await findYtDlp(signal, []), null);
+    await assert.rejects(findYtDlp(AbortSignal.abort(), [orphan, works]), /Cancelled/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -82,6 +95,7 @@ test('every installer build fetches the pinned yt-dlp and bundles it where the a
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   for (const os of ['win', 'mac', 'linux']) assert.match(pkg.scripts[`dist:${os}`], new RegExp(`&& node scripts/yt-dlp\\.mjs ${os} && electron-builder `));
   assert.match(pkg.scripts.package, /&& node scripts\/yt-dlp\.mjs && electron-builder /);
+  assert.match(fs.readFileSync(path.join('.github', 'workflows', 'release-signed.yml'), 'utf8'), /npm run build\n +node scripts\/yt-dlp\.mjs\n/);
   assert.deepEqual(pkg.build.extraResources, [{ from: 'vendor/yt-dlp/${os}', to: 'yt-dlp' }]);
   assert.match(fs.readFileSync(path.join('apps', 'desktop', 'main.ts'), 'utf8'), /KILN_BUNDLED_YT_DLP = app\.isPackaged \? path\.join\(process\.resourcesPath, 'yt-dlp', ytDlp\)/);
   const pins = JSON.parse(fs.readFileSync(path.join('scripts', 'yt-dlp.json'), 'utf8'));
@@ -150,6 +164,7 @@ test('the transcript downloader reads the details, then fetches the spoken-langu
     fs.writeFileSync(executable, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (args.includes('--version')) process.exit(0);
 const calls = fs.existsSync('calls.json') ? JSON.parse(fs.readFileSync('calls.json', 'utf8')) : [];
 fs.writeFileSync('calls.json', JSON.stringify([...calls, args]));
 if (args.includes('firefox:blocked')) {

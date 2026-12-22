@@ -202,13 +202,16 @@ notarization and must be treated as a release operation.
 
 ## Procedures
 
-For a manual build, export `KILN_PUBLIC_BUILD=1` for both commands. Build the app without signing credentials. Make
+For a manual build, export `KILN_PUBLIC_BUILD=1` for both commands. `scripts/yt-dlp.mjs` fetches the yt-dlp the app includes. Before
+the first signed macOS build, check that this yt-dlp still starts under the hardened runtime: it unpacks its own Python libraries,
+which library validation can refuse. No signed build has included it yet. Build the app without signing credentials. Make
 the appropriate credentials available to the packaging step only. On macOS supply `APPLE_API_KEY` as a private temporary
 file containing the API key. Replace `--linux` with `--mac` or `--win` on the corresponding host.
 
 ```sh
 export KILN_PUBLIC_BUILD=1
 npm run build
+node scripts/yt-dlp.mjs
 npx tsx scripts/verify-release-build.ts --check-pins
 npx electron-builder --config electron-builder.signed.cjs --linux --publish never
 ```
