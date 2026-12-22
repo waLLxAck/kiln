@@ -21,12 +21,13 @@ const CUE = /^(\d{2}:)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+/;
  * reader (or agent) can point back into the video; pass 0 for a bare transcript.
  */
 export function cleanVtt(vtt: string, markerEverySeconds = 30): string {
-  const out: string[] = []; let cueStart = 0, nextMarker = 0, lastText = '';
+  const out: string[] = []; let cueStart = -1, nextMarker = 0, lastText = '';
   for (const raw of vtt.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line === 'WEBVTT' || /^\d+$/.test(line) || /^NOTE\b/.test(line) || /^(Kind|Language):/.test(line)) continue;
     const cue = line.match(CUE); if (cue) { cueStart = (cue[1] ? Number(cue[1].slice(0, -1)) * 3600 : 0) + Number(cue[2]) * 60 + Number(cue[3]); continue; }
-    const text = line.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, '’').replace(/\s+/g, ' ').trim();
+    if (cueStart < 0) continue; // The file's header, which can hold a block of styles, ends at the first cue.
+    const text = line.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, '’').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     if (!text || text === lastText) continue;
     if (markerEverySeconds > 0 && cueStart >= nextMarker) { out.push(`[${timestamp(cueStart)}]`); nextMarker = cueStart - (cueStart % markerEverySeconds) + markerEverySeconds; }
     out.push(text); lastText = text;
@@ -59,13 +60,13 @@ export function ytDlpFolders(home = os.homedir(), platform: NodeJS.Platform = pr
 /**
  * The yt-dlp to run: the user's own on PATH or in one of `ytDlpFolders`, so a copy they keep up to date wins; otherwise the one bundled with
  * Kiln (`KILN_BUNDLED_YT_DLP`, set by the desktop app). On Windows only `yt-dlp.exe` counts: every installer provides it, and it is the only
- * form that starts without a shell. Looked up on each fetch, so installing yt-dlp needs no restart.
+ * form that starts without a shell. Elsewhere a file that is not executable is passed over. Looked up on each fetch, so installing yt-dlp needs no restart.
  */
 export function findYtDlp(searchPath = process.env.PATH ?? process.env.Path ?? '', platform: NodeJS.Platform = process.platform, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): string | null {
   const file = platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-  const isFile = (candidate: string) => { try { return fs.statSync(candidate).isFile(); } catch { return false; } };
+  const isFile = (candidate: string) => { try { if (platform !== 'win32') fs.accessSync(candidate, fs.constants.X_OK); return fs.statSync(candidate).isFile(); } catch { return false; } };
   const lookIn = (folders: string[]) => folders.map(folder => path.join(folder, file)).find(isFile);
-  const onPath = searchPath.split(platform === 'win32' ? ';' : ':').map(folder => folder.replace(/^"|"$/g, '')).filter(Boolean);
+  const onPath = searchPath.split(platform === 'win32' ? ';' : ':').map(folder => folder.replace(/^"|"$/g, '')).filter(folder => path.isAbsolute(folder));
   const bundled = env.KILN_BUNDLED_YT_DLP;
   return lookIn(onPath) ?? lookIn(ytDlpFolders(home, platform, env)) ?? (bundled && isFile(bundled) ? bundled : null);
 }
@@ -111,8 +112,10 @@ export function chooseCaptions(info: { language?: unknown; subtitles?: unknown; 
   const base = (lang: string) => lang.toLowerCase().split('-')[0];
   // A translated automatic track is fetched with a `tlang` parameter; the spoken language's own track (`<lang>-orig`, often also `<lang>`) has none.
   const untranslated = Object.keys(automatic).filter(lang => (automatic[lang] ?? []).some(format => format.url && !/[?&]tlang=/.test(format.url)));
-  const original = untranslated.find(lang => lang.endsWith('-orig')) ?? untranslated[0];
-  const spoken = base(original?.replace(/-orig$/, '') || (typeof info.language === 'string' ? info.language : ''));
+  // A dubbed video has such a track for every audio language, so the one matching the video's own language comes first.
+  const language = typeof info.language === 'string' ? base(info.language) : '', originals = untranslated.filter(lang => lang.endsWith('-orig'));
+  const original = originals.find(lang => base(lang) === language) ?? originals[0] ?? untranslated.find(lang => base(lang) === language) ?? untranslated[0];
+  const spoken = original ? base(original) : language;
   const written = Object.keys(people).filter(lang => lang !== 'live_chat');
   const inLanguage = (wanted: string) => wanted ? written.find(lang => lang.toLowerCase() === wanted) ?? written.find(lang => base(lang) === wanted) : undefined;
   const choice = (lang: string | undefined, isAutomatic: boolean): CaptionChoice | null =>

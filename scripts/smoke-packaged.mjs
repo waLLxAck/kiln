@@ -44,7 +44,7 @@ try {
   assert.equal(main.ytDlp, path.join(main.resources, 'yt-dlp', main.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), 'the app points video distillation at the bundled yt-dlp');
   const ytDlpVersion = execFileSync(main.ytDlp, ['--version'], { encoding: 'utf8', timeout: 120_000 }).trim();
   assert.equal(ytDlpVersion, JSON.parse(fs.readFileSync(path.join('scripts', 'yt-dlp.json'), 'utf8')).version, 'the bundled yt-dlp starts and is the pinned version');
-  for (const licence of ['LICENSE', 'THIRD_PARTY_LICENSES.txt']) assert.ok(fs.existsSync(path.join(path.dirname(main.ytDlp), licence)), `yt-dlp's ${licence} ships beside it`);
+  for (const licence of ['LICENSE', 'THIRD_PARTY_LICENSES.txt', 'SOURCE.txt']) assert.ok(fs.existsSync(path.join(path.dirname(main.ytDlp), licence)), `yt-dlp's ${licence} ships beside it`);
   const bridge = await page.evaluate(async () => ({ title: document.title, platform: window.kiln.platform, update: await window.kiln.call('desktop.updateCheck') }));
   assert.match(bridge.title, /^Kiln/);
   assert.equal(bridge.platform, main.platform, 'the renderer sees the same platform');

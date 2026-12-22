@@ -1,5 +1,6 @@
 // The standalone yt-dlp that Kiln's installers include, so video distillation works without Python, pip or a PATH change.
-// Downloads the build for one platform into vendor/yt-dlp/<os>/ (the program, its LICENSE and THIRD_PARTY_LICENSES.txt), which
+// Downloads the build for one platform into vendor/yt-dlp/<os>/ (the program, its LICENSE and THIRD_PARTY_LICENSES.txt, and a SOURCE.txt
+// saying where the source is, as the GPL asks of the standalone builds), which
 // electron-builder's extraResources copies into the app's resources/yt-dlp. The version and every file's SHA-256 are pinned in
 // scripts/yt-dlp.json: a download that does not match is rejected, and files already there with the right checksum are kept.
 //   node scripts/yt-dlp.mjs [win|mac|linux]    fetch for that platform (default: this machine's)
@@ -43,8 +44,17 @@ if (process.argv[2] === '--pin') {
     ...licences.map(name => ({ file: name, url: `${sourceUrl(version)}/${name}`, expected: licenceSums[name], mode: 0o644 })),
   ];
   fs.mkdirSync(folder, { recursive: true });
+  const notice = `Kiln includes yt-dlp ${version} (${programs[os].asset}) as a separate program. yt-dlp itself is released under the Unlicense (LICENSE).
+This standalone build also contains GPLv3+ code, so the build as a whole is licensed under the GNU General Public License, version 3 or
+later. The licence texts are in THIRD_PARTY_LICENSES.txt.
+
+Source code and build scripts for this version, free of charge:
+https://github.com/yt-dlp/yt-dlp/tree/${version}
+${releaseUrl(version)}/yt-dlp.tar.gz
+`;
   // Only these files are bundled: anything else in the folder (an older download, a partial file) is removed.
   for (const name of fs.readdirSync(folder)) if (!wanted.some(entry => entry.file === name)) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
+  fs.writeFileSync(path.join(folder, 'SOURCE.txt'), notice);
   for (const { file, url, expected, mode } of wanted) {
     const target = path.join(folder, file);
     if (fs.existsSync(target) && sha256(fs.readFileSync(target)) === expected) { fs.chmodSync(target, mode); continue; }

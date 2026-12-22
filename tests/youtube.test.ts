@@ -12,7 +12,7 @@ const fixture = () => { const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln
 const wait = async (service: AgentService) => { for (let i = 0; i < 300 && service.running; i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(service.running, 0); };
 const video: VideoTranscript = { id: 'Q7n0PGbMW_U', url: 'https://www.youtube.com/watch?v=Q7n0PGbMW_U', title: 'Anthropic Is "Increasing" Your Limits', channel: 'Theo', durationSeconds: 920, uploadDate: '20260831', description: 'Limits went up 25%.', chapters: [{ title: 'Intro', start: 0 }, { title: 'The maths', start: 245 }], transcript: 'Starting September 14th, we are raising limits.\nHere is the maths.', language: 'en-orig' };
 
-const installer = (home: string) => (...parts: string[]) => { const file = path.join(home, ...parts); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, ''); return file; };
+const installer = (home: string) => (...parts: string[]) => { const file = path.join(home, ...parts); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '', { mode: 0o755 }); return file; };
 
 test('yt-dlp is found where pip --user and the usual Windows installers put it, even when that folder is not on PATH', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-ytdlp-windows-')), install = installer(home);
@@ -58,6 +58,8 @@ test('yt-dlp from pip install --user is found in ~/Library/Python on macOS and ~
     const user = install('Library', 'Python', '3.12', 'bin', 'yt-dlp');
     assert.equal(findYtDlp('', 'darwin', home, {}), user);
     assert.deepEqual(ytDlpFolders(home, 'darwin', {}).slice(0, 2), [path.join(home, 'Library', 'Python', '3.12', 'bin'), path.join(home, 'Library', 'Python', '3.9', 'bin')]);
+    // A file that cannot be run, or a PATH entry relative to wherever Kiln was started, is passed over.
+    if (process.platform !== 'win32') { fs.chmodSync(user, 0o644); assert.equal(findYtDlp('.', 'darwin', home, {}), path.join(home, 'Library', 'Python', '3.9', 'bin', 'yt-dlp')); }
     assert.ok(ytDlpFolders(home, 'darwin', {}).includes('/opt/homebrew/bin'));
     assert.ok(ytDlpFolders(home, 'linux', {}).includes(path.posix.join(home, '.local', 'bin')));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -131,6 +133,9 @@ test('captions come in the language the video is spoken in, never as one of YouT
   // No untranslated automatic captions and no known language: English subtitles, then any written ones.
   assert.deepEqual(chooseCaptions({ subtitles: { ja: track('ja', 'Japanese'), 'en-nP7-2PuUl7o': track('en', 'English') }, automatic_captions: { de: track('ja', 'German', true) } }), { lang: 'en-nP7-2PuUl7o', automatic: false, name: 'English' });
   assert.deepEqual(chooseCaptions({ subtitles: { ja: track('ja', 'Japanese') } }), { lang: 'ja', automatic: false, name: 'Japanese' });
+  // A dubbed video has an original track per audio language: the one it was recorded in, whatever the order.
+  assert.equal(chooseCaptions({ language: 'es-US', automatic_captions: { 'en-orig': track('en', 'English (Original)'), en: track('en', 'English'), 'es-orig': track('es', 'Spanish (Original)') } })?.lang, 'es-orig');
+  assert.equal(chooseCaptions({ automatic_captions: { 'de-orig': track('de', 'German (Original)') }, language: 'xx' })?.lang, 'de-orig');
   // Only translations, a live chat replay, or nothing: no captions to use.
   assert.equal(chooseCaptions({ automatic_captions: { en: track('ko', 'English', true) } }), null);
   assert.equal(chooseCaptions({ subtitles: { live_chat: [{ ext: 'json' }] } }), null);
@@ -219,6 +224,8 @@ test('cleanVtt strips WebVTT scaffolding and the rolling duplicates of auto-capt
   assert.equal(cleanVtt(vtt), '[0:00]\nStarting September 14th, we’re\npermanently raising standard\npermanently raising standard & more', 'a marker opens the transcript');
   const later = vtt + '\n\n00:00:31.000 --> 00:00:33.000\nlater line\n\n00:01:02.500 --> 00:01:04.000\nmuch later\n\n01:00:00.000 --> 01:00:01.000\nan hour in';
   assert.equal(cleanVtt(later).split('\n').filter(l => l.startsWith('[')).join(' '), '[0:00] [0:31] [1:02] [1:00:00]', 'a marker at most every 30 seconds of video');
+  const styled = ['WEBVTT', 'Kind: captions', 'Language: en', 'Style:', '::cue(c.color00BCE7) { color: rgb(0,188,231);', ' }', '##', '', '00:00:01.000 --> 00:00:02.000', '<c.color00BCE7>Hello</c>', '', '00:00:02.000 --> 00:00:03.000', '\u200B Hello\u200B '].join('\n');
+  assert.equal(cleanVtt(styled, 0), 'Hello', 'subtitles written by people can start with styles, and pad lines with zero-width spaces');
   assert.equal(timestamp(245), '4:05'); assert.equal(timestamp(3725), '1:02:05');
   const md = transcriptMarkdown(video); assert.match(md, /^# Anthropic Is/); assert.match(md, /- Duration: 15:20/); assert.match(md, /- 4:05 The maths/); assert.match(md, /## Transcript\n\nStarting September/);
 });

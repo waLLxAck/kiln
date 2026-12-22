@@ -47,7 +47,7 @@ npm run dist:linux          # on Linux: .AppImage, .deb and .tar.gz
 
 Each installer builds on its own platform; `.github/workflows/release.yml` builds all three on GitHub's runners.
 
-Each installer includes a standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp), so video distillation needs no separate install. `package` and `dist:*` run `scripts/yt-dlp.mjs`, which downloads that platform's build (no Python needed) with yt-dlp's `LICENSE` and `THIRD_PARTY_LICENSES.txt` into `vendor/yt-dlp/<os>/`, and rejects any file whose SHA-256 differs from `scripts/yt-dlp.json`. electron-builder copies the folder to `resources/yt-dlp` (`extraResources`), the desktop app passes that path on as `KILN_BUNDLED_YT_DLP`, and a yt-dlp of the user's own still comes first (`findYtDlp` in `packages/agent/youtube.ts`). The packaged smoke check runs the bundled copy. `npm run dev` and `npm start` use `vendor/yt-dlp` after `npm run yt-dlp`. To move to a newer yt-dlp, run `node scripts/yt-dlp.mjs --pin <version>`, distill a video with it, and commit the updated `scripts/yt-dlp.json`.
+Each installer includes a standalone [yt-dlp](https://github.com/yt-dlp/yt-dlp), so video distillation needs no separate install. `package` and `dist:*` run `scripts/yt-dlp.mjs`, which downloads that platform's build (no Python needed) with yt-dlp's `LICENSE` and `THIRD_PARTY_LICENSES.txt`, and a `SOURCE.txt` linking to its source (the standalone build is GPLv3+), into `vendor/yt-dlp/<os>/`, and rejects any file whose SHA-256 differs from `scripts/yt-dlp.json`. electron-builder copies the folder to `resources/yt-dlp` (`extraResources`), the desktop app passes that path on as `KILN_BUNDLED_YT_DLP`, and a yt-dlp of the user's own still comes first (`findYtDlp` in `packages/agent/youtube.ts`). The packaged smoke check runs the bundled copy. `npm run dev` and `npm start` use `vendor/yt-dlp` after `npm run yt-dlp`. To move to a newer yt-dlp, run `node scripts/yt-dlp.mjs --pin <version>`, distill a video with it, and commit the updated `scripts/yt-dlp.json`.
 
 `npm run test:desktop` runs isolated Electron tests. The real-install test is skipped by default and must be explicitly enabled; it should only be run against an authorized machine (see [IMPLEMENTATION.md](IMPLEMENTATION.md#executed-checks)). Build outputs and local verification evidence are ignored by Git.
 
@@ -119,7 +119,7 @@ Verification: `npm test`, `npm run build`, and `npx playwright test tests/deskto
 
 ## Kiln Cloud
 
-The stable 0.33.0 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
+The stable 0.34.0 desktop release includes the public addresses for the optional [Kiln Cloud](GUIDE.md#kiln-cloud) development pilot. Access is by invitation for synthetic, non-sensitive testing only. Personal, expiring links work. Public signup, payments and email-restricted sharing are disabled. The pilot keeps remote requests paused.
 
 Hosted [sign-in](GUIDE.md#link-two-machines) returns from the system browser to the running desktop on the same computer, which then [links by itself](KILN_CLOUD_PLAN.md#linked-machines-and-access). **Use a code instead** starts a separate request. Saved servers take precedence over the release default and keep using codes, as does Kiln 0.26.0.
 
