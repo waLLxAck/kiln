@@ -363,7 +363,7 @@ function folders(ids: string[], targets: SyncTarget[]) {
     return target ? `${target.label} (${target.place})` : 'Unavailable folder';
   }).join(', ');
 }
-/** What settles a skill the plan leaves out, each opened over setup, which then makes the plan again. */
+/** What settles a skill the plan leaves out. Each opens over setup, which then makes the plan again; `inspect` leaves setup for later. */
 type Settle = {
   publish: (itemId: string) => void; review: (itemId: string) => void;
   resolve?: (itemId: string, targetId: string) => void; inspect?: (itemId: string) => void;
@@ -375,7 +375,9 @@ function Settle({ step, view, settle }: { step: GuideStep; view: SyncView; settl
   if (step.review === 'publish') return <button className="text-button" title="Check every file of the version approved here, then publish it" onClick={() => settle.publish(step.itemId)}>Review and publish…</button>;
   if (step.review === 'incoming') return <button className="text-button" title="Check every file and change of the Kiln Cloud version, then approve it here" onClick={() => settle.review(step.itemId)}>Review…</button>;
   if (copy && settle.resolve) return <button className="text-button" title="Compare this copy with the approved version, then keep, replace or remove it" onClick={() => settle.resolve!(copy.itemId, copy.targetId)}>Resolve…</button>;
-  if (row?.local && !row.local.deleted && settle.inspect) return <button className="text-button" onClick={() => settle.inspect!(step.itemId)}>Open in Library</button>;
+  // Only in Kiln Cloud so far: there is no page of its own to open, so the skill here that holds its folder name.
+  const open = row?.local && !row.local.deleted ? step.itemId : step.holder;
+  if (open && settle.inspect) return <button className="text-button" onClick={() => settle.inspect!(open)}>Open in Library</button>;
   return null;
 }
 function Review({ connection, draft, plan, settle }: { connection: Connected; draft: Draft; plan: GuidePreview; settle?: Settle }) {

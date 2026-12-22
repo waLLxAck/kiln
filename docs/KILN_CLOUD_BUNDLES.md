@@ -160,7 +160,7 @@ await backend.call('rpc', 'cloudLocal.applyInstall', { planId: plan.planId, expe
 - `metadata`: changes to title, description, tags, collection, source and licence
 - `invocation: { before, after }`, `findings`, `problems` (content validation)
 - `nameConflicts`: other skills here with the same SKILL.md name that hold that folder: approved (on any machine) or
-  installed by Kiln. A draft never approved can't be installed, so it holds none
+  installed by Kiln now. A draft never approved can't be installed, so it holds none
 - `evidence`: completed trials of this exact revision, usable for `approve`
 - `digest`
 

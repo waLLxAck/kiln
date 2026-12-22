@@ -47,6 +47,8 @@ export type GuideStep = {
    * shown) to be shared. 'incoming': approve the Kiln Cloud version here from its own review (every file and change); sync then installs it.
    */
   review?: 'publish' | 'incoming';
+  /** The other skill here that holds this one's folder name, when that is the problem. */
+  holder?: string;
 };
 /** A change that isn't offered here, because this machine doesn't let the one it came from change it (machine-access.ts). */
 export type GuideWithheld = { itemId: string; title: string; action: GuideAction; by: string };

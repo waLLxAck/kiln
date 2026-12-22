@@ -1738,6 +1738,6 @@ test('a draft of the same skill never approved here holds no folder name: the ap
   let state = await b.refresh();
   await until(cloud, async () => (state = await b.refresh()).needsReview.length > 0, 'the update to wait on the second machine', 8000);
   assert.deepEqual(state.needsReview.map(s => [s.itemId, s.problem]),
-    [[id, 'Another approved skill here uses this folder name. Consolidate them in Library, or rename one.']]);
+    [[id, 'Another skill here holds this folder name. Consolidate them in Library, or rename one.']]);
   assert.doesNotMatch(fs.readFileSync(b.copy('shared-skill'), 'utf8'), /Read it twice/);
 });

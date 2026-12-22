@@ -52,7 +52,7 @@ smaller batches.
 | Assign | Save the indicated machine choices. A Core install on a peer may still await dispatch |
 | Skip here | Keep local files. Record the local choice or assignment exception where applicable |
 | Remove here | Remove only the reviewed, unchanged installations Kiln owns |
-| Review first | Leave the skill as it is. Its row offers the step that settles it (its Publish review, its incoming review, Resolve for a copy in the way, or Library); setup checks the plan again afterwards. Other eligible changes can proceed |
+| Review first | Leave the skill as it is. Its row offers the step that settles it (its Publish review, its incoming review, Resolve for a copy in the way, or Library). Setup checks the plan again after a review or Resolve. Opening Library leaves setup for later, so open it again afterwards. Other eligible changes can proceed |
 
 ## Status and assignments
 

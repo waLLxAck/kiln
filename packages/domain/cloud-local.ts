@@ -875,12 +875,14 @@ export class CloudLocal {
   }
   private nameTaken(itemId: string, name: string) { return this.sameName(itemId, name).length > 0; }
   /**
-   * Other skills here that hold this folder name: ones approved (on any machine) or installed by Kiln. A draft never approved
-   * can't be installed, so it holds no folder. It is often an older import of the same skill, which Library flags as a duplicate.
+   * Other skills here that hold this folder name: ones approved (on any machine) or installed by Kiln now. A draft never
+   * approved can't be installed, so it holds no folder. It is often an older import of the same skill, which Library flags as a duplicate.
    */
   private sameName(itemId: string, name: string) {
     const facts = factsCache(this.wb);
-    const holders = new Set([...this.wb.approvals().map(a => a.itemId), ...this.deployments.receipts().map(r => r.itemId)]);
+    // The last receipt of each folder says whose copy is there now: one uninstalled since holds nothing.
+    const last = new Map(this.deployments.receipts().map(r => [r.destination, r]));
+    const holders = new Set([...this.wb.approvals(), ...[...last.values()].filter(r => r.status === 'applied')].map(r => r.itemId));
     return this.wb.listItems().filter(i => {
       if (i.id === itemId || i.kind !== 'skill' || !holders.has(i.id)) return false;
       try { return facts.get(i).name === name; } catch { return false; }

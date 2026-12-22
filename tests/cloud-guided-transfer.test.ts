@@ -364,6 +364,7 @@ test('scripts, native code, secrets, changed invocation and name collisions wait
   for (const id of [script, binary, collision, permission]) {
     const blocked = await receive.preview(request(b, 'receive', id, true), allow);
     assert.match(blocked.step.problem, /script|executable|folder name|permissions/i);
+    assert.equal(blocked.step.holder, id === collision ? own.id : undefined);
     assert.equal((await receive.apply(blocked, allow)).ok, false);
   }
   assert.deepEqual(b.wb.listItems().map(i => i.id), [own.id]);
@@ -512,4 +513,18 @@ test('an evicted review is restored only from the exact signed version, and a lo
   assert.ok(refused.step.problem);
   assert.equal((await receive.apply(refused, allow)).ok, false);
   assert.equal(b.wb.approvals().length, 0);
+});
+
+test('a skill Kiln installed holds its folder name until it is uninstalled, also once its approval is taken back', async t => {
+  const d = await desk(() => {});
+  t.after(() => d.close());
+  const create = () => { const item = d.wb.create({ title: 'Same name', kind: 'skill', content: skill('same-name', 'Read it.') }); approve(d.wb, item.id); return item; };
+  const other = create(), item = create(), targetId = d.wb.targets()[0].id;
+  const check = () => d.router.call('cloudLocal.guidedDestinations', { itemId: item.id, revision: item.revision, name: 'same-name', targetIds: [targetId] });
+  const plan = await d.router.call('deploy.plan', { itemId: other.id, revision: other.revision, targetId }) as { id: string; expectedState: string };
+  const receipt = await d.router.call('deploy.apply', { planId: plan.id, expectState: plan.expectedState, confirm: true }) as { id: string; hash: string };
+  d.wb.unapprove({ id: other.id, revision: other.revision });
+  await assert.rejects(async () => check(), { code: 'NAME_CONFLICT' });
+  await d.router.call('deploy.uninstall', { receiptId: receipt.id, expectState: receipt.hash, confirm: true });
+  await check();
 });
