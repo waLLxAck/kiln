@@ -21,3 +21,4 @@ artifacts/
 *.pfx
 *.p12
 *.jwk
+vendor/

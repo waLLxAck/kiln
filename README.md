@@ -57,7 +57,7 @@ The macOS builds have only been started on CI runners; the Linux build has been 
 - **macOS.** Drag Kiln to Applications. The app is ad-hoc signed and isn’t notarized by Apple. Gatekeeper may block it.
 - **Linux.** Run `chmod +x Kiln-0.33.0-x86_64.AppImage` and open the AppImage. It needs FUSE 2. Alternatively, unpack the tar.gz and run `kiln-workbench`, or install the Debian package with `sudo apt install ./kiln_0.33.0_amd64.deb`.
 
-On first launch, choose **Start with a local library** to work without GitHub. There’s no automatic backup, so export a copy to keep elsewhere. You can connect GitHub later. To use a GitHub library, install Git and sign in with the [GitHub CLI](https://cli.github.com/) (`gh`). Agent runs need the official Codex or Claude Code CLI, and video distillation needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on PATH. [Full install notes](docs/GUIDE.md#installing).
+On first launch, choose **Start with a local library** to work without GitHub. There’s no automatic backup, so export a copy to keep elsewhere. You can connect GitHub later. To use a GitHub library, install Git and sign in with the [GitHub CLI](https://cli.github.com/) (`gh`). Agent runs need the official Codex or Claude Code CLI. Video distillation uses the [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) included with Kiln, so it needs no separate install. [Full install notes](docs/GUIDE.md#installing).
 
 ## Free, and Kiln Cloud
 
