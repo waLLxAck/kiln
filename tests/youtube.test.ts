@@ -95,7 +95,7 @@ test('every installer build fetches the pinned yt-dlp and bundles it where the a
   const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   for (const os of ['win', 'mac', 'linux']) assert.match(pkg.scripts[`dist:${os}`], new RegExp(`&& node scripts/yt-dlp\\.mjs ${os} && electron-builder `));
   assert.match(pkg.scripts.package, /&& node scripts\/yt-dlp\.mjs && electron-builder /);
-  assert.match(fs.readFileSync(path.join('.github', 'workflows', 'release-signed.yml'), 'utf8'), /npm run build\n +node scripts\/yt-dlp\.mjs\n/);
+  assert.match(fs.readFileSync(path.join('.github', 'workflows', 'release-signed.yml'), 'utf8'), /npm run build\r?\n +node scripts\/yt-dlp\.mjs\r?\n/);
   assert.deepEqual(pkg.build.extraResources, [{ from: 'vendor/yt-dlp/${os}', to: 'yt-dlp' }]);
   assert.match(fs.readFileSync(path.join('apps', 'desktop', 'main.ts'), 'utf8'), /KILN_BUNDLED_YT_DLP = app\.isPackaged \? path\.join\(process\.resourcesPath, 'yt-dlp', ytDlp\)/);
   const pins = JSON.parse(fs.readFileSync(path.join('scripts', 'yt-dlp.json'), 'utf8'));
