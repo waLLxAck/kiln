@@ -58,8 +58,29 @@ export { contentKey };
 export function localSkillRoots(home = process.env.KILN_HOME ?? os.homedir()) {
   return [...new Set([...providerIds.map(id => path.join(home, ...skillsFolder(id).split('/'))), path.join(home, '.codex', 'skills')])];
 }
+/** Where the apps keep skills they install and update themselves, inside their own skills folder. */
+const VENDOR_FOLDERS = [['.claude', 'skills', 'synced'], ['.codex', 'skills', '.system']];
+const isVendorFolder = (folder: string) => VENDOR_FOLDERS.some(parts => parts.join('/') === folder.split(path.sep).slice(-3).join('/'));
+/** Folders an installer or Kiln left behind while replacing a skill: older copies, never skills of their own. */
+const LEFTOVER = /^\.(replaced|kiln-stage|kiln-backup)-/;
+/** Folders no scan or background discovery looks in: the apps' own skills, and what a replaced copy left behind. */
+export const notTheirOwn = (folder: string) => LEFTOVER.test(path.basename(folder)) || isVendorFolder(folder);
+/** Names of the skills Claude and Codex installed themselves on this machine. */
+export function vendorSkillNames(home = process.env.KILN_HOME ?? os.homedir()) {
+  const names = new Set<string>();
+  const visit = (folder: string, depth: number) => {
+    let entries: fs.Dirent[]; try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    if (entries.some(e => e.name === 'SKILL.md')) { try { names.add(skillTitle(folder, fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8'))); } catch { /* Unreadable: nothing to recognise. */ } return; }
+    if (depth < 4) for (const entry of entries) if (entry.isDirectory()) visit(path.join(folder, entry.name), depth + 1);
+  };
+  for (const parts of VENDOR_FOLDERS) visit(path.join(home, ...parts), 0);
+  return names;
+}
 export type LocalSkill = { root: string; name: string; path: string; realPath: string; linked: boolean; hasSkillFile: boolean; /** True when the library already holds identical content. */ imported: boolean; fileCount: number; validation: string[]; error: string | null };
-/** Every skill folder in the local agent folders, once each even when one folder is a link to another, marked when the library already has it. */
+/**
+ * Every skill folder in the local agent folders, once each even when one folder is a link to another, marked when the library already
+ * has it. Skills the apps install themselves and leftovers of replaced copies are left out: importing them only makes duplicates.
+ */
 export function scanLocalSkills(wb: Workbench, roots = [...new Set([...localSkillRoots(), ...wb.targets().map(t => path.join(t.root, targetSkillsFolder(t)))])]): { roots: string[]; entries: LocalSkill[] } {
   const known = new Set<string>();
   const facts = factsCache(wb);
@@ -68,7 +89,7 @@ export function scanLocalSkills(wb: Workbench, roots = [...new Set([...localSkil
   const seen = new Set<string>(); const entries: LocalSkill[] = [];
   const visited = new Set<string>();
   /** Lists the folders under `root` and returns whether any skill was found beneath it. A folder without SKILL.md that only holds
-   * skills (such as `.system` or `synced/<id>`) is a container, not a skipped skill, so it is left out once its skills are listed;
+   * skills is a container, not a skipped skill, so it is left out once its skills are listed;
    * an empty or broken folder is still reported. */
   const visit = (root: string, depth = 0): boolean => {
     if (!fs.existsSync(root) || depth > 12) return false;
@@ -79,6 +100,7 @@ export function scanLocalSkills(wb: Workbench, roots = [...new Set([...localSkil
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (['.git', 'node_modules', '__pycache__'].includes(entry.name) || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
       const full = path.join(root, entry.name);
+      if (notTheirOwn(full)) continue;
       let realPath = full; let error: string | null = null;
       try { realPath = fs.realpathSync(full); } catch { error = 'The link points at a folder that no longer exists.'; }
       if (!error && !fs.statSync(realPath).isDirectory()) continue;

@@ -855,7 +855,7 @@ export class DeploymentService {
    * Brings this machine in line with the desired installs recorded in the library. Missing personal environments are reported, not created.
    * `force` sets copies edited here aside (kept under the private `replaced` folder) and installs the approved revision over them.
    */
-  syncInstalls(options: { force?: boolean } = {}) {
+  syncInstalls(options: { force?: boolean; dryRun?: boolean } = {}) {
     return this.batch(() => {
       const installs = this.wb.installs(), targets = this.wb.targets(); const report: { itemId: string; provider: ProviderId | 'codex-native'; result: string }[] = [];
       for (const [itemId, providers] of Object.entries(installs)) for (const provider of providers) {
@@ -870,9 +870,9 @@ export class DeploymentService {
    * Installs the latest locally trusted approved revision of an item into one target, as sync does: an identical copy is
    * adopted, a Kiln-owned unchanged copy is updated, anything else (a copy edited here, a different folder of the same name) is
    * skipped, or with `force` set aside and replaced. Never approves; returns the outcome in words rather than throwing, so one
-   * bad entry doesn't stop a batch.
+   * bad entry doesn't stop a batch. `dryRun` words what it would do and touches no skill folder.
    */
-  installApproved(itemId: string, target: Target, options: { force?: boolean } = {}) {
+  installApproved(itemId: string, target: Target, options: { force?: boolean; dryRun?: boolean } = {}) {
     try {
       const item = this.wb.getItem(itemId); if (item.deletedAt) return 'skipped: item is in the trash';
       const approval = this.approvals().filter(a => a.itemId === itemId && a.trust === 'local').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
@@ -884,6 +884,7 @@ export class DeploymentService {
       // A link (symlink or junction) is never followed: skipped, or with force unlinked so a real copy goes in its place.
       if (fs.lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) {
         if (!options.force) return 'skipped: a link to another folder is there';
+        if (options.dryRun) return 'would replace: a link to another folder is there';
         this.removeLink(destination);
       }
       const current = readDestination(destination);
@@ -898,6 +899,7 @@ export class DeploymentService {
       if (plan.blocked) {
         const reason = !current ? 'deleted on this machine since Kiln installed it' : plan.blocked.startsWith('TARGET_DRIFTED') ? 'edited on this machine since Kiln installed it' : 'a different folder of this name is already there';
         if (!options.force) return `skipped: ${reason}`;
+        if (options.dryRun) return `would replace: ${reason}`;
         kept = this.setAside(destination, target, true);
         try { plan = this.plan({ itemId, revision: revision.hash, targetId: target.id }); this.apply({ planId: plan.id, expectState: plan.expectedState, confirm: true }); }
         catch (error) {
@@ -907,6 +909,7 @@ export class DeploymentService {
         }
         return kept ? `replaced: the previous copy is kept in ${kept}` : 'installed approved revision';
       }
+      if (options.dryRun) return current ? 'would update to the approved revision' : 'would install the approved revision';
       this.apply({ planId: plan.id, expectState: plan.expectedState, confirm: true });
       return 'installed approved revision';
     } catch (error) { return `failed: ${error instanceof Error ? error.message : String(error)}`; }

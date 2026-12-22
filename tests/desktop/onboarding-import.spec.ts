@@ -75,10 +75,13 @@ test('checking locations discovers existing skills without touching their folder
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('automatic discovery skips empty containers, and same-name skills show where each came from', async () => {
+test('automatic discovery skips empty containers and the apps’ own skills, and same-name skills show where each came from', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-import-names-'));
   const home = path.join(root, 'home');
   const write = (folder: string, body: string) => { fs.mkdirSync(path.join(home, folder), { recursive: true }); fs.writeFileSync(path.join(home, folder, 'SKILL.md'), `---\nname: skill-creator\ndescription: Create skills\n---\n${body}`); };
+  write('.claude/skills/writing/skill-creator', 'My Claude version.');
+  write('.codex/skills/tools/skill-creator', 'My Codex version.');
+  // Claude and Codex install and update these themselves.
   write('.claude/skills/synced/0c6f2e1a/skill-creator', 'Synced version.');
   write('.codex/skills/.system/skill-creator', 'Codex system version.');
   fs.mkdirSync(path.join(home, '.claude/skills/empty'), { recursive: true });
@@ -92,10 +95,10 @@ test('automatic discovery skips empty containers, and same-name skills show wher
     await page.getByRole('button', { name: 'Library', exact: true }).click();
     const rows = page.locator('.item-card');
     await expect(rows).toHaveCount(2);
-    await expect(rows.locator('.lib-from')).toHaveText([/from ~\/.(claude\/skills\/synced\/0c6f2e1a|codex\/skills\/.system)\/skill-creator/, /from ~\/.(claude\/skills\/synced\/0c6f2e1a|codex\/skills\/.system)\/skill-creator/]);
-    await rows.filter({ hasText: '.system' }).click();
+    await expect(rows.locator('.lib-from')).toHaveText([/from ~\/.(claude\/skills\/writing|codex\/skills\/tools)\/skill-creator/, /from ~\/.(claude\/skills\/writing|codex\/skills\/tools)\/skill-creator/]);
+    await rows.filter({ hasText: '.codex/skills/tools' }).click();
     // Two items share the title, so the rail's Provenance says where this one came from.
-    await expect(page.getByRole('article', { name: 'Selected item' }).getByRole('region', { name: 'Provenance' })).toContainText('~/.codex/skills/.system/skill-creator');
+    await expect(page.getByRole('article', { name: 'Selected item' }).getByRole('region', { name: 'Provenance' })).toContainText('~/.codex/skills/tools/skill-creator');
   } finally { await app.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

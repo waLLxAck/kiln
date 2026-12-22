@@ -15,7 +15,11 @@ export function checkedBundle(files: Record<string, string>) { checkedBundles.ad
 export function validateContent(value: Authoring): string[] {
   if (!checkedBundles.has(value.files)) bundleFiles(value.files);
   invariant(!Object.keys(value.files).some(p => ['skill.md', 'content.md'].includes(p.toLowerCase())), 'INVALID_PATH', 'The main content file cannot be replaced by an attachment.');
-  return [...new Set(contentChecks(value).map(p => p.message))];
+  return [...new Set(contentChecks(value).filter(p => !p.warning).map(p => p.message))];
+}
+/** Problems worth telling someone about that don't stop an approval or an install, such as a link to a file the skill lacks. */
+export function contentWarnings(value: Authoring): string[] {
+  return [...new Set(contentChecks(value).filter(p => p.warning).map(p => p.message))];
 }
 export { isTextFile, variablesIn } from './text';
 export function skillName(value: Revision) {

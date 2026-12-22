@@ -49,6 +49,12 @@ export const codexComposer: Composer = async input => {
   return message;
 };
 
+const settled = (job: PublishJob) => job.status === 'done' || job.status === 'failed';
+/** Whether another running Kiln process still has this unfinished job. After an hour it hasn't: the process ID was reused. */
+function elsewhere(job: PublishJob) {
+  if (job.pid === undefined || job.pid === process.pid || Date.now() - Date.parse(job.startedAt) > 3_600_000) return false;
+  try { process.kill(job.pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
 /**
  * Turns approvals into commits and pushes, one after another, without making the caller wait.
  * Each commit contains only the approved item, its approval and trial records, and the small library-wide manifests;
@@ -74,18 +80,35 @@ export class Publisher {
   constructor(private wb: Workbench, private log: (event: string, fields?: Record<string, unknown>) => void = () => {}, private composer: Composer | null = codexComposer, private queue = new GitQueue(), private fetcher = new BackgroundFetch(wb, queue), private holdCheck: () => (itemId: string, revision: string) => boolean = () => () => false) {
     this.folder = path.join(wb.local, 'publish'); fs.mkdirSync(path.join(this.folder, 'jobs'), { recursive: true });
     for (const job of readRecords(path.join(this.folder, 'jobs'), value => value as PublishJob)) {
-      if (!['done', 'failed'].includes(job.status)) { job.status = 'failed'; job.error = 'Kiln closed before this reached GitHub. Retry to push it.'; job.finishedAt = now(); this.save(job); }
       this.jobs.set(job.id, job);
+      if (!settled(job) && !elsewhere(job)) this.interrupted(job);
     }
   }
+  private interrupted(job: PublishJob) { job.status = 'failed'; job.error = 'Kiln closed before this reached GitHub. Retry to push it.'; job.finishedAt = now(); this.save(job); }
+  /** Jobs another Kiln process is running (the app while the CLI runs, or the reverse) change on disk, so they are read again. */
+  private readElsewhere() {
+    for (const job of [...this.jobs.values()]) {
+      if (settled(job) || job.pid === undefined || job.pid === process.pid) continue;
+      let latest = job; try { latest = readJson(path.join(this.folder, 'jobs', `${job.id}.json`)) as PublishJob; } catch { this.jobs.delete(job.id); continue; }
+      this.jobs.set(job.id, latest);
+      if (!settled(latest) && !elsewhere(latest)) this.interrupted(latest);
+    }
+  }
+  /** Forgets a failed job for good, for one that can never succeed (domain/doctor.ts). */
+  dismiss(id: string) {
+    const job = this.jobs.get(id); invariant(job, 'NOT_FOUND', 'This publish job no longer exists.');
+    invariant(job.status === 'failed', 'PUBLISH_ACTIVE', 'This job is still running.');
+    this.jobs.delete(id);
+    for (const folder of ['jobs', 'snapshots']) fs.rmSync(path.join(this.folder, folder, `${id}.json`), { force: true });
+  }
   /** Never hide a pending job or an unresolved failure behind the recent history limit. */
-  list() { return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).filter((job, i) => i < 100 || job.status !== 'done'); }
+  list() { this.readElsewhere(); return [...this.jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).filter((job, i) => i < 100 || job.status !== 'done'); }
   get busy() { return this.active > 0; }
   /** Resolves once metadata loading and every queued job have finished, successfully or not. */
   async idle() { await this.loading; await this.chain; }
   enqueue(action: PublishAction, itemId: string, revision: string) {
     const item = this.wb.getItem(itemId);
-    const job: PublishJob = { id: randomUUID(), itemId, revision, title: item.title, action, status: 'queued', message: '', composer: '', commit: '', startedAt: now() };
+    const job: PublishJob = { id: randomUUID(), itemId, revision, title: item.title, action, status: 'queued', message: '', composer: '', commit: '', startedAt: now(), pid: process.pid };
     try { this.snapshot(job); }
     catch (error) { job.status = 'failed'; job.error = error instanceof Error ? error.message : String(error); job.finishedAt = now(); this.save(job); return job; }
     this.save(job); this.schedule(job); return job;
@@ -107,7 +130,7 @@ export class Publisher {
     if (!this.committed.fresh(this.wb.root)) { this.reload(); return null; }
     return this.decide();
   }
-  private waitingOrganisation() { return [...this.jobs.values()].find(j => j.action === 'organise' && j.status === 'queued'); }
+  private waitingOrganisation() { return [...this.jobs.values()].find(j => j.action === 'organise' && j.status === 'queued' && j.pid === process.pid); }
   /** Queues an organisation job when anything hinted (or any pending desired install) differs from the last commit. */
   private decide(): PublishJob | null {
     const waiting = this.waitingOrganisation();
@@ -120,7 +143,7 @@ export class Publisher {
     return this.queueOrganisation();
   }
   private queueOrganisation() {
-    const job: PublishJob = { id: randomUUID(), itemId: '', revision: '', title: 'Library organisation', action: 'organise', status: 'queued', message: '', composer: '', commit: '', startedAt: now() };
+    const job: PublishJob = { id: randomUUID(), itemId: '', revision: '', title: 'Library organisation', action: 'organise', status: 'queued', message: '', composer: '', commit: '', startedAt: now(), pid: process.pid };
     this.save(job); this.schedule(job); return job;
   }
   private clearHint() { this.hint = { ids: new Set(), all: false, collections: false, distinct: false }; }
@@ -190,7 +213,7 @@ export class Publisher {
   retry(id: string) {
     const job = this.jobs.get(id); invariant(job, 'NOT_FOUND', 'This publish job no longer exists.');
     invariant(job.status === 'failed', 'PUBLISH_ACTIVE', 'This job is still running.');
-    job.status = 'queued'; job.error = undefined; job.finishedAt = undefined; this.save(job); this.schedule(job); return job;
+    job.status = 'queued'; job.pid = process.pid; job.error = undefined; job.finishedAt = undefined; this.save(job); this.schedule(job); return job;
   }
   cancelAll() { for (const controller of this.controllers.values()) controller.abort(); }
   private schedule(job: PublishJob) {

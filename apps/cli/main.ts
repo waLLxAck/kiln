@@ -5,12 +5,17 @@ import { Router } from '../../packages/domain/router';
 import { WorkbenchError } from '../../packages/domain/errors';
 import { defaultLibrary, privateRoot } from '../../packages/storage/config';
 import { parseArguments } from './arguments';
+import type { SyncPreview } from '../../packages/domain/sync-preview';
 import type { SyncEntry } from '../../packages/fleet/service';
 
 const help = `Kiln workbench · schema version 1
 
 kiln <resource> <action> [ids...] [options]  (also: workbench)
 
+doctor                      # everything wrong with this library and this machine's copies: what it is, why, and the command that deals with it.
+                            # level blocking (can't sync), review (needs a decision) or cleanup (clutter). Changes nothing
+fix                         # do the repairs doctor marks automatic: clear pushes that can't succeed, retry the others. The rest is listed
+sync --dry-run              # what sync would pull, install, update and skip, worked out on a temporary copy. Changes nothing
 sync [--force | -f]         # catch this machine up: fetch and pull the library from GitHub, then install every skill installs.json
                             # lists, everything marked for this machine, and skills approved since the last sync (also added to
                             # installs.json so other machines follow). Copies edited on this machine are skipped and listed;
@@ -41,6 +46,8 @@ items move <id> [id...] --collection "Name" | --unfiled   # 1–500 IDs; --unfil
 items create --file draft.md --title "Title" [--kind prompt] [--from <id>] [--input meta.json]
                             # --from links the new item to the current revision of <id>; meta.json may set description, tags, collection, source
 items update <id> --file draft.md --expect <hash> [--summary "what changed"] [--input meta.json]
+items trash <id> [id...]     # 1–500 drafts, all or none; approved items are refused
+items untrash <id> [id...]   # bring them back
 items restore <id> --revision <hash> --expect <hash>
 items duplicates            # groups of likely copies: same kind, same text, or same name with mostly the same text
 items consolidate --input request.json   # { keep, expect, merge: [{ id, expect }], content?, tags?, collection? }; the others go to the trash as merged
@@ -117,16 +124,32 @@ Use --library <folder> and --local <folder> to override storage. Unknown/unsuppo
 Manual trials need no API key.
 Deployment requires an enrolled root, exact approval and confirm:true.
 `;
-/** `kiln sync` in a form that reads at a glance: what the pull did, then installs by outcome, one line per skill and place. */
-function syncSummary(wb: Workbench, synced: { fetchError: string; warning?: string; pull: { status: string; count?: number; reason?: string; items?: { title: string }[]; pushError?: string }; installs: SyncEntry[] }) {
-  const title = (id: string) => { try { return wb.getItem(id).title; } catch { return id; } };
+type Pulled = { fetchError: string; pull: { status: string; count?: number; reason?: string; items?: { title: string }[] } };
+const pullSummary = (synced: Pulled) => {
   const { pull } = synced;
-  const pulled = pull.status === 'pulled' || pull.status === 'merged' ? `${pull.status} ${pull.count} commit${pull.count === 1 ? '' : 's'} from GitHub`
+  return pull.status === 'pulled' || pull.status === 'merged' ? `${pull.status} ${pull.count} commit${pull.count === 1 ? '' : 's'} from GitHub`
     : pull.status === 'current' ? 'already up to date with GitHub' + (synced.fetchError ? ' as of the last fetch' : '')
     : pull.status === 'blocked' ? `not pulled: GitHub changed ${pull.items?.length ? pull.items.map(i => i.title).join(', ') : 'files'} that have unsaved edits here; open Kiln to merge`
     : pull.status === 'diverged' ? 'not pulled: this machine and GitHub both changed the same items; open Kiln → Merge from GitHub'
     : `not pulled: ${pull.reason ?? pull.status}`;
-  const place = (e: SyncEntry) => e.label ?? e.location ?? ({ claude: 'Claude', codex: 'Agents', 'codex-native': 'Codex', copilot: 'Copilot' } as const)[e.provider ?? 'claude'];
+};
+const place = (e: SyncEntry) => e.label ?? e.location ?? ({ claude: 'Claude', codex: 'Agents', 'codex-native': 'Codex', copilot: 'Copilot' } as const)[e.provider ?? 'claude'];
+/** `kiln sync --dry-run`: the same outcomes in the conditional, with the copies already current only counted. */
+function previewSummary(preview: SyncPreview) {
+  const line = (e: SyncPreview['installs'][number]) => `${e.title} → ${place(e)}${e.newApproval ? ' (newly approved)' : ''}`;
+  const starts = (text: string) => preview.installs.filter(e => e.result.startsWith(text)), reason = (e: SyncPreview['installs'][number]) => `${line(e)}: ${e.result.replace(/^[a-z ]+: /, '')}`;
+  const trashed = starts('skipped: item is in the trash').length;
+  return {
+    dryRun: true, wouldPull: pullSummary(preview).replace(/^(pulled|merged) /, ''), ...(preview.fetchError ? { fetchError: preview.fetchError } : {}),
+    wouldInstall: starts('would install').map(line), wouldUpdate: starts('would update').map(line), wouldReplace: starts('would replace').map(reason),
+    wouldSkip: starts('skipped').filter(e => e.result !== 'skipped: item is in the trash').map(reason), wouldFail: starts('failed').map(reason),
+    alreadyCurrent: starts('already installed').length, ...(trashed ? { inTrash: trashed } : {}), note: 'Nothing was changed.',
+  };
+}
+/** `kiln sync` in a form that reads at a glance: what the pull did, then installs by outcome, one line per skill and place. */
+function syncSummary(wb: Workbench, synced: { fetchError: string; warning?: string; pull: { status: string; count?: number; reason?: string; items?: { title: string }[]; pushError?: string }; installs: SyncEntry[] }) {
+  const title = (id: string) => { try { return wb.getItem(id).title; } catch { return id; } };
+  const { pull } = synced, pulled = pullSummary(synced);
   const line = (e: SyncEntry) => `${title(e.itemId)} → ${place(e)}${e.newApproval ? ' (newly approved)' : ''}`;
   const groups = { installed: [] as string[], replaced: [] as string[], skipped: [] as string[], failed: [] as string[] };
   let current = 0, trashed = 0, forceable = 0;
@@ -176,6 +199,7 @@ try {
   else if (resource === 'collections' && action === 'rename') result = wb.renameCollection({ from: option('from'), to: option('to') });
   else if (resource === 'collections' && action === 'delete') result = wb.deleteCollection({ name: option('name'), confirm: true, items: option('keep-items') ? 'keep' : 'trash' });
   else if (resource === 'items' && action === 'move') result = wb.moveItems({ ids, collection: option('unfiled') ? '' : option('collection') });
+  else if (resource === 'items' && (action === 'trash' || action === 'untrash')) result = router.call('items.trash', { ids, restore: action === 'untrash' });
   else if (resource === 'items' && action === 'read') {
     const items = ids.map(itemId => {
       const revision = wb!.getRevision(itemId, option('revision') || undefined);
@@ -234,6 +258,8 @@ try {
     result = !report ? scan : action === 'skills' ? { days: report.days, since: report.since, skills: report.skills, unused: report.unused } : action === 'spend' ? { days: report.days, since: report.since, spend: report.spend, prices: report.prices } : report;
   }
   else if (resource === 'usage' && action === 'item') result = router.call('usage.item', { itemId: id, days: Number(option('days', '30')) || 30 });
+  else if (resource === 'library' && (action === 'doctor' || action === 'fix')) result = await router.call(`library.${action}`, {});
+  else if (resource === 'library' && action === 'sync' && option('dry-run')) result = previewSummary(await router.call('library.previewSync', { force: Boolean(option('force')) }) as SyncPreview);
   else if (resource === 'library' && action === 'sync') {
     const started = new Date().toISOString();
     const synced = await router.call('library.sync', { force: Boolean(option('force')) }) as { fetchError: string; warning?: string; pull: { status: string; count?: number; reason?: string; items?: { title: string }[]; pushError?: string }; installs: SyncEntry[] };

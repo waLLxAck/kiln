@@ -144,7 +144,11 @@ async function committedTexts(root: string, ref: string, files: string[]) {
 type Settle = { file: string; head: string }[];
 /** Keys of item.json that are organisation or bookkeeping: changing only these on this machine is not a draft. */
 const organisation = new Set(['collection', 'order', 'favourite', 'updatedAt']);
+/** What stays this machine's when GitHub's version of an item is taken: where it sits here, and whether it is in the trash. */
+const PLACE_KEYS = ['collection', 'order', 'favourite', 'deletedAt', 'mergedInto'];
 const withoutOrganisation = (value: Record<string, unknown>) => canonicalJson(Object.fromEntries(Object.entries({ ...value, conflictHeads: value.conflictHeads ?? [] }).filter(([key]) => !organisation.has(key))));
+/** The same without what the trash writes: an item thrown away here stays so, whatever GitHub changes in it, and never holds up a pull. */
+const withoutPlace = (value: Record<string, unknown>) => { const { deletedAt: _deleted, mergedInto: _merged, ...rest } = value; return withoutOrganisation(rest); };
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 /**
  * Three-way merge of two JSON values that parted from `base`: objects key by key, lists as sets (what either side added stays,
@@ -214,38 +218,63 @@ export type Aside = {
 };
 /**
  * Edits made here that GitHub changed too, but that are not drafts: the manifests, and item.json files where only organisation
- * changed (a move or reorder not published yet). Git would refuse to merge over them, so they are put back to the committed
+ * changed (a move or reorder not published yet) or the item was moved to the trash. Git would refuse to merge over them, so they are put back to the committed
  * bytes first (`apply`); `reapply` lays them over what the merge brought, and `restore` puts them back exactly when nothing was
  * merged. Which files is worked out here, without the lock; `local` is this machine's changed paths.
+ *
+ * A manifest may also exist on one side only. One missing here is one this machine never wrote (it publishes an empty one with its
+ * first approval), so GitHub's is taken as it is; one never committed here is laid over GitHub's. Neither may refuse a push.
+ *
+ * Items that already hold what GitHub brings (see `arrivedItems`) go the same way, as a whole: GitHub's files are taken.
  */
 export async function setAside(wb: Workbench, local: string[], ref = '@{upstream}'): Promise<Aside> {
   const incoming = new Set(await incomingPaths(wb.root, ref)), { split } = itemPaths(wb), shared = manifests(wb);
-  // Items with any other local change (content, files, a new revision) are drafts, and stay in the way.
-  const touched = new Set(local.map(split).filter(part => part && part.rest !== 'item.json').map(part => part!.id));
+  // Items with any other local change (content, files) are drafts, and stay in the way. A saved revision's own file is no sign of one:
+  // the published copy leaves out which draft it came from, so it differs here for good, and a new revision shows in item.json.
+  const touched = new Set(local.map(split).filter(part => part && part.rest !== 'item.json' && !part.rest.startsWith('revisions/')).map(part => part!.id));
   const isCarriedItem = (file: string) => { const part = split(file); return Boolean(part && uuid.test(part.id) && part.rest === 'item.json' && !touched.has(part.id)); };
   const candidates = local.filter(f => incoming.has(f) && (isCarriedItem(f) || shared.has(f))), heads = await committedTexts(wb.root, 'HEAD', candidates);
-  const planned: { file: string; text: string; committed: string; head: unknown; item: boolean }[] = [];
+  const planned: { file: string; text: string | null; committed: string | null; head: unknown; item: boolean }[] = [];
+  const readText = (file: string) => { try { return fs.readFileSync(path.join(wb.root, file), 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
+  const put = (file: string, text: string | null) => { const full = path.join(wb.root, file); if (text === null) fs.rmSync(full, { force: true }); else atomicWrite(full, text); };
   for (const file of candidates) {
-    const committed = heads.get(file), item = isCarriedItem(file); if (committed === undefined) continue;
+    const committed = heads.get(file) ?? null, item = isCarriedItem(file); if (item && committed === null) continue;
     try {
-      const text = fs.readFileSync(path.join(wb.root, file), 'utf8'), head = JSON.parse(committed) as unknown, working = JSON.parse(text) as unknown;
-      if (item && !(isRecord(head) && isRecord(working) && withoutOrganisation(head) === withoutOrganisation(working))) continue;
+      const text = readText(file); if (item && text === null) continue;
+      const head = committed === null ? {} : JSON.parse(committed) as unknown, working = text === null ? null : JSON.parse(text) as unknown;
+      if (item && !(isRecord(head) && isRecord(working) && withoutPlace(head) === withoutPlace(working))) continue;
       planned.push({ file, text, committed, head, item });
     } catch { /* Unreadable, deleted or new: a real change, left in the way. */ }
   }
-  const carried: typeof planned = [];
+  const carried: typeof planned = [], arrived = await arrivedItems(wb, local, incoming, ref), taken: typeof arrived = [];
+  const same = (a: Buffer | null, b: Buffer | null) => a === null || b === null ? a === b : a.equals(b);
+  const bytesNow = (file: string) => { try { return fs.readFileSync(path.join(wb.root, file)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
+  const putBytes = (file: string, bytes: Buffer | null) => { const full = path.join(wb.root, file); if (bytes === null) fs.rmSync(full, { force: true }); else atomicWrite(full, bytes); };
   return {
-    files: new Set(planned.map(p => p.file)),
+    files: new Set([...planned.map(p => p.file), ...arrived.flatMap(a => a.files.map(f => f.file))]),
     apply() {
+      for (const a of arrived) {
+        // All of an item or none of it: one file edited since makes it a draft again, and Git then refuses the merge.
+        try { if (!a.files.every(f => same(bytesNow(f.file), f.here))) continue; } catch { continue; }
+        taken.push(a); for (const f of a.files) putBytes(f.file, f.committed);
+      }
       for (const c of planned) {
-        const full = path.join(wb.root, c.file);
-        try { if (fs.readFileSync(full, 'utf8') !== c.text) continue; } catch { continue; }
-        atomicWrite(full, c.committed); carried.push(c);
+        try { if (readText(c.file) !== c.text) continue; } catch { continue; }
+        put(c.file, c.committed); carried.push(c);
       }
     },
-    restore() { for (const c of carried) atomicWrite(path.join(wb.root, c.file), c.text); },
+    restore() { for (const c of carried) put(c.file, c.text); for (const a of taken) for (const f of a.files) putBytes(f.file, f.here); },
     reapply() {
+      for (const a of taken) {
+        const full = path.join(wb.root, a.record);
+        let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
+        if (!isRecord(now)) continue;
+        const merged = { ...now };
+        for (const key of PLACE_KEYS) { const { value } = mergeJson(a.head[key], a.ours[key], now[key]); if (value === undefined) delete merged[key]; else merged[key] = value; }
+        if (canonicalJson(merged) !== canonicalJson(now)) atomicWrite(full, JSON.stringify(merged, null, 2) + '\n');
+      }
       for (const c of carried) {
+        if (c.text === null) continue;
         const full = path.join(wb.root, c.file);
         let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { if (!c.item) atomicWrite(full, c.text); continue; }
         const ours = JSON.parse(c.text) as unknown, merged = mergeJson(c.head, ours, now).value;
@@ -254,6 +283,34 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
       }
     },
   };
+}
+type Arrived = { record: string; ours: Record<string, unknown>; head: Record<string, unknown>; files: { file: string; here: Buffer | null; committed: Buffer | null }[] };
+/**
+ * Items changed here that nothing would be lost from, because this machine got the change another way (Kiln Cloud, or the same edit
+ * made twice): the revision here is the one GitHub brings, or an earlier one of those GitHub brings with it, and no file was edited
+ * since. Revisions are named by their content, so the same name means the same skill; only when and by whom it was saved can differ.
+ * A revision the last commit already had is not one of these: going back to it was a choice made here.
+ */
+async function arrivedItems(wb: Workbench, local: string[], incoming: Set<string>, ref: string): Promise<Arrived[]> {
+  const { prefix, split } = itemPaths(wb), changed = new Map<string, string[]>();
+  for (const file of local) { const part = split(file); if (part && uuid.test(part.id)) changed.set(part.id, [...changed.get(part.id) ?? [], file]); }
+  const ids = [...changed.keys()].filter(id => changed.get(id)!.includes(`${prefix}${id}/item.json`) && incoming.has(`${prefix}${id}/item.json`));
+  if (!ids.length) return [];
+  const record = (id: string) => `${prefix}${id}/item.json`, theirs = await committedTexts(wb.root, ref, ids.map(record)), withdrawn = wb.approvals().filter(a => a.revokedAt), found: Arrived[] = [];
+  for (const id of ids) {
+    try {
+      const ours = JSON.parse(fs.readFileSync(path.join(wb.root, record(id)), 'utf8')) as Record<string, unknown>, github = JSON.parse(theirs.get(record(id)) ?? '') as Record<string, unknown>;
+      const snapshot = (revision: unknown) => `${prefix}${id}/revisions/${String(revision)}.json`;
+      if (ours.revision !== github.revision && (!incoming.has(snapshot(ours.revision)) || fs.existsSync(path.join(wb.root, snapshot(github.revision))))) continue;
+      // An approval withdrawn here, or a choice between two versions still open, is the user's to settle.
+      if ((Array.isArray(ours.conflictHeads) && ours.conflictHeads.length) || withdrawn.some(a => a.itemId === id && a.revision === ours.revision) || !wb.isSaved(id)) continue;
+      // Older revisions only this machine has are left where they are: they stay in its history.
+      const files = changed.get(id)!.filter(file => incoming.has(file) || !split(file)!.rest.startsWith('revisions/')), heads = await catFile(wb.root, files.map(file => `HEAD:${file}`));
+      const head = heads.get(`HEAD:${record(id)}`);
+      found.push({ record: record(id), ours, head: head ? JSON.parse(head.toString('utf8')) as Record<string, unknown> : {}, files: files.map(file => ({ file, here: fs.existsSync(path.join(wb.root, file)) ? fs.readFileSync(path.join(wb.root, file)) : null, committed: heads.get(`HEAD:${file}`) ?? null })) });
+    } catch { /* Unreadable here or gone on GitHub: a real difference, left in the way. */ }
+  }
+  return found;
 }
 /** Paths a merge left conflicted, from `git ls-files -u -z` or the conflict list of `git merge-tree -z` (`<mode> <blob> <stage>\t<path>`). */
 export function conflictedPaths(entries: string[]) {

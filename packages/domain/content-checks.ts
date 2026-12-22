@@ -3,8 +3,8 @@ import { mcpChecks } from './mcp-format';
 import { parse } from 'yaml';
 import type { Authoring } from '../protocol/schema';
 
-/** One problem found in an item's text, with the 1-based line it is about when there is one. */
-export type ContentCheck = { message: string; line?: number };
+/** One problem found in an item's text, with the 1-based line it is about when there is one. A `warning` never blocks anything. */
+export type ContentCheck = { message: string; line?: number; warning?: true };
 type Checked = Pick<Authoring, 'kind' | 'content' | 'files' | 'agent'>;
 /**
  * The entries that tools and the OS write next to a skill's files and write again when needed: Python's bytecode cache
@@ -44,10 +44,12 @@ export function contentChecks(value: Checked): ContentCheck[] {
         problems.push({ message: 'Skill frontmatter is invalid YAML.', line: position ? position + 1 : 1 });
       }
     }
-    for (const match of value.content.matchAll(/\]\(([^)]+)\)/g)) {
+    // A link in code, or to something with a space in it, is an example rather than a file. Blanked in place, so lines still count.
+    const prose = value.content.replace(/^(```|~~~)[\s\S]*?^\1|`[^`\n]*`/gm, code => code.replace(/[^\n]/g, ' '));
+    for (const match of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
       const reference = match[1].split('#')[0].replace(/^\.\//, '');
       const present = Object.hasOwn(value.files, reference) || (reference.endsWith('/') && Object.keys(value.files).some(name => name.startsWith(reference)));
-      if (reference && !/^(https?:|mailto:)/i.test(reference) && !present) problems.push({ message: `Missing or unsupported local reference: ${reference}`, line: lineAt(value.content, match.index ?? 0) });
+      if (reference && !/^(https?:|mailto:)/i.test(reference) && !present) problems.push({ message: reference.startsWith('../') ? `This link leaves the skill’s folder, so it won’t work once installed: ${reference}` : `This link points at a file the skill doesn’t have: ${reference}`, line: lineAt(value.content, match.index ?? 0), warning: true });
     }
   }
   if (value.kind === 'link') {

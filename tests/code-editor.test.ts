@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { parse } from 'yaml';
 import type { Authoring } from '../packages/protocol/schema';
-import { validateContent } from '../packages/domain/content';
+import { contentWarnings, validateContent } from '../packages/domain/content';
 import { contentChecks } from '../packages/domain/content-checks';
 import { validateAgent } from '../packages/domain/agent-format';
 import { safeRelativePath } from '../packages/domain/relative-path';
@@ -12,7 +12,7 @@ import type { Item, Revision } from '../packages/protocol/schema';
 import { editableText, encodeText, mergeTextEdits, newFileProblem } from '../apps/desktop/src/bundled-text';
 import { itemLanguage, languageFor, lineSeparatorFor } from '../apps/desktop/src/code-language';
 
-/** validateContent's problem rules exactly as they were before they moved into contentChecks, kept here as the reference. */
+/** validateContent's problem rules exactly as they were before they moved into contentChecks, kept here as the reference. Links to missing files, once a problem, are warnings now. */
 function legacyProblems(value: Authoring): string[] {
   const problems: string[] = [];
   if (value.kind === 'agent') problems.push(...validateAgent(value));
@@ -25,11 +25,6 @@ function legacyProblems(value: Authoring): string[] {
         if (!meta || typeof meta.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(meta.name) || meta.name.length > 64) problems.push('Skill name must be lowercase words separated by hyphens (up to 64 characters).');
         if (typeof meta?.description !== 'string' || !meta.description.trim() || meta.description.length > 1024) problems.push('Add a description explaining when to use the skill (up to 1,024 characters).');
       } catch { problems.push('Skill frontmatter is invalid YAML.'); }
-    }
-    for (const match of value.content.matchAll(/\]\(([^)]+)\)/g)) {
-      const reference = match[1].split('#')[0].replace(/^\.\//, '');
-      const present = Object.hasOwn(value.files, reference) || (reference.endsWith('/') && Object.keys(value.files).some(name => name.startsWith(reference)));
-      if (reference && !/^(https?:|mailto:)/i.test(reference) && !present) problems.push(`Missing or unsupported local reference: ${reference}`);
     }
   }
   if (value.kind === 'link') {
@@ -72,7 +67,7 @@ test('the shared content checks give exactly the problems validateContent report
   for (const value of fixtures) {
     const expected = legacyProblems(value);
     assert.deepEqual(validateContent(value), expected, value.content.slice(0, 40));
-    assert.deepEqual([...new Set(contentChecks(value).map(c => c.message))], expected);
+    assert.deepEqual([...new Set(contentChecks(value).filter(c => !c.warning).map(c => c.message))], expected);
   }
   assert.throws(() => validateContent(authoring({ kind: 'skill', content: skill('a'), files: { 'SKILL.md': b64('x') } })), /main content file/);
 });
@@ -82,8 +77,14 @@ test('content checks point at the line they are about', () => {
   assert.deepEqual(lines(authoring({ kind: 'skill', content: '# No frontmatter' })), [[1, 'SKILL.md needs YAML ']]);
   assert.deepEqual(lines(authoring({ kind: 'skill', content: '---\ndescription: Fine\nname: Bad Name\n---\nBody' })), [[3, 'Skill name must be l']]);
   assert.deepEqual(lines(authoring({ kind: 'skill', content: '---\nname: fine\n---\nBody' })), [[1, 'Add a description ex']]);
-  assert.deepEqual(lines(authoring({ kind: 'skill', content: skill('ok', 'Intro\n\nSee [x](missing.md).') })), [[10, 'Missing or unsupport']]);
+  assert.deepEqual(lines(authoring({ kind: 'skill', content: skill('ok', 'Intro\n\nSee [x](missing.md).') })), [[10, 'This link points at ']]);
   assert.equal(contentChecks(authoring({ kind: 'skill', content: '---\nname: ok\ndescription: [x\n---\n' }))[0].line, 3);
+});
+
+test('a link to a file that won’t be there is a warning, never a problem, and code examples are not links', () => {
+  const linked = authoring({ kind: 'skill', content: skill('linked', 'See [cli](../../docs/CLI.md), [guide](guide.md), [here](notes.md#top) and [site](https://example.com).\n\nWrite `[title](its-link)`:\n\n```md\n[x](example.md)\n```\n\nOr [text](its link).'), files: { 'notes.md': b64('Notes') } });
+  assert.deepEqual(validateContent(linked), [], 'it can be approved and installed');
+  assert.deepEqual(contentWarnings(linked), ['This link leaves the skill’s folder, so it won’t work once installed: ../../docs/CLI.md', 'This link points at a file the skill doesn’t have: guide.md']);
 });
 
 test('item drafts: the original { content, base } format still restores', () => {

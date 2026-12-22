@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Workbench } from '../packages/domain/workbench';
-import { importLocalSkills, readSkillFolder, scanLocalSkills } from '../packages/domain/skills-import';
+import { importLocalSkills, readSkillFolder, scanLocalSkills, vendorSkillNames } from '../packages/domain/skills-import';
 import { migrationPlan, applyMigration } from '../packages/git/migration';
 import { inspectRepositoryFolder, initialiseRepository } from '../packages/git/standard';
 
@@ -116,27 +116,39 @@ test('default discovery includes configured homes, projects and nested skill gro
 test('local scan leaves out folders that only hold other skills, and still reports empty and broken leaves', () => {
   const f = fixture();
   try {
-    const codex = path.join(f.home, '.codex', 'skills');
-    writeSkill(path.join(codex, '.system', 'skill-creator'), 'skill-creator');
-    writeSkill(path.join(f.claude, 'synced', '0c6f2e1a', 'skill-creator'), 'skill-creator');
-    fs.mkdirSync(path.join(f.claude, 'synced', 'empty-sync'), { recursive: true });
+    writeSkill(path.join(f.claude, 'mine', 'group', 'skill-creator'), 'skill-creator');
+    writeSkill(path.join(f.agents, 'group', 'skill-creator'), 'skill-creator');
     fs.mkdirSync(path.join(f.claude, 'drafts', 'nothing-yet'), { recursive: true });
     fs.mkdirSync(path.join(f.claude, 'broken'));
     fs.writeFileSync(path.join(f.claude, 'broken', 'SKILL.md'), '---\nname: broken\n---\n');
     fs.writeFileSync(path.join(f.claude, 'broken', 'huge.bin'), ''); fs.truncateSync(path.join(f.claude, 'broken', 'huge.bin'), 26 * 1024 * 1024);
-    const scan = scanLocalSkills(f.wb, [f.claude, f.agents, codex]);
+    const scan = scanLocalSkills(f.wb, [f.claude, f.agents]);
     const listed = scan.entries.map(e => path.relative(f.home, e.path).split(path.sep).join('/')).sort();
-    assert.deepEqual(listed, ['.claude/skills/broken', '.claude/skills/drafts', '.claude/skills/drafts/nothing-yet', '.claude/skills/synced/0c6f2e1a/skill-creator', '.claude/skills/synced/empty-sync', '.codex/skills/.system/skill-creator'],
-      '.system, synced and synced/<id> hold skills, so they are not listed as skipped; empty folders are');
+    assert.deepEqual(listed, ['.agents/skills/group/skill-creator', '.claude/skills/broken', '.claude/skills/drafts', '.claude/skills/drafts/nothing-yet', '.claude/skills/mine/group/skill-creator'],
+      'folders that hold skills are not listed as skipped; empty folders are');
     assert.equal(scan.entries.filter(e => e.hasSkillFile && !e.error).length, 2);
     assert.match(scan.entries.find(e => e.name === 'broken')!.error ?? '', /exceeds 25 MB/, 'a broken skill is still reported');
-    assert.equal(scan.entries.find(e => e.name === 'empty-sync')!.hasSkillFile, false);
     const creators = scan.entries.filter(e => e.name === 'skill-creator').map(e => e.path);
-    fs.appendFileSync(path.join(codex, '.system', 'skill-creator', 'SKILL.md'), 'Codex edition.\n');
+    fs.appendFileSync(path.join(f.agents, 'group', 'skill-creator', 'SKILL.md'), 'Another edition.\n');
     const result = importLocalSkills(f.wb, { paths: creators, confirm: true });
     assert.equal(result.imported.length, 2, 'different content under one name is not merged');
     const items = f.wb.listItems();
     assert.deepEqual(items.map(i => i.source), ['local-import:skill-creator', 'local-import:skill-creator'], 'the shared source keeps only the folder name');
     assert.deepEqual(Object.values(f.wb.origins({ ids: items.map(i => i.id) })).sort(), creators.map(p => `local:${p}`).sort(), 'the full folders stay on this machine');
+  } finally { f.close(); }
+});
+
+test('local scan leaves out the skills Claude and Codex install themselves, and leftovers of replaced copies', () => {
+  const f = fixture();
+  try {
+    const codex = path.join(f.home, '.codex', 'skills');
+    writeSkill(path.join(codex, '.system', 'imagegen'), 'imagegen');
+    writeSkill(path.join(f.claude, 'synced', '0c6f2e1a', 'docx'), 'docx');
+    writeSkill(path.join(f.claude, 'synced', '0c6f2e1a', '.staging', '.replaced-41-abc'), 'docx');
+    writeSkill(path.join(f.agents, '.replaced-52-def'), 'review');
+    writeSkill(path.join(f.agents, 'review'), 'review');
+    writeSkill(path.join(codex, 'mine'), 'mine');
+    assert.deepEqual(scanLocalSkills(f.wb, [f.claude, f.agents, codex]).entries.map(e => e.name), ['mine', 'review']);
+    assert.deepEqual([...vendorSkillNames(f.home)].sort(), ['docx', 'imagegen']);
   } finally { f.close(); }
 });

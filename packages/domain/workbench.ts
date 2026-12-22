@@ -660,6 +660,10 @@ export class Workbench {
     const kept = Object.fromEntries(Object.entries(files).map(([name, value]) => [name, Object.hasOwn(previous.files, name) && sameBytes(value, previous.files[name]) ? previous.files[name] : value]));
     return authoringSchema.parse({ ...item, content, files: kept });
   }
+  /** Whether the item's working files say exactly what its current revision does: no edit Kiln has not saved yet. Reads only. */
+  isSaved(id: string) {
+    try { const item = this.getItem(id), saved = this.getRevision(id); return this.matches(this.workingAuthoring(item, saved, readFiles(path.join(this.itemDir(id), 'files'))), saved); } catch { return false; }
+  }
   /** Reconciles one item during a refresh: unchanged files cost stats; edited ones become an unapproved draft. Returns the item as it is now. */
   private reconcileWorking(item: Item): Item {
     const dir = this.itemDir(item.id);

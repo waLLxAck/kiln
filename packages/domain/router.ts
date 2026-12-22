@@ -17,7 +17,9 @@ import { WorkbenchError } from './errors';
 import { conflicts, finishMerge, mergeFetched, resolveItemConflict } from '../git/conflicts';
 import { findDefaultRepository, githubLoginStatus, githubState, listGitHubRepositories, listKilnRepositories, cloneGitHub, publishGitHub, startGitHubLogin } from '../git/github';
 import { applyInfrastructure, defaultParent, infrastructurePlan, initialiseRepository, inspectRepositoryFolder, standardStatus } from '../git/standard';
+import { diagnose, repair } from './doctor';
 import { importLocalSkills, scanLocalSkills } from './skills-import';
+import { previewSync } from './sync-preview';
 import { applyMigration, migrationPlan } from '../git/migration';
 import { HomeFiles } from '../home/service';
 import { SessionStartMeter } from '../home/session-start';
@@ -38,7 +40,7 @@ import { git } from '../git/run';
 
 const sourceSchema = z.object({ source: z.string().min(1).optional() });
 /** Methods that can change how published items are organised or which installs are wanted; see `Router.organiseSoon`. */
-const organisingMethods = new Set(['items.move', 'items.reorder', 'items.meta', 'items.update', 'items.consolidate', 'items.unconsolidate', 'items.distinct', 'collections.save', 'collections.create', 'collections.rename', 'collections.move', 'collections.delete', 'skills.install', 'skills.remove', 'skills.removeAllLocal', 'skills.sync', 'library.sync', 'skills.import', 'deploy.apply', 'deploy.uninstall', 'deploy.rollback', 'deploy.approveKept']);
+const organisingMethods = new Set(['items.move', 'items.reorder', 'items.meta', 'items.trash', 'items.update', 'items.consolidate', 'items.unconsolidate', 'items.distinct', 'collections.save', 'collections.create', 'collections.rename', 'collections.move', 'collections.delete', 'skills.install', 'skills.remove', 'skills.removeAllLocal', 'skills.sync', 'library.sync', 'skills.import', 'deploy.apply', 'deploy.uninstall', 'deploy.rollback', 'deploy.approveKept']);
 export type RouterOptions = { log?: (event: string, fields?: Record<string, unknown>) => void; /** Overrides the commit-message writer (tests inject a stub); `null` skips the agent and uses the plain message. */ composer?: Composer | null; /** Writes revision notes the user left empty; defaults to the commit-message model, `null` (or `composer: null`) keeps the placeholder. */ describer?: Describer | null; home?: HomeFiles; /** Machine reports: app version, publish timing. Reporting after changes starts only with `fleet.start`. */ fleet?: Omit<FleetOptions, 'log'>; /** The desktop main process's gate for Kiln Cloud remote writes (cloud-gate.ts). Absent: every remote write is refused. Never set by the CLI. */ remoteWrites?: RemoteWriteGate };
 /**
  * What `skills.invocation` did: `changed` is false when the skill already said so. `approval`: `carried` when the new revision is
@@ -216,6 +218,9 @@ export class Router {
     switch (method) {
       case 'snapshot': { const snapshot = this.wb.snapshot(); return { ...snapshot, publish: this.publisher.list(), stamps: { installations: this.deployments.installationsStamp(snapshot) } }; }
       case 'publish.jobs': return this.publisher.list();
+      case 'library.previewSync': return this.previewSync(args);
+      case 'library.doctor': return this.doctor();
+      case 'library.fix': return repair(this);
       case 'publish.retry': return this.publisher.retry(z.object({ id: idSchema }).parse(args).id);
       case 'settings.youtube': return this.wb.saveYouTubeAuth(args);
       case 'settings.youtubeSources': return browserSources(undefined, undefined, undefined, this.wb.settings());
@@ -260,6 +265,7 @@ export class Router {
       case 'items.update': return this.updateItem(args);
       case 'items.meta': return this.wb.setMeta(args);
       case 'items.move': return this.wb.moveItems(args);
+      case 'items.trash': return this.trash(args);
       case 'items.restore': return this.wb.restore(args);
       case 'items.purge': return this.wb.purge(args);
       case 'items.duplicates': return this.duplicates();
@@ -399,6 +405,23 @@ export class Router {
       case 'git.sync': { const { action } = z.object({ action: z.enum(['fetch', 'pull', 'push']) }).parse(args); return this.gitQueue.run(() => sync(this.wb.root, this.wb.canonical, action)); }
       default: throw new WorkbenchError('CAPABILITY_UNSUPPORTED', `Unsupported operation: ${method}`);
     }
+  }
+  /** What `syncLibrary` would do (sync-preview.ts). Its own method, so nothing that follows a sync (reports, organisation commits) runs. */
+  private async previewSync(input: unknown) {
+    const { force } = z.object({ force: z.boolean().default(false) }).parse(input ?? {}), ready = this.autoSyncReady();
+    return previewSync(this.wb, { force, ready, fetchError: ready ? (await this.fetcher.fetch()).error : '' });
+  }
+  /** Fetches, then lists what is wrong (doctor.ts). Offline, it answers from the last fetch. */
+  private async doctor() {
+    const fetchError = this.autoSyncReady() ? (await this.fetcher.fetch()).error : '';
+    return { ...(fetchError ? { fetchError } : {}), ...await diagnose(this) };
+  }
+  /** Moves items to the trash or back, all or none. An approved one is refused: other machines install it, so withdraw its approval first. */
+  trash(args: unknown) {
+    const { ids, restore } = z.object({ ids: z.array(idSchema).min(1).max(500), restore: z.boolean().default(false) }).parse(args);
+    const items = [...new Set(ids)].map(id => this.wb.getItem(id)), approved = new Set(this.wb.approvals().map(a => a.itemId));
+    if (!restore) for (const item of items) invariant(!approved.has(item.id), 'ITEM_APPROVED', `“${item.title}” is approved. Withdraw its approval in Kiln first.`);
+    return items.map(item => { const next = this.wb.setMeta({ id: item.id, expect: item.revision, deleted: !restore }); return { id: next.id, title: next.title, trashed: Boolean(next.deletedAt) }; });
   }
   /** Groups of likely copies, each copy with enough to tell them apart (the CLI prints this as it is). */
   duplicates() {

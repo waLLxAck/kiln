@@ -73,7 +73,7 @@ export function useItemDraft(detail: ItemDetail, perform: Perform, refresh: () =
   const names = useMemo(() => [...new Set([...Object.keys(revision.files), ...Object.keys(files)])].sort((a, b) => a.localeCompare(b)), [revision.hash, files]);
   const values = { ...fieldValues(item), ...meta };
   const nameList = names.join('\n');
-  // Live checks while editing: what would block approval, with its line. The checks bring YAML and TOML parsers, so they
+  // Live checks while editing, each with its line: what would block approval, and links that won't work once installed. The checks bring YAML and TOML parsers, so they
   // load only once an item is edited.
   useEffect(() => {
     if (!editing) { setChecks(null); return; }
@@ -159,7 +159,7 @@ export function ItemEditor({ detail, draft, collections, name, goto }: { detail:
       </div>
       <div className="item-doc editing">
         <div className="item-doc-bar"><span className="item-doc-name">{name}</span><span className="muted small">Autosaved privately on this machine</span></div>
-        <CodeEditor className="item-code" value={draft.content} onChange={draft.setContent} language={itemLanguage(item)} ariaLabel="Content" onSave={save} diagnostics={problems} diagnosticsTitle="Needs attention before approval" goto={goto} />
+        <CodeEditor className="item-code" value={draft.content} onChange={draft.setContent} language={itemLanguage(item)} ariaLabel="Content" onSave={save} diagnostics={problems} diagnosticsTitle={draft.checks?.some(c => !c.warning) ? 'Needs attention before approval' : 'Worth a look; approval isn’t blocked'} goto={goto} />
         {item.kind === 'skill' && draft.checks?.length === 0 && <p className="code-checks-ok"><Check size={13} />SKILL.md checks pass: frontmatter, name, description and local links.</p>}
       </div>
     </form>

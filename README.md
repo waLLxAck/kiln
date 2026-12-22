@@ -32,7 +32,8 @@ Screenshots of Kiln on Windows with a made-up library; the agent's replies in th
 - **Approval** pins an exact revision. Your own approvals stay local by default or publish to your repository in a GitHub library. New edits become drafts.
 - **Config files**: agent instructions, permissions, MCP settings, hooks and shell profiles in one editor, with syntax checks and previous versions.
 - **A CLI** (`kiln`, from a source build) with JSON results, using the same library and approval rules as the desktop app.
-- **`kiln sync`** pulls your library from GitHub and installs newly approved and listed skills, leaving copies edited on this machine alone unless you pass `--force`.
+- **`kiln sync`** pulls your library from GitHub and installs newly approved and listed skills, leaving copies edited on this machine alone unless you pass `--force`. `kiln sync --dry-run` shows what would change first.
+- **`kiln doctor`** lists what is wrong with your library and this machine's copies, why, and the command for each problem, so you can hand it to an agent.
 - **No API key**: agent runs use your existing, signed-in Codex or Claude Code CLI and its account usage. Editing, approval and installation do not call a model.
 
 The [user guide](docs/GUIDE.md) covers every feature in detail, along with limits and product boundaries.

@@ -4,7 +4,7 @@ import type { Workbench } from '../../packages/domain/workbench';
 import type { ProviderId } from '../../packages/protocol/schema';
 import { agentFolder } from '../../packages/domain/agent-folder';
 import { agentBundle, agentKey } from '../../packages/domain/agents-import';
-import { contentKey, IGNORED_SKILL_ENTRIES, skillBundle } from '../../packages/domain/skills-import';
+import { contentKey, IGNORED_SKILL_ENTRIES, notTheirOwn, skillBundle } from '../../packages/domain/skills-import';
 import { factsCache } from '../../packages/domain/revision-facts';
 import { DeploymentService } from '../../packages/deployment/service';
 import { targetSkillsFolder } from '../../packages/providers/skill-locations';
@@ -88,6 +88,8 @@ export class LocalDiscovery {
         for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
           if (IGNORED_SKILL_ENTRIES.includes(entry.name)) continue;
           const file = path.join(folder, entry.name);
+          // Claude and Codex update their own skills in place, so each update would arrive here as another draft.
+          if (kind === 'skill' && notTheirOwn(file)) continue;
           try {
             const stat = entry.isSymbolicLink() ? fs.statSync(file) : entry;
             if (stat.isDirectory()) visit(file, kind, provider, depth + 1);

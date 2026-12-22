@@ -8,7 +8,7 @@ import { Workbench } from '../packages/domain/workbench';
 import { Router } from '../packages/domain/router';
 import { initialiseRepository } from '../packages/git/standard';
 import { conflicts, finishMerge, mergeFetched, resolveItemConflict } from '../packages/git/conflicts';
-import type { PullResult } from '../packages/git/sync';
+import { pullFetched, type PullResult } from '../packages/git/sync';
 import type { Item } from '../packages/protocol/schema';
 
 process.env.KILN_ORGANISE_DELAY_MS = '20';
@@ -110,6 +110,68 @@ test('a pull that would touch an item with a draft here is refused and names it'
     await assert.rejects(() => mergeFetched(w.a.wb), (error: Error & { code?: string }) => error.code === 'GIT_DIRTY' && /“Shared skill”/.test(error.message));
     assert.throws(() => w.a.git('rev-parse', '-q', '--verify', 'MERGE_HEAD'), 'no merge was started');
     assert.deepEqual(folderState(w.a.wb.itemDir(shared.id)), before);
+  } finally { w.close(); }
+});
+
+test('an item that already holds what GitHub brings never holds up a pull, and nothing kept only here is lost', async () => {
+  const w = world();
+  try {
+    const known = await publish(w.a, 'Known', 'known'); await catchUp(w.b);
+    // The laptop publishes two newer versions with a new file, a brand-new skill, and one more the desktop has nothing of.
+    const versions: Item[] = [];
+    for (const text of ['\nSecond.', '\nThird.']) {
+      const value = { ...w.b.wb.authoring(known.id), content: skill('known', text), files: { 'notes.md': Buffer.from(text).toString('base64') } };
+      versions.push(w.b.wb.update({ id: known.id, expect: w.b.wb.getItem(known.id).revision, summary: 'Newer', value }));
+      w.b.router.approve(approveArgs(versions.at(-1)!)); await w.b.router.publisher.idle();
+    }
+    const other = await publish(w.b, 'Other', 'other');
+    const arrive = (revision: string) => w.a.wb.update({ id: known.id, expect: w.a.wb.getItem(known.id).revision, summary: 'Arrived another way', value: { ...w.a.wb.authoring(known.id), content: w.b.wb.getRevision(known.id, revision).content, files: w.b.wb.getRevision(known.id, revision).files } });
+
+    // An edit of the user's own, then the laptop's second version: behind GitHub, but nothing in it is only here.
+    const mine = await edit(w.a, known, '\nTried something.');
+    assert.equal(arrive(versions[0].revision).revision, versions[0].revision);
+    // Edited in a text editor since: that is a draft, and it stays exactly as it is.
+    const content = path.join(w.a.wb.itemDir(known.id), 'content.md'), saved = fs.readFileSync(content);
+    await w.a.router.fetcher.fetch(); fs.appendFileSync(content, 'Not saved yet.\n');
+    const before = folderState(w.a.wb.itemDir(known.id));
+    assert.equal((await pullFetched(w.a.wb)).status, 'blocked'); assert.deepEqual(folderState(w.a.wb.itemDir(known.id)), before);
+    fs.writeFileSync(content, saved);
+    // A file Git may not overwrite elsewhere refuses the merge: everything taken out of its way comes back.
+    const strange = path.join(w.a.wb.itemDir(other.id), 'revisions', `${other.revision}.json`); fs.mkdirSync(path.dirname(strange), { recursive: true }); fs.writeFileSync(strange, '{}');
+    const bytes = () => Object.fromEntries(Object.entries(folderState(w.a.wb.itemDir(known.id))).map(([file, state]) => [file, state.split('@')[0]])), untouched = bytes();
+    assert.equal((await pullFetched(w.a.wb)).status, 'blocked'); assert.deepEqual(bytes(), untouched);
+    fs.rmSync(w.a.wb.itemDir(other.id), { recursive: true });
+
+    assert.equal((await pullFetched(w.a.wb)).status, 'pulled');
+    assert.equal(w.a.wb.getItem(known.id).revision, versions[1].revision); assert.equal(w.a.wb.getItem(known.id).status, 'approved');
+    assert.ok(w.a.wb.getItem(other.id)); assert.ok(w.a.wb.isSaved(known.id));
+    assert.match(w.a.wb.getRevision(known.id, mine.revision).content, /Tried something/, 'the user’s own version stays in the history');
+    assert.doesNotMatch(w.a.git('status', '--porcelain'), /items\/[^/]+\/(item|content|files)/);
+
+    // Exactly GitHub's version here already, moved to a collection here: GitHub's files, this machine's place.
+    const next = w.b.wb.update({ id: known.id, expect: versions[1].revision, summary: 'Newest', value: { ...w.b.wb.authoring(known.id), content: skill('known', '\nFourth.') } });
+    w.b.router.approve(approveArgs(next)); await w.b.router.publisher.idle();
+    arrive(next.revision); w.a.wb.moveItems({ ids: [known.id], collection: 'Mine' });
+    assert.equal((await catchUp(w.a)).status, 'pulled');
+    assert.deepEqual([w.a.wb.getItem(known.id).revision, w.a.wb.getItem(known.id).status, w.a.wb.getItem(known.id).collection], [next.revision, 'approved', 'Mine']);
+  } finally { w.close(); }
+});
+
+test('an item in the trash here stays there and lets GitHub’s newer version in; going back to an old version is still the user’s', async () => {
+  const w = world();
+  try {
+    const thrown = await publish(w.a, 'Thrown away', 'thrown-away'), reverted = await publish(w.a, 'Reverted', 'reverted'), first = reverted.revision;
+    await catchUp(w.b);
+    const newer = async (item: Item, text: string) => { const next = await edit(w.b, item, text); w.b.router.approve(approveArgs(next)); await w.b.router.publisher.idle(); return next; };
+    const second = await newer(reverted, '\nSecond.'); await catchUp(w.a);
+    w.a.wb.setMeta({ id: thrown.id, expect: thrown.revision, deleted: true });
+    const latest = await newer(thrown, '\nNewer.');
+    assert.deepEqual(await catchUp(w.a), { status: 'pulled', count: 1 });
+    assert.equal(w.a.wb.getItem(thrown.id).revision, latest.revision); assert.ok(w.a.wb.getItem(thrown.id).deletedAt, 'still in the trash');
+
+    const back = w.a.wb.update({ id: reverted.id, expect: second.revision, summary: 'Back', value: { ...w.a.wb.authoring(reverted.id), content: w.a.wb.getRevision(reverted.id, first).content } });
+    assert.equal(back.revision, first); await newer(reverted, '\nThird.');
+    assert.equal((await catchUp(w.a)).status, 'blocked'); assert.equal(w.a.wb.getItem(reverted.id).revision, first);
   } finally { w.close(); }
 });
 

@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../../packages/domain/errors';
 import { kindSchema } from '../../packages/protocol/schema';
 
-const switches = new Set(['full', 'json', 'human-reviewed', 'recursive', 'unfiled', 'keep-items', 'trash-items', 'unmark', 'all', 'replace', 'force']);
+const switches = new Set(['full', 'json', 'human-reviewed', 'recursive', 'unfiled', 'keep-items', 'trash-items', 'unmark', 'all', 'replace', 'force', 'dry-run']);
 const commandOptions: Record<string, string[]> = {
   'items list': ['query', 'collection', 'recursive', 'unfiled', 'status', 'kind', 'from', 'limit', 'offset', 'full'],
   'items read': ['revision', 'full'],
@@ -17,7 +17,11 @@ const commandOptions: Record<string, string[]> = {
   'approvals approve': ['input', 'human-reviewed'],
   'library export': ['file'],
   'library import': ['file'],
-  'library sync': ['force'],
+  'library sync': ['force', 'dry-run'],
+  'library doctor': [],
+  'library fix': [],
+  'items trash': [],
+  'items untrash': [],
   'home list': [],
   'home read': [],
   'home backups': [],
@@ -62,16 +66,16 @@ export function parseArguments(args: string[]) {
     if (!value || value.startsWith('--')) throw new WorkbenchError('INVALID_INPUT', `Missing value for ${token}.`);
     options.set(name, value);
   }
-  // `kiln sync` is the everyday command for catching a machine up; it is `library sync`.
-  if (positional.length === 1 && positional[0] === 'sync') positional.unshift('library');
+  // The everyday commands: `kiln sync` is `library sync`, and so on.
+  if (positional.length === 1 && ['sync', 'doctor', 'fix'].includes(positional[0])) positional.unshift('library');
   const [resource, action, ...ids] = positional;
   if (!resource || !action) throw new WorkbenchError('INVALID_INPUT', 'Provide a resource and action. See --help.');
   const command = `${resource} ${action}`;
   const allowed = new Set([...globalOptions, ...(commandOptions[command] ?? ['input'])]);
   for (const name of options.keys()) if (!allowed.has(name)) throw new WorkbenchError('INVALID_INPUT', `Option --${name} is not supported by ${command}.`);
-  const needsId = ['items read', 'items move', 'items update', 'items restore', 'approvals request', 'skills invocation', 'repos scan', 'repos import', 'home read', 'home backups', 'home save', 'home backup', 'home restore', 'home remove', 'usage item', 'mcp status', 'mcp install', 'mcp remove'].includes(command);
-  const maximum = command === 'items read' ? 100 : command === 'items move' ? 500 : command === 'mcp import' ? 1000 : needsId ? 1 : 0;
-  if ((needsId && ids.length === 0) || ids.length > maximum) throw new WorkbenchError('INVALID_INPUT', command === 'items read' ? 'Provide 1–100 item IDs.' : command === 'items move' ? 'Provide 1–500 item IDs.' : `${command} expects ${needsId ? 'one ID' : 'no positional IDs'}.`);
+  const needsId = ['items read', 'items move', 'items trash', 'items untrash', 'items update', 'items restore', 'approvals request', 'skills invocation', 'repos scan', 'repos import', 'home read', 'home backups', 'home save', 'home backup', 'home restore', 'home remove', 'usage item', 'mcp status', 'mcp install', 'mcp remove'].includes(command);
+  const maximum = command === 'items read' ? 100 : ['items move', 'items trash', 'items untrash'].includes(command) ? 500 : command === 'mcp import' ? 1000 : needsId ? 1 : 0;
+  if ((needsId && ids.length === 0) || ids.length > maximum) throw new WorkbenchError('INVALID_INPUT', command === 'items read' ? 'Provide 1–100 item IDs.' : maximum === 500 ? 'Provide 1–500 item IDs.' : `${command} expects ${needsId ? 'one ID' : 'no positional IDs'}.`);
   // Where items go is never a default: name a collection or say they leave every collection; likewise keep or trash on delete.
   const oneOf = (a: string, b: string, why: string) => { if (options.has(a) === options.has(b)) throw new WorkbenchError('INVALID_INPUT', `${command} needs exactly one of --${a} or --${b}: ${why}.`); };
   if (command === 'items move') oneOf('collection', 'unfiled', '--unfiled takes the items out of every collection');

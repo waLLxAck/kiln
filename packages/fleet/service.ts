@@ -19,7 +19,7 @@ export type FleetOptions = { log?: (event: string, fields?: Record<string, unkno
 /** The Git queue and background fetch shared with approvals and background sync, so reports never race them. */
 export type FleetGit = { queue: GitQueue; fetcher: BackgroundFetch };
 export type SyncEntry = { itemId: string; provider?: ProviderId | 'codex-native'; location?: string; label?: string; result: string; /** Installed because it was approved since this machine last looked, not because the library listed it. */ newApproval?: true };
-export type SyncOptions = { /** Set copies edited here aside and install the approved revision over them. */ force?: boolean; /** Also install skills approved since the last sync that nothing lists yet (`newApprovals`). */ newApprovals?: boolean; /** A fetch younger than this counts (one the caller just made). */ fetchAgeMs?: number };
+export type SyncOptions = { /** Set copies edited here aside and install the approved revision over them. */ force?: boolean; /** Also install skills approved since the last sync that nothing lists yet (`newApprovals`). */ newApprovals?: boolean; /** A fetch younger than this counts (one the caller just made). */ fetchAgeMs?: number; /** Say what would happen and write to no skill folder; no fetch either. Only on a copy of the library (domain/sync-preview.ts), whose records it does update. */ dryRun?: boolean };
 
 /**
  * The fleet: this machine's identity, its report in the library, and the other machines' reports.
@@ -200,7 +200,7 @@ export class FleetService {
    * Offline, it installs what the last fetch saw.
    */
   async sync(options: SyncOptions = {}): Promise<SyncEntry[]> {
-    if (await this.tracking() && this.wb.repositoryState().ready) await this.background.fetcher.fetch(options.fetchAgeMs ?? 0);
+    if (!options.dryRun && await this.tracking() && this.wb.repositoryState().ready) await this.background.fetcher.fetch(options.fetchAgeMs ?? 0);
     const wanted = await this.wantedAsync();
     // One read of the approvals for every entry below, instead of several per install (DeploymentService.batch).
     return this.deployments.batch(() => {

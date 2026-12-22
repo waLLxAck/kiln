@@ -150,3 +150,18 @@ test('an unreadable candidate or dangling link does not block other skills; repa
     assert.equal(f.wb.listItems().length, 2);
   } finally { discovery.close(); f.close(); }
 });
+
+test('discovery never imports the skills Claude and Codex keep up to date themselves, even mid-update', () => {
+  const f = fixture(); const discovery = new LocalDiscovery(f.wb, () => {}, { watch: false });
+  try {
+    f.wb.enroll({ name: 'Claude', provider: 'claude', root: f.home, scope: 'personal' });
+    f.wb.enroll({ name: 'Codex', provider: 'codex', root: f.home, scope: 'personal', skillFolder: '.codex/skills' });
+    writeSkill(path.join(f.home, '.claude/skills/synced/0c6f/docx'), 'docx');
+    writeSkill(path.join(f.home, '.claude/skills/synced/0c6f/.staging/.replaced-41-abc'), 'docx');
+    writeSkill(path.join(f.home, '.codex/skills/.system/imagegen'), 'imagegen');
+    writeSkill(path.join(f.home, '.claude/skills/.replaced-52-def'), 'review');
+    writeSkill(path.join(f.home, '.claude/skills/review'), 'review');
+    discovery.scan(true);
+    assert.deepEqual(f.wb.listItems().map(i => i.title), ['review']);
+  } finally { discovery.close(); f.close(); }
+});
