@@ -159,6 +159,9 @@ test('doctor and a dry run change nothing even for a library with edits Kiln has
     const { a } = f, b = f.clone();
     const item = a.wb.create({ title: 'shared', kind: 'skill', content: skill('shared') }); approve(a.router, item); await a.router.publisher.idle();
     await b.router.call('library.sync', {}); b.router.flushOrganisation(); await b.router.publisher.idle(); await b.router.fleet.idle();
+    // A skill's own files may look like locks and temporary files, and are in the copy.
+    const files = { 'notes.tmp': 'YQ==', 'index.lock': 'Yg==' }, odd = b.wb.create({ title: 'odd', kind: 'skill', content: skill('odd'), files });
+    assert.deepEqual(await withLibraryCopy(b.library, b.local, async copy => copy.wb.getRevision(odd.id).files), files);
     // Closed, as when only the CLI runs, with its text edited in a text editor.
     b.wb.close();
     fs.appendFileSync(path.join(b.library, 'workbench/items', item.id, 'content.md'), 'Edited outside Kiln.\n');
@@ -177,6 +180,11 @@ test('doctor and a dry run change nothing even for a library with edits Kiln has
     // Git settings that point the copy back at the real files are refused before anything is pulled.
     execFileSync('git', ['-C', b.library, 'config', 'core.worktree', b.library], { windowsHide: true });
     await assert.rejects(previewSync(b.library, b.local, { force: false }), /elsewhere/);
+    execFileSync('git', ['-C', b.library, 'config', '--unset', 'core.worktree'], { windowsHide: true });
+    if (process.platform !== 'win32') {
+      const refs = path.join(b.library, '.git', 'refs'); fs.renameSync(refs, `${refs}-real`); fs.symlinkSync(`${refs}-real`, refs);
+      await assert.rejects(examine(b.library, b.local), /elsewhere/);
+    }
   } finally { await f.close(); }
 });
 
@@ -228,6 +236,10 @@ test('doctor keeps a withdrawal that has not reached GitHub, tells a bad draft f
 test('the trash takes all or none, even when one item turns out damaged', async () => {
   const f = pair();
   try {
+    // A push under way in this process is not a failed one to doctor.
+    approve(f.a.router, f.a.wb.create({ title: 'pushing', kind: 'skill', content: skill('pushing') }));
+    assert.deepEqual((await f.a.router.call('library.doctor', {}) as Diagnosis).problems.filter(p => p.kind.startsWith('push')), []);
+    await f.a.router.publisher.idle();
     const { wb, router } = f.a, good = wb.create({ title: 'good', kind: 'prompt', content: 'Good.' }), damaged = wb.create({ title: 'damaged', kind: 'prompt', content: 'Damaged.' });
     fs.rmSync(path.join(wb.itemDir(damaged.id), 'content.md'));
     assert.throws(() => router.call('items.trash', { ids: [good.id, damaged.id] }));

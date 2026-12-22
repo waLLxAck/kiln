@@ -1010,23 +1010,27 @@ export class Workbench {
       writeJson(this.itemFile(item.id), next); this.record(data.deleted ? 'deleted' : 'organised', data.deleted ? 'Moved to trash; recoverable' : 'Updated library organisation', item.id, item.revision); return next;
     });
   }
-  /** Moves items to the trash or brings them back, all or none: each is read and checked first, and a write that fails undoes the others. */
+  /** Moves items to the trash or brings them back, all or none: each is read and checked first, and a write that fails undoes the others. Approved items stay. */
   setTrashed(ids: string[], trashed: boolean): Item[] {
     this.dirty = true;
     return this.mutate(() => {
-      const items = ids.map(id => this.reconcileItem(idSchema.parse(id))), written: Item[] = [];
+      const items = ids.map(id => this.reconcileItem(idSchema.parse(id))), written: Item[] = [], approved = new Set(this.approvals().map(a => a.itemId));
+      if (trashed) for (const item of items) invariant(!approved.has(item.id), 'ITEM_APPROVED', `“${item.title}” is approved. Withdraw its approval in Kiln first.`);
+      let moved: Item[];
       try {
-        const moved = items.map(item => {
+        moved = items.map(item => {
           const next: Item = { ...item, deletedAt: trashed ? now() : null, updatedAt: now() };
           if (!trashed) delete next.mergedInto;
           written.push(item); writeJson(this.itemFile(item.id), next); return next;
         });
-        for (const item of moved) this.record(trashed ? 'deleted' : 'organised', trashed ? 'Moved to trash; recoverable' : 'Updated library organisation', item.id, item.revision);
-        return moved;
       } catch (error) {
         for (const item of written) { try { writeJson(this.itemFile(item.id), item); } catch { /* The one that failed: it was never changed. */ } }
         throw error;
       }
+      // Recorded once every item has moved. The log missing an entry is no reason to call the move failed.
+      try { for (const item of moved) this.record(trashed ? 'deleted' : 'organised', trashed ? 'Moved to trash; recoverable' : 'Updated library organisation', item.id, item.revision); }
+      catch (error) { this.warnings.push(`Activity could not be recorded: ${error instanceof Error ? error.message : error}`); }
+      return moved;
     });
   }
   /** Permanently removes an item that is already in the trash, together with its approvals and experiments. Installed copies are untouched. */

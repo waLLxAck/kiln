@@ -412,9 +412,7 @@ export class Router {
   /** Moves items to the trash or back, all or none. An approved one is refused: other machines install it, so withdraw its approval first. */
   trash(args: unknown) {
     const { ids, restore } = z.object({ ids: z.array(idSchema).min(1).max(500), restore: z.boolean().default(false) }).parse(args);
-    const items = [...new Set(ids)].map(id => this.wb.getItem(id)), approved = new Set(this.wb.approvals().map(a => a.itemId));
-    if (!restore) for (const item of items) invariant(!approved.has(item.id), 'ITEM_APPROVED', `“${item.title}” is approved. Withdraw its approval in Kiln first.`);
-    return this.wb.setTrashed(items.map(item => item.id), !restore).map(item => ({ id: item.id, title: item.title, trashed: Boolean(item.deletedAt) }));
+    return this.wb.setTrashed([...new Set(ids)], !restore).map(item => ({ id: item.id, title: item.title, trashed: Boolean(item.deletedAt) }));
   }
   /** Groups of likely copies, each copy with enough to tell them apart (the CLI prints this as it is). */
   duplicates() {

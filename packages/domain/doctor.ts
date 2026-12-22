@@ -30,8 +30,8 @@ function deadJob(router: Router, job: { action: string; itemId: string; revision
   return job.action === 'approve' && (Boolean(item.deletedAt) || !router.wb.approvals().some(a => a.itemId === job.itemId && a.revision === job.revision));
 }
 
-/** `kiln items trash` for these, in commands short enough for any shell (cmd.exe takes 8,191 characters). */
-const trashCommand = (items: Item[]) => Array.from({ length: Math.ceil(items.length / 200) }, (_, i) => `kiln items trash ${items.slice(i * 200, (i + 1) * 200).map(item => item.id).join(' ')}`).join('; ');
+/** `kiln items trash` for these, in commands short enough for cmd.exe (8,191 characters), one a line: no separator works in every shell. */
+const trashCommand = (items: Item[]) => Array.from({ length: Math.ceil(items.length / 200) }, (_, i) => `kiln items trash ${items.slice(i * 200, (i + 1) * 200).map(item => item.id).join(' ')}`).join('\n');
 
 /** `kiln doctor`: fetches, then lists what is wrong. On a copy (library-copy.ts), so it changes nothing. Offline, it answers from the last fetch. */
 export function examine(root: string, localRoot: string): Promise<Diagnosis & { fetchError?: string }> {

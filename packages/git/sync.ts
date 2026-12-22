@@ -274,22 +274,25 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
     },
     restore,
     reapply() {
-      for (const a of taken) {
+      // Each on its own, so one file that can't be written doesn't cost the others what was set aside.
+      const failures: unknown[] = [], each = <T>(list: T[], put: (value: T) => void) => { for (const value of list) { try { put(value); } catch (error) { failures.push(error); } } };
+      each(taken, a => {
         const full = path.join(wb.root, a.record);
-        let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
-        if (!isRecord(now)) continue;
+        let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { return; }
+        if (!isRecord(now)) return;
         const merged = { ...now };
         for (const key of PLACE_KEYS) { const { value } = mergeJson(a.head[key], a.ours[key], now[key]); if (value === undefined) delete merged[key]; else merged[key] = value; }
         if (canonicalJson(merged) !== canonicalJson(now)) atomicWrite(full, JSON.stringify(merged, null, 2) + '\n');
-      }
-      for (const c of carried) {
-        if (c.text === null) continue;
+      });
+      each(carried, c => {
+        if (c.text === null) return;
         const full = path.join(wb.root, c.file);
-        let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { if (!c.item) atomicWrite(full, c.text); continue; }
+        let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { if (!c.item) atomicWrite(full, c.text); return; }
         const ours = JSON.parse(c.text) as unknown, merged = mergeJson(c.head, ours, now).value;
         if (c.item && isRecord(merged) && isRecord(ours) && isRecord(now)) merged.updatedAt = later(ours.updatedAt, now.updatedAt);
         if (canonicalJson(merged) !== canonicalJson(now)) atomicWrite(full, JSON.stringify(merged, null, 2) + '\n');
-      }
+      });
+      if (failures.length) throw failures[0];
     },
   };
 }

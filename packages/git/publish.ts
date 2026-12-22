@@ -50,6 +50,8 @@ export const codexComposer: Composer = async input => {
 };
 
 const settled = (job: PublishJob) => job.status === 'done' || job.status === 'failed';
+/** Jobs a Publisher in this process has queued or is running, by ID. */
+export const activeJobs = new Set<string>();
 /** Whether another running Kiln process still has this unfinished job. After an hour it hasn't: the process ID was reused. */
 function elsewhere(job: PublishJob) {
   if (job.pid === undefined || job.pid === process.pid || Date.now() - Date.parse(job.attemptedAt ?? job.startedAt) > 3_600_000) return false;
@@ -173,8 +175,12 @@ export class Publisher {
   }
   /** Failed jobs whose commit GitHub now has, carried by a later push, pull or merge, are done. */
   async settle() {
-    for (const job of [...this.jobs.values()]) {
-      if (job.status === 'failed' && job.commit && await onGitHub(this.wb.root, job.commit)) { job.status = 'done'; job.error = undefined; this.save(job); }
+    this.readElsewhere();
+    for (const { id, status, commit } of [...this.jobs.values()]) {
+      if (status !== 'failed' || !commit || !await onGitHub(this.wb.root, commit)) continue;
+      // Asking Git takes a moment, in which the job may have been retried or dismissed.
+      const job = this.jobs.get(id);
+      if (job?.status === 'failed' && job.commit === commit) { job.status = 'done'; job.error = undefined; this.save(job); }
     }
   }
   /**
@@ -223,8 +229,8 @@ export class Publisher {
   }
   cancelAll() { for (const controller of this.controllers.values()) controller.abort(); }
   private schedule(job: PublishJob) {
-    this.active++; this.own.add(job.id);
-    this.chain = this.chain.then(() => this.run(job)).catch(() => {}).finally(() => { this.active--; this.own.delete(job.id); });
+    this.active++; this.own.add(job.id); activeJobs.add(job.id);
+    this.chain = this.chain.then(() => this.run(job)).catch(() => {}).finally(() => { this.active--; this.own.delete(job.id); activeJobs.delete(job.id); });
   }
   private save(job: PublishJob) { this.jobs.set(job.id, job); writeJson(path.join(this.folder, 'jobs', `${job.id}.json`), job); }
   /** Share lookups within a synchronous check, never across waits in the Git queue. */
