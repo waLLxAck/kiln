@@ -132,6 +132,10 @@ test('doctor says when nothing can be pulled, and which skill is in the way', as
     const found = await examine(b.library, b.local), blocked = found.problems.find(p => p.kind === 'github-blocked')!;
     assert.equal(found.blocking, 1); assert.deepEqual(blocked.items.map(i => i.id), [item.id]); assert.match(blocked.title, /can’t bring it in/);
     assert.equal(found.problems.some(p => p.kind === 'github-behind'), false);
+    // GitHub's history replaced by an unrelated one: doctor says so, and still reports the rest.
+    const git = (...args: string[]) => execFileSync('git', ['-C', b.library, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('push', '-q', '--force', 'origin', `${git('commit-tree', 'HEAD^{tree}', '-m', 'Unrelated')}:refs/heads/main`);
+    const unrelated = await examine(b.library, b.local); assert.match(unrelated.problems.find(p => p.kind === 'github-blocked')!.title, /Git can’t compare/);
   } finally { await f.close(); }
 });
 

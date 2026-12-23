@@ -213,9 +213,15 @@ function isRevision(file: string, text: string | undefined) {
 }
 /** Incoming revision files the last commit already has: GitHub only has another note of when and by whom the same version was saved. */
 async function rerecordedRevisions(wb: Workbench, incoming: Iterable<string>, ref: string) {
-  const { split } = itemPaths(wb), files = [...incoming].filter(file => split(file)?.rest.startsWith('revisions/'));
-  const [heads, theirs] = [await committedTexts(wb.root, 'HEAD', files), await committedTexts(wb.root, ref, files)];
-  return new Set(files.filter(file => isRevision(file, heads.get(file)) && isRevision(file, theirs.get(file))));
+  const { split } = itemPaths(wb), files = [...incoming].filter(file => split(file)?.rest.startsWith('revisions/')), found = new Set<string>();
+  // A few at a time: a revision holds its attachments, and one read of Git's data has a size limit.
+  for (let i = 0; i < files.length; i += 4) {
+    const some = files.slice(i, i + 4), heads = await committedTexts(wb.root, 'HEAD', some), known = some.filter(file => isRevision(file, heads.get(file)));
+    if (!known.length) continue;
+    const theirs = await committedTexts(wb.root, ref, known);
+    for (const file of known) if (isRevision(file, theirs.get(file))) found.add(file);
+  }
+  return found;
 }
 /** Local edits put out of a merge's way: see `setAside`. */
 export type Aside = {
@@ -413,8 +419,7 @@ function applySettle(wb: Workbench, settle: Settle) {
 async function incomingOverlap(wb: Workbench, local: string[], ref = '@{upstream}'): Promise<Overlap> {
   const { prefix, itemOf, split } = itemPaths(wb);
   const incomingList = await incomingPaths(wb.root, ref);
-  const incoming = new Set(incomingList.map(p => p.toLowerCase())), rerecorded = await rerecordedRevisions(wb, incomingList, ref);
-  const incomingItems = new Set(incomingList.filter(file => !rerecorded.has(file)).map(itemOf).filter(Boolean));
+  const incoming = new Set(incomingList.map(p => p.toLowerCase()));
   const drafts = new Set<string>();
   const records = local.filter(file => split(file)?.rest === 'item.json'), heads = await committedTexts(wb.root, 'HEAD', records);
   for (const file of local) {
@@ -426,6 +431,8 @@ async function incomingOverlap(wb: Workbench, local: string[], ref = '@{upstream
       catch { drafts.add(id); }
     }
   }
+  const inDrafts = incomingList.filter(file => drafts.has(itemOf(file) ?? '')), rerecorded = await rerecordedRevisions(wb, inDrafts, ref);
+  const incomingItems = new Set(inDrafts.filter(file => !rerecorded.has(file)).map(itemOf));
   const items = new Map<string, string>(), paths = new Set<string>(), unnamed: string[] = [];
   for (const file of local) {
     const id = itemOf(file);

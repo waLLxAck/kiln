@@ -52,6 +52,6 @@ export async function withLibraryCopy<T>(root: string, localRoot: string, use: (
   } finally {
     copy?.close();
     // The answer is worth having even when something holds the copy open; say where the copy is, because it holds private data.
-    await removeFolder(folder).catch(error => console.error(`Kiln could not remove its temporary copy at ${folder}: ${error instanceof Error ? error.message : error}`));
+    await removeFolder(folder).catch(error => console.error(JSON.stringify({ schemaVersion: 1, warning: `Kiln could not remove its temporary copy at ${folder}: ${error instanceof Error ? error.message : error}` })));
   }
 }
