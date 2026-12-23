@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { activeJobs } from '../git/publish';
 import { git, gitSync } from '../git/run';
-import { digest } from '../storage/files';
+import { digest, removeFolder } from '../storage/files';
 import { invariant } from './errors';
 import { Router } from './router';
 import { Workbench } from './workbench';
@@ -51,6 +51,7 @@ export async function withLibraryCopy<T>(root: string, localRoot: string, use: (
     return await use(new Router(copy, { composer: null }), linked);
   } finally {
     copy?.close();
-    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    // The answer is worth having even when something holds the copy open; say where the copy is, because it holds private data.
+    await removeFolder(folder).catch(error => console.error(`Kiln could not remove its temporary copy at ${folder}: ${error instanceof Error ? error.message : error}`));
   }
 }

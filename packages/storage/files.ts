@@ -63,6 +63,11 @@ export function retryBusy<T>(action: () => T, attempts = 8): T {
     catch (error) { if (attempt >= attempts || !BUSY_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error; sleepSync(10 * 2 ** (attempt - 1)); }
   }
 }
+/**
+ * Removes a folder that may hold a Git repository. On Windows, `fs.rmSync` in Electron's Node can't delete the read-only files Git keeps
+ * its data in (EPERM, whatever the retries); `fs.promises.rm` can.
+ */
+export const removeFolder = (folder: string) => fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5 });
 export const writeJson = (file: string, value: unknown) => atomicWrite(file, JSON.stringify(value, null, 2) + '\n');
 export const readJson = (file: string): unknown => JSON.parse(fs.readFileSync(file, 'utf8'));
 export function readRecords<T>(dir: string, parse: (value: unknown) => T, warnings?: string[]): T[] {

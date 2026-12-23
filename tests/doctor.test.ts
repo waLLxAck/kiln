@@ -120,6 +120,21 @@ test('doctor names what is wrong and its command; fix clears only what cannot ma
   } finally { await f.close(); }
 });
 
+test('doctor says when nothing can be pulled, and which skill is in the way', async () => {
+  const f = pair();
+  try {
+    const { a } = f, b = f.clone(); let item = a.wb.create({ title: 'shared', kind: 'skill', content: skill('shared') });
+    approve(a.router, item); await a.router.publisher.idle(); await b.router.call('library.sync', {});
+    item = a.wb.update({ id: item.id, expect: item.revision, summary: 'Newer', value: { ...a.wb.authoring(item.id), content: skill('shared', 'Newer.') } });
+    approve(a.router, item); await a.router.publisher.idle();
+    assert.deepEqual(kinds(await examine(b.library, b.local)).filter(k => k.includes('github')), ['review:github-behind']);
+    b.wb.update({ id: item.id, expect: b.wb.getItem(item.id).revision, summary: 'Mine', value: { ...b.wb.authoring(item.id), content: skill('shared', 'Tried here.') } });
+    const found = await examine(b.library, b.local), blocked = found.problems.find(p => p.kind === 'github-blocked')!;
+    assert.equal(found.blocking, 1); assert.deepEqual(blocked.items.map(i => i.id), [item.id]); assert.match(blocked.title, /can’t bring it in/);
+    assert.equal(found.problems.some(p => p.kind === 'github-behind'), false);
+  } finally { await f.close(); }
+});
+
 test('a push another running Kiln has under way is not taken for abandoned', async () => {
   const f = pair(), other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
   try {

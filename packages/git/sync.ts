@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Workbench } from '../domain/workbench';
+import { revisionHash } from '../domain/content';
 import { invariant, WorkbenchError } from '../domain/errors';
+import type { Revision } from '../protocol/schema';
 import { atomicWrite, now, withLock } from '../storage/files';
 import { gitStatus, push } from './service';
 import { GitQueue } from './queue';
@@ -205,6 +207,16 @@ export async function mergeJsonFiles(wb: Workbench, ref: string, head = 'HEAD') 
   }
   return { files, unresolved };
 }
+/** Whether this text is the revision its file is named after. The name comes from the content, so two texts that pass say the same thing. */
+function isRevision(file: string, text: string | undefined) {
+  try { const revision = JSON.parse(text ?? '') as Revision, hash = revisionHash(revision); return revision.hash === hash && file.endsWith(`/revisions/${hash}.json`); } catch { return false; }
+}
+/** Incoming revision files the last commit already has: GitHub only has another note of when and by whom the same version was saved. */
+async function rerecordedRevisions(wb: Workbench, incoming: Iterable<string>, ref: string) {
+  const { split } = itemPaths(wb), files = [...incoming].filter(file => split(file)?.rest.startsWith('revisions/'));
+  const [heads, theirs] = [await committedTexts(wb.root, 'HEAD', files), await committedTexts(wb.root, ref, files)];
+  return new Set(files.filter(file => isRevision(file, heads.get(file)) && isRevision(file, theirs.get(file))));
+}
 /** Local edits put out of a merge's way: see `setAside`. */
 export type Aside = {
   /** Paths that will be set aside, so the overlap check can leave them out. */
@@ -225,7 +237,8 @@ export type Aside = {
  * A manifest may also exist on one side only. One missing here is one this machine never wrote (it publishes an empty one with its
  * first approval), so GitHub's is taken as it is; one never committed here is laid over GitHub's. Neither may refuse a push.
  *
- * Items that already hold what GitHub brings (see `arrivedItems`) go the same way, as a whole: GitHub's files are taken.
+ * Items that already hold what GitHub brings (see `arrivedItems`) go the same way, as a whole: GitHub's files are taken. So does a
+ * saved revision's own file that GitHub only recorded again (see `rerecordedRevisions`), whatever else changed in its item.
  */
 export async function setAside(wb: Workbench, local: string[], ref = '@{upstream}'): Promise<Aside> {
   const incoming = new Set(await incomingPaths(wb.root, ref)), { split } = itemPaths(wb), shared = manifests(wb);
@@ -246,7 +259,12 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
       planned.push({ file, text, committed, head, item });
     } catch { /* Unreadable, deleted or new: a real change, left in the way. */ }
   }
-  const carried: typeof planned = [], arrived = await arrivedItems(wb, local, incoming, ref), taken: typeof arrived = [];
+  const carried: typeof planned = [], arrived: Arrived[] = await arrivedItems(wb, local, incoming, ref), taken: typeof arrived = [];
+  const handled = new Set(arrived.flatMap(a => a.files.map(f => f.file)));
+  for (const file of await rerecordedRevisions(wb, local.filter(f => incoming.has(f) && !handled.has(f)), ref)) {
+    const full = path.join(wb.root, file), here = fs.existsSync(full) ? fs.readFileSync(full) : null;
+    if (here === null || isRevision(file, here.toString('utf8'))) arrived.push({ files: [{ file, here, committed: (await catFile(wb.root, [`HEAD:${file}`])).get(`HEAD:${file}`) ?? null }] });
+  }
   const same = (a: Buffer | null, b: Buffer | null) => a === null || b === null ? a === b : a.equals(b);
   const bytesNow = (file: string) => { try { return fs.readFileSync(path.join(wb.root, file)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
   const putBytes = (file: string, bytes: Buffer | null) => { const full = path.join(wb.root, file); if (bytes === null) fs.rmSync(full, { force: true }); else atomicWrite(full, bytes); };
@@ -277,11 +295,12 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
       // Each on its own, so one file that can't be written doesn't cost the others what was set aside.
       const failures: unknown[] = [], each = <T>(list: T[], put: (value: T) => void) => { for (const value of list) { try { put(value); } catch (error) { failures.push(error); } } };
       each(taken, a => {
-        const full = path.join(wb.root, a.record);
+        if (!a.record) return;
+        const full = path.join(wb.root, a.record.file);
         let now: unknown; try { now = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { return; }
         if (!isRecord(now)) return;
         const merged = { ...now };
-        for (const key of PLACE_KEYS) { const { value } = mergeJson(a.head[key], a.ours[key], now[key]); if (value === undefined) delete merged[key]; else merged[key] = value; }
+        for (const key of PLACE_KEYS) { const { value } = mergeJson(a.record!.head[key], a.record!.ours[key], now[key]); if (value === undefined) delete merged[key]; else merged[key] = value; }
         if (canonicalJson(merged) !== canonicalJson(now)) atomicWrite(full, JSON.stringify(merged, null, 2) + '\n');
       });
       each(carried, c => {
@@ -296,7 +315,8 @@ export async function setAside(wb: Workbench, local: string[], ref = '@{upstream
     },
   };
 }
-type Arrived = { record: string; ours: Record<string, unknown>; head: Record<string, unknown>; files: { file: string; here: Buffer | null; committed: Buffer | null }[] };
+/** Files that go together. `record`: their item's item.json, whose place in the library is this machine's to keep. */
+type Arrived = { record?: { file: string; ours: Record<string, unknown>; head: Record<string, unknown> }; files: { file: string; here: Buffer | null; committed: Buffer | null }[] };
 /**
  * Items changed here that nothing would be lost from, because this machine got the change another way (Kiln Cloud, or the same edit
  * made twice): the revision here is the one GitHub brings, or an earlier one of those GitHub brings with it, and no file was edited
@@ -325,7 +345,7 @@ async function arrivedItems(wb: Workbench, local: string[], incoming: Set<string
       if (!wb.isSaved(id)) continue;
       const heads = await catFile(wb.root, files.map(file => `HEAD:${file}`));
       const head = heads.get(`HEAD:${record(id)}`);
-      found.push({ record: record(id), ours, head: head ? JSON.parse(head.toString('utf8')) as Record<string, unknown> : {}, files: files.map((file, i) => ({ file, here: here[i], committed: heads.get(`HEAD:${file}`) ?? null })) });
+      found.push({ record: { file: record(id), ours, head: head ? JSON.parse(head.toString('utf8')) as Record<string, unknown> : {} }, files: files.map((file, i) => ({ file, here: here[i], committed: heads.get(`HEAD:${file}`) ?? null })) });
     } catch { /* Unreadable here or gone on GitHub: a real difference, left in the way. */ }
   }
   return found;
@@ -388,11 +408,13 @@ function applySettle(wb: Workbench, settle: Settle) {
 /**
  * Local changes that incoming commits would collide with: the same path changed on both sides, or any incoming change inside an
  * item that is a draft here (its content, files or revision differ from the commit), because an item's files only make sense together.
+ * A revision GitHub only recorded again changes nothing in the item, so it holds up no draft.
  */
 async function incomingOverlap(wb: Workbench, local: string[], ref = '@{upstream}'): Promise<Overlap> {
   const { prefix, itemOf, split } = itemPaths(wb);
   const incomingList = await incomingPaths(wb.root, ref);
-  const incoming = new Set(incomingList.map(p => p.toLowerCase())), incomingItems = new Set(incomingList.map(itemOf).filter(Boolean));
+  const incoming = new Set(incomingList.map(p => p.toLowerCase())), rerecorded = await rerecordedRevisions(wb, incomingList, ref);
+  const incomingItems = new Set(incomingList.filter(file => !rerecorded.has(file)).map(itemOf).filter(Boolean));
   const drafts = new Set<string>();
   const records = local.filter(file => split(file)?.rest === 'item.json'), heads = await committedTexts(wb.root, 'HEAD', records);
   for (const file of local) {
@@ -436,6 +458,8 @@ async function mergePreview(wb: Workbench, ref: string) {
   const unsettled = local.filter(file => !settled.has(file)), aside = await setAside(wb, unsettled, ref);
   return { settle, aside, overlap: await incomingOverlap(wb, unsettled.filter(file => !aside.files.has(file)), ref) };
 }
+/** What a pull would be refused for right now, by the last fetch; empty when it can go ahead. */
+export async function pullBlockers(wb: Workbench): Promise<Overlap> { return (await mergePreview(wb, '@{upstream}')).overlap; }
 /**
  * Refuses a merge only for what would really get in its way: a merge already in progress, files staged by hand, or local changes
  * to what GitHub changed. Drafts elsewhere stay exactly where they are; Git leaves files it does not merge untouched.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WorkbenchError, invariant } from '../domain/errors';
 import { repoName, type GitHubRepoLink } from '../domain/github-url';
+import { removeFolder } from '../storage/files';
 import { run } from './run';
 
 /** Folder under the library's machine-private root that holds fetched repositories, one folder per commit. */
@@ -58,11 +59,11 @@ function treeBytes(dir: string, cap: number) {
 }
 const repoFolder = (local: string, link: Pick<GitHubRepoLink, 'owner' | 'repo'>) => path.join(local, REPO_CACHE, `${link.owner}__${link.repo}`.toLowerCase());
 /** Keeps the newest checkouts of one repository and removes abandoned partial fetches. */
-function prune(base: string, keep: string) {
+async function prune(base: string, keep: string) {
   const entries = fs.readdirSync(base, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => ({ name: e.name, at: fs.statSync(path.join(base, e.name)).mtimeMs }));
   const stale = entries.filter(e => e.name.startsWith('.fetch-') && Date.now() - e.at > 3_600_000);
   const old = entries.filter(e => !e.name.startsWith('.fetch-') && e.name !== keep).sort((a, b) => b.at - a.at).slice(KEEP - 1);
-  for (const e of [...stale, ...old]) fs.rmSync(path.join(base, e.name), { recursive: true, force: true });
+  for (const e of [...stale, ...old]) await removeFolder(path.join(base, e.name));
 }
 /** GitHub's size estimate, when GitHub CLI can tell; unknown sizes are fetched and checked afterwards. */
 async function diskUsageKb(link: GitHubRepoLink) {
@@ -93,10 +94,10 @@ async function fetchCommit(local: string, link: GitHubRepoLink, ref: string, sig
     const commit = (await git(['-C', tmp, 'rev-parse', 'HEAD'], signal, 10_000)).toLowerCase();
     invariant(treeBytes(tmp, MAX_CHECKOUT_BYTES) <= MAX_CHECKOUT_BYTES, 'REPOSITORY_TOO_LARGE', `${repoName(link)} is larger than ${MAX_CHECKOUT_BYTES / 1024 / 1024} MB checked out. Link to the folder that holds the skills instead.`);
     const dest = path.join(base, commit);
-    if (fs.existsSync(dest)) fs.rmSync(tmp, { recursive: true, force: true }); else fs.renameSync(tmp, dest);
-    fs.utimesSync(dest, new Date(), new Date()); prune(base, commit);
+    if (fs.existsSync(dest)) await removeFolder(tmp); else fs.renameSync(tmp, dest);
+    fs.utimesSync(dest, new Date(), new Date()); await prune(base, commit);
     return dest;
-  } catch (error) { fs.rmSync(tmp, { recursive: true, force: true }); throw error; }
+  } catch (error) { await removeFolder(tmp); throw error; }
 }
 /** Fetches what a repository link names: its default branch, or the ref and folder of a `/tree/` or `/blob/` link. */
 export async function fetchRepository(local: string, link: GitHubRepoLink, signal?: AbortSignal): Promise<Checkout> {

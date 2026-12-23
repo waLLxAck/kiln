@@ -18,6 +18,19 @@ const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
 const resources = path.resolve(path.dirname(executablePath), process.platform === 'darwin' ? '../Resources' : 'resources');
 const { cloud } = JSON.parse(extractFile(path.join(resources, 'app.asar'), path.join('dist', 'build-info.json')).toString('utf8'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiln-smoke-'));
+// The command line, on a library with a Git history: `doctor` and the sync preview work on a temporary copy and must be able to remove it.
+// Electron's Node differs from the Node the tests run on (it can't rmSync read-only files on Windows), so only this check sees that.
+// Signed builds can't run a script as Node; tests/integration/packaged-cli.ts covers their entry.
+const cli = path.join(resources, 'app.asar.unpacked', 'dist', 'cli', 'workbench.cjs');
+if (fs.existsSync(cli)) {
+  const library = path.join(root, 'git-library'), temp = path.join(root, 'temp');
+  for (const folder of [path.join(library, 'workbench'), temp]) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(library, 'workbench', 'readme.txt'), 'A library with a commit.\n');
+  for (const args of [['init', '-q'], ['add', '.'], ['-c', 'user.name=Kiln', '-c', 'user.email=kiln@users.noreply.github.com', 'commit', '-qm', 'Start']]) execFileSync('git', ['-C', library, ...args]);
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', KILN_LIBRARY: library, KILN_LOCAL: path.join(root, 'git-private'), TEMP: temp, TMP: temp, TMPDIR: temp };
+  for (const args of [['doctor'], ['sync', '--dry-run']]) assert.equal(JSON.parse(execFileSync(executablePath, [cli, ...args], { encoding: 'utf8', env, timeout: 120_000 })).ok, true, `kiln ${args.join(' ')} works`);
+  assert.deepEqual(fs.readdirSync(temp), [], 'the temporary copies are removed');
+}
 // A runtime override would hide an incorrectly packaged default.
 const app = await electron.launch({ executablePath, env: { ...process.env, KILN_LIBRARY: path.join(root, 'library'), KILN_LOCAL: path.join(root, 'private'),
   KILN_CLOUD_CONVEX_URL: '', KILN_CLOUD_HTTP_URL: '', KILN_CLOUD_ACCOUNT_URL: '' }, timeout: 90_000 });

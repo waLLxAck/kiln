@@ -157,6 +157,32 @@ test('an item that already holds what GitHub brings never holds up a pull, and n
   } finally { w.close(); }
 });
 
+test('a version GitHub only recorded again holds up neither a draft here nor this machine’s own note of it', async () => {
+  const w = world();
+  try {
+    const drafted = await publish(w.a, 'Drafted', 'drafted'), kept = await publish(w.a, 'Kept', 'kept'), third = await publish(w.a, 'Third', 'third'); await catchUp(w.b);
+    // The laptop's repair saved the same versions again, under its own name and time, and approved something else.
+    const file = (side: Side, item: Item) => path.join(side.wb.itemDir(item.id), 'revisions', `${item.revision}.json`);
+    const record = (side: Side, item: Item, author: string) => fs.writeFileSync(file(side, item), JSON.stringify({ ...JSON.parse(fs.readFileSync(file(side, item), 'utf8')), author }, null, 2) + '\n');
+    for (const item of [drafted, kept, third]) record(w.b, item, 'laptop');
+    w.b.git('add', '-A'); w.b.git('-c', 'user.name=Laptop', '-c', 'user.email=laptop@example.com', 'commit', '-qm', 'Record again'); w.b.git('push', '-q');
+    const fresh = await publish(w.b, 'Fresh', 'fresh');
+
+    const draft = await edit(w.a, drafted, '\nNot approved yet.'); record(w.a, kept, 'desktop');
+    // Bytes that are not that version are a real difference, and stay in the way.
+    const good = fs.readFileSync(file(w.a, third)); fs.writeFileSync(file(w.a, third), JSON.stringify({ ...JSON.parse(good.toString('utf8')), content: 'Something else' }));
+    await w.a.router.fetcher.fetch();
+    const refused = await pullFetched(w.a.wb); assert.deepEqual(refused.status === 'blocked' && refused.items.map(i => i.title), ['Third']);
+    assert.match(fs.readFileSync(file(w.a, kept), 'utf8'), /desktop/, 'nothing was touched');
+    fs.writeFileSync(file(w.a, third), good);
+
+    assert.equal((await pullFetched(w.a.wb)).status, 'pulled');
+    assert.ok(w.a.wb.getItem(fresh.id));
+    assert.equal(w.a.wb.getItem(drafted.id).revision, draft.revision); assert.match(w.a.wb.getRevision(drafted.id).content, /Not approved yet/); assert.ok(w.a.wb.isSaved(drafted.id));
+    for (const item of [drafted, kept, third]) assert.match(fs.readFileSync(file(w.a, item), 'utf8'), /"laptop"/);
+  } finally { w.close(); }
+});
+
 test('an approval withdrawn here holds the pull, and files put aside come back when one can’t be written', async () => {
   const w = world();
   try {

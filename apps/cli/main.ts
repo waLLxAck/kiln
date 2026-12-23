@@ -130,7 +130,7 @@ const pullSummary = (synced: Pulled) => {
   const { pull } = synced;
   return pull.status === 'pulled' || pull.status === 'merged' ? `${pull.status} ${pull.count} commit${pull.count === 1 ? '' : 's'} from GitHub`
     : pull.status === 'current' ? 'already up to date with GitHub' + (synced.fetchError ? ' as of the last fetch' : '')
-    : pull.status === 'blocked' ? `not pulled: GitHub changed ${pull.items?.length ? pull.items.map(i => i.title).join(', ') : 'files'} that have unsaved edits here; open Kiln to merge`
+    : pull.status === 'blocked' ? `not pulled: GitHub changed ${pull.items?.length ? pull.items.map(i => i.title).join(', ') : 'files'}, which also changed here without being approved; ask which version to keep, then open Kiln → Merge from GitHub`
     : pull.status === 'diverged' ? 'not pulled: this machine and GitHub both changed the same items; open Kiln → Merge from GitHub'
     : `not pulled: ${pull.reason ?? pull.status}`;
 };
